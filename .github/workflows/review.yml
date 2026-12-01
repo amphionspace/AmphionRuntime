@@ -61,13 +61,23 @@ jobs:
             echo "base=$BASE_SHA" >> "$GITHUB_OUTPUT"
             echo "head=$HEAD_SHA" >> "$GITHUB_OUTPUT"
           fi
+      - name: Pick review agent source
+        id: src
+        run: |
+          if [ -f .review-base/tools/review-agent/runner.py ]; then
+            echo "dir=.review-base/tools/review-agent" >> "$GITHUB_OUTPUT"
+          else
+            # 仅用于首次引入：基线分支还没有 runner 时退回 PR 自己的副本，并在日志里标明不可作为独立门禁
+            echo "::warning::基线分支 $REVIEW_BASE_REF 没有 tools/review-agent，本次使用 PR 分支自带的审查代码（引导模式）"
+            echo "dir=tools/review-agent" >> "$GITHUB_OUTPUT"
+          fi
       - name: Run review agent
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python3 .review-base/tools/review-agent/runner.py pr-review --repo-root . \
+          python3 ${{ steps.src.outputs.dir }}/runner.py pr-review --repo-root . \
             --base "${{ steps.range.outputs.base }}" --head "${{ steps.range.outputs.head }}" --merge-base \
             --github-repo "${{ github.repository }}" --pr "${{ steps.range.outputs.pr }}" \
             --out review-agent-out/report.json
