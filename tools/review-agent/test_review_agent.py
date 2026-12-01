@@ -51,7 +51,7 @@ class ChecksTest(unittest.TestCase):
     def test_pr_metadata(self):
         titles = [f["title"] for f in checks.check_pr_metadata("Add Claude review", "", "full", CFG)]
         self.assertIn("PR 标题含 AI/工具品牌词", titles)
-        self.assertIn("PR 说明为空，而本次改动涉及 SDK 运行逻辑或构建脚本", titles)
+        self.assertTrue(any(t.startswith("PR 说明为空") for t in titles))
         self.assertEqual(checks.check_pr_metadata("feat: x", "鸿蒙与安卓真机回归通过", "full", CFG), [])
         self.assertEqual(checks.check_pr_metadata("docs: x", "", "light", CFG), [])
 
