@@ -46,6 +46,7 @@ jobs:
           MODEL: ${{ inputs.model }}
           MAX_TURNS: ${{ inputs.max_turns }}
         run: |
+          set -o pipefail
           mkdir -p audit-out
           set -- audit --scope "$SCOPE" --question-file "$QUESTION_FILE" --max-turns "$MAX_TURNS" --out audit-out/audit.json
           [ -n "$MODEL" ] && set -- "$@" --model "$MODEL"
@@ -57,7 +58,8 @@ jobs:
           path: audit-out/
           retention-days: 90
       - name: Open issue with results
-        if: success()
+        # 只要产出了结果文件就开 issue，runner 的退出码不影响；没有结果文件时跳过
+        if: always() && hashFiles('audit-out/audit.md') != '''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SCOPE: ${{ inputs.scope }}

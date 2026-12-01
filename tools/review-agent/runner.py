@@ -98,9 +98,9 @@ def parse_model_json(text):
     return data
 
 
-def render_markdown(meta, overall, layer1, model_out, usage, cfg, backend, model):
+def render_markdown(meta, overall, layer1, model_out, usage, cfg, backend, model, title=None):
     all_f = layer1 + model_out.get("findings", [])
-    lines = [cfg["comment_marker"], "## 审查结果（%s · %s）" % ("全量" if overall == "full" else "轻量", meta["head"][:10]), ""]
+    lines = [cfg["comment_marker"], title or "## 审查结果（%s · %s）" % ("全量" if overall == "full" else "轻量", meta["head"][:10]), ""]
     counts = {lv: sum(1 for f in all_f if f["level"] == lv) for lv in LEVELS}
     lines.append(" · ".join("%s %d" % (lv, counts[lv]) for lv in LEVELS))
     if model_out.get("truncated"):
@@ -256,10 +256,10 @@ def cmd_audit(a):
     backend, model = pick_backend_and_model(a, cfg, "full")
     text, usage = run_model(backend, system, user, model, a.max_turns or cfg["max_turns"].get("audit", 80), cfg, cwd, a.budget, "audit")
     data = parse_model_json(text)
-    md = render_markdown({"head": "audit", "title": a.scope}, "full", [], data, usage, cfg, backend, model)
+    md = render_markdown({"head": "audit", "title": a.scope}, "full", [], data, usage, cfg, backend, model,
+                         title="## 外部审视结果：%s" % a.scope)
     if data.get("assumptions"):
         md += "\n\n### 评审者的假定\n" + "\n".join("- %s" % s for s in data["assumptions"])
-    md = md.replace("## 审查结果（全量 · audit）", "## 外部审视结果：%s" % a.scope)
     if a.out:
         with open(a.out, "w", encoding="utf-8") as f:
             json.dump({"scope": a.scope, "result": data, "usage": usage}, f, ensure_ascii=False, indent=2)

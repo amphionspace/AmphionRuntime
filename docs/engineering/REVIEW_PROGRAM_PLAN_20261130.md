@@ -298,3 +298,21 @@ gh api repos/amphionspace/AmphionRuntime/issues/<n>/comments --jq '.[-1].body'
 | runner 用模块名分派平台特例 | 修：两个适配器 post_inline 统一签名（extra=pr_info） | 成立 |
 
 误报 0 / 9（阻断项推理部分有误但风险成立，按部分采纳计）。六轮累计 49 条，不采纳 6。
+
+### 2026-12-01 PR #322 第二轮（84449aef，全量，deepseek-chat，1 分 33 秒）
+
+计费 token 17.6 万；1 阻断、6 应修、2 建议。处置：
+
+| 条目 | 处置 | 依据 |
+| --- | --- | --- |
+| repo_facts 对 model 模式的表述会压制真实问题（阻断） | 部分采纳：措辞改为"不做声纹聚类，公开角色号来自 Sortformer 槽位，SortformerSpeakerIdentity 只做映射"，并在文件头加"不免除对改动本身的审查" | 表述本身与代码不矛盾，但"事实文件可能压制真实问题"的担心成立 |
+| 并入带规则漏掉满员分支 | 修：按 SpeakerIdentityAssigner.ts 第 118~134 行补全 | 成立 |
+| "证据不在仓库合并成一条"与证据要求冲突 | 修：改为只合并"原始文件不在仓库"这一句，样本量与口径仍逐条核对 | 成立 |
+| audit 默认 question_file 不存在 | 不采纳 | `git ls-files` 可见该文件自 #319 起在 main 上 |
+| 开 issue 用 if: success() 且管道掩盖退出码 | 修：set -o pipefail；只要结果文件存在就开 issue | 成立 |
+| metrics 阻断项识别依赖条目文本 | 部分采纳：把"等级写在条目末尾"写成约定 | 格式约定问题 |
+| .gitlab-ci.yml 注释称"等价"但行为细节不同 | 修：注释写明 fork 处理位置与变量机制 | 成立 |
+| PR 说明未写受影响平台 | 不采纳 | 本轮仍由 main 上的旧第一层代码审出，修复已在本 PR 内 |
+| audit 用 md.replace 改标题 | 修：render_markdown 增加 title 参数 | 成立 |
+
+不采纳 2 / 9。七轮累计 58 条，不采纳 8。
