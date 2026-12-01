@@ -4,7 +4,9 @@
 
 - 第一层 `checks.py`：确定性检查（二进制/音视频/密钥文件、凭证字串、分支与提交格式、PR 说明有无验证章节、对端同名文件未改）。
 - 第二层 `runner.py` + `prompts/review_system.md`：模型审查，三个只读工具（read_file / grep / list_dir），输出固定 JSON。
-- 第三层 `platform_github.py`：一条带标记的汇总评论（每次更新而非新增），高置信阻断项发行内评论。只评论，不批准、不合并。
+- 第三层 `platform_github.py` / `platform_gitlab.py`：一条带标记的汇总评论（每次更新而非新增），高置信阻断项发行内评论。只评论，不批准、不合并。GitHub 用 `--github-repo/--pr`，GitLab 用 `--gitlab-project/--mr`（需要 GITLAB_TOKEN）。
+- `prompts/repo_facts.md`：已裁定的误报与仓库固有事实，随上下文给模型，避免同一误报反复出现。处置表里"不采纳"的条目若会再犯，就加进这里。
+- `metrics.py`：从方案文档第七节的处置表统计每轮与累计误报率，设 required 前看它。
 - `audit` 子命令：零上下文外部审视，给范围与问题，在干净 clone 上跑同一套工具。
 
 ```
@@ -13,8 +15,10 @@ python3 tools/review-agent/runner.py pr-review --base main --head HEAD --merge-b
 # 模型后端由 config.json 的 llm.backend 决定：openai（默认，DeepSeek：DEEPSEEK_API_KEY）/ anthropic（ANTHROPIC_API_KEY）/ claude-cli（本地）
 # CI（GitHub Actions，见 .github/workflows/review.yml）
 python3 tools/review-agent/runner.py pr-review --base origin/main --head <sha> --merge-base --github-repo owner/name --pr <n>
-# 外部审视
+# 外部审视（本地干净 clone 上跑，或在 GitHub Actions 里手动触发 External Audit，结果自动开 issue）
 python3 tools/review-agent/runner.py audit --scope "新人构建路径" --question-file docs/engineering/external-review/round1-newcomer-build.md --out /tmp/a/audit.json
+# 误报统计
+python3 tools/review-agent/metrics.py
 ```
 
-分级、禁入文件、密钥模式、对端映射、模型、轮数与 token 预算都在 `config.json`（anthropic 后端按累计 token 限额，claude-cli 后端按美元限额）。CI 里 runner、提示与配置一律从基线分支 checkout，PR 分支只提供被审的代码与 diff。设置 `REVIEW_FAIL_ON_BLOCKING=1` 时阻断项让 job 失败，用于设为 required check 之后。GitLab 适配器与 `.gitlab-ci.yml` 后续补，runner 不变。
+分级、禁入文件、密钥模式、对端映射、模型、轮数与 token 预算都在 `config.json`（anthropic 后端按累计 token 限额，claude-cli 后端按美元限额）。CI 里 runner、提示与配置一律从基线分支 checkout，PR 分支只提供被审的代码与 diff。设置 `REVIEW_FAIL_ON_BLOCKING=1` 时阻断项让 job 失败，用于设为 required check 之后。GitLab 薄层见仓库根 `.gitlab-ci.yml`（merge_request_event 触发，审查代码用 `git archive` 从目标分支取），需要 CI/CD 变量 GITLAB_TOKEN 与模型密钥。

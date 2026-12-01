@@ -82,7 +82,7 @@ def check_branch_and_commits(branch, base, head, cfg, cwd):
     return out
 
 
-def check_pr_metadata(title, body, overall_tier, cfg):
+def check_pr_metadata(title, body, overall_tier, cfg, changed_paths=()):
     out = []
     low = (title or "").lower()
     hit = [b for b in cfg["brand_words"] if re.search(r"(?<![a-z])%s(?![a-z])" % re.escape(b), low)]
@@ -100,7 +100,8 @@ def check_pr_metadata(title, body, overall_tier, cfg):
             if not has_verify:
                 out.append(finding("应修", "PR 说明未写验证方式", None, None,
                                    "AGENTS.md：先写清目标、不变量及范围，修改须完成验证", "正文未出现验证/真机/回归/测试等字样"))
-            if not has_platform:
+            touches_sdk = any(p.startswith(("asr/android/", "asr/harmony/", "tts/")) for p in changed_paths)
+            if touches_sdk and not has_platform:
                 out.append(finding("建议", "PR 说明未写受影响平台", None, None,
                                    "双端同名逻辑需说明是否同步；只改一端要写原因", "正文未出现鸿蒙/安卓/两端"))
     return out
@@ -120,6 +121,6 @@ def run_all(changed, cfg, base, head, cwd, branch, pr_title, pr_body, overall_ti
     out += check_forbidden_files(changed, cfg)
     out += check_secrets(changed, cfg, base, head, cwd)
     out += check_branch_and_commits(branch, base, head, cfg, cwd)
-    out += check_pr_metadata(pr_title, pr_body, overall_tier, cfg)
+    out += check_pr_metadata(pr_title, pr_body, overall_tier, cfg, [p for p, _ in changed])
     out += check_counterparts(pairs)
     return out

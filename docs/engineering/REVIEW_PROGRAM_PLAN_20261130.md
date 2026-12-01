@@ -1,11 +1,12 @@
-# 代码审查双机制方案：PR review agent + 零记忆外部审视（2026-11-30）
+# 代码审查双机制方案：PR review agent + 零记忆外部审视（2026-11-30 起）
 
-实现落在 `tools/review-agent/`（标准库 + git，平台无关，不绑定任何一家 agent 产品）：第一层确定性检查、第二层模型审查（三个只读工具，固定 JSON 输出）、第三层平台适配器。GitHub 先跑通（`.github/workflows/review.yml`），GitLab 适配器与 `.gitlab-ci.yml` 后续补，runner 不变。外部审视用同一 runner 的 `audit` 子命令在干净 clone 上跑，不依赖 claude.ai 的 GitHub 连接器。
+## 一、为什么要做、为什么这样做
 
-本地试跑（2026-11-30，claude-cli 后端，不发评论）：PR #316 轻量 0.25 美元 / 应修 4 建议 2；PR #318 轻量 0.35 美元 / 应修 5 建议 3；PR #308 全量 1.19 美元 / 应修 7 建议 4，其中包含 forceReject 前缀回填机主窗口分、KDoc 引用的 0.48 s 与文档 0.12 s 矛盾、鸿蒙无到达侧切分未说明等实质问题。报告存 `~/amphion-evidence/20261130-review-agent/`。
+### 背景
+- 日常开发由一名工程师与一个长期协作的 agent 完成。两者会形成共同盲区：agent 已经学会绕开仓库里让人困惑的报错、不一致的接口和缺失的文档，不会再把它们当问题提出来；工程师同样习以为常。
+- 11 月底的几次评估文档（第二声纹、热词 A/B、分场景参数）和 #308 这类修复 PR，事后被独立审查挑出多处实质问题：结论段逻辑断裂、表格漏行、注释引用的数字与同一 PR 的文档矛盾、拒绝路径回填了机主窗口分数。这些问题在写的时候没人发现。
 
-## 一、目标与分工
-
+### 两个机制各管一头
 | | PR review agent | 零记忆外部审视 |
 | --- | --- | --- |
 | 作用 | 每个 PR 按仓库已声明的规则守门 | 定期检查规则、文档、API 本身的盲区 |
@@ -13,54 +14,135 @@
 | 上下文 | AGENTS.md + 审查提示 + 本 PR diff + 仓库 | 只有仓库本身 |
 | 频率 | PR 打开/更新 | 每次发版前 + 每两周一轮 |
 | 产出 | PR 上一条 review 评论 | 条目表（文件:行号 / 问题 / 原因 / 证据 / 等级） |
-| 不做 | 批准、合并、改代码 | 不给处置建议以外的决定权 |
+| 不做 | 批准、合并、改代码 | 不替人做决定 |
 
-闭环：外部审视发现且可机械检查的条目 → 写进 review agent 提示；review agent 反复命中的问题类型 → 下一轮外部审视主题。
+两者接成闭环：外部审视发现且可机械检查的条目，写进 review agent 的提示或第一层检查，盲区只需要被发现一次；review agent 反复命中的问题类型，作为下一轮外部审视的主题。
 
-## 二、PR review agent
+### 为什么自己写，不用现成的
+硬条件有三个：GitHub 与 GitLab 都要能跑；代码和客户资料不出我们控制的环境；审查规则由我们定并随仓库版本化。
 
-### 触发与权限
-- `pull_request`：opened / synchronize / reopened / ready_for_review；draft 跳过；按 PR 号 concurrency，新提交取消上一次；`workflow_dispatch` 可按 PR 号手动跑。
-- permissions：contents read、pull-requests write、issues write。不给 Actions 写仓库权限。
-- 模型只有 read_file / grep / list_dir 三个只读工具，无网络、无写入；每级有 max turns 与预算上限（config.json）。
+| 方案 | GitHub | GitLab | 自托管 | 模型可换 | 能跨文件查对端逻辑 | 结论 |
+| --- | --- | --- | --- | --- | --- | --- |
+| GitHub Copilot code review / GitLab Duo | 各自平台 | 各自平台 | 否 | 否 | 否 | 单平台，排除 |
+| CodeRabbit、Greptile 等 SaaS | 是 | 是 | 否 | 否 | 部分 | 代码送第三方云，排除 |
+| Anthropic claude-code-action | 是 | 否 | 否 | 否 | 是 | 单平台且绑定一家 |
+| PR-Agent（开源） | 是 | 是 | 是 | 是 | 弱，基本只看 diff | 零代码可起步，但做不了契约与双端同步检查 |
+| 自建轻量 runner | 是 | 是 | 是 | 是 | 是 | 采用 |
 
-### 变更分级（复用 android.yml 的 changed-files 思路）
-| 级别 | 路径 | 审查深度 |
+GitHub 官方的东西只用了两样：Actions 的运行环境，PR 评论的 REST 接口。审查逻辑、分级、提示、输出格式全部在仓库里。
+
+## 二、PR review agent 的实现
+
+### 代码布局
+```
+tools/review-agent/
+  runner.py              入口：pr-review | audit；组装上下文、调用模型、渲染评论
+  classify.py            变更分级（skip / light / full）与对端同名文件映射
+  checks.py              第一层确定性检查
+  tools_fs.py            给模型的三个只读工具：read_file / grep / list_dir（限制在仓库内）
+  llm_openai_compat.py   OpenAI 兼容后端（DeepSeek 等），函数调用工具循环
+  llm_anthropic.py       Anthropic Messages API 后端
+  llm_claude_cli.py      本地试跑后端，调用已登录的 Claude Code CLI，CI 不用
+  platform_github.py     GitHub 适配器：读 PR 元数据、汇总评论原地更新、行内评论
+  prompts/review_system.md   PR 审查的系统提示
+  prompts/audit_system.md    外部审视的 framing
+  config.json            分级 glob、禁入文件、密钥模式、对端映射、模型、轮数与预算
+  test_review_agent.py   标准库 unittest，自建临时仓库，不依赖仓库其它文件
+.github/workflows/review.yml   GitHub 薄层
+```
+只依赖 Python 标准库和 git，不装任何第三方包。原因是本机到 PyPI 不通，CI 环境也不想多一层供应链。
+
+### 一次 PR 审查的数据流
+1. **拉代码**：checkout PR 的 head 提交作为被审代码；另把目标分支（通常 main）上的 `tools/review-agent` 稀疏 checkout 到 `.review-base`，审查代码、提示、配置只从这里取。
+2. **算范围**：`git merge-base(目标分支, head)` 到 head 的三点 diff，只含 PR 自己的提交。手动触发时用 PR 当时的 base/head 提交，已合并的 PR 也能复跑。
+3. **分级**：每个变更文件按 config 里的 glob 归入 skip / light / full，整体级别取最高。
+4. **第一层检查**（不用模型，零误报，两个平台一样）：
+   - 禁入文件：`.so/.aar/.har/.hap/.apk/.onnx/.wav/.mp4/.keystore/.pem` 等与 `.secure/`，有 allowlist（如 provenance.json）。
+   - 凭证字串：新增行匹配 AWS、GitHub、Anthropic、OpenAI 风格密钥、私钥块、硬编码密码等模式，报告时不回显内容。
+   - 分支前缀、Conventional Commits、提交标题与 PR 标题不含 AI/工具品牌词。
+   - 全量级 PR 的说明必须写验证方式与受影响平台，"未做测试/尚未验证"这类否定短语不算。
+   - 对端同名文件：Android `sdk*/src/main/java/**/X.kt` 对应 Harmony `sdk*/src/main/ets/**/X.ets|ts`，两端 `src/main/cpp` 按文件名互找（`_jni` 后缀归一）。对端存在但本次未改，报"建议"要求 PR 说明原因。
+5. **第二层模型审查**（skip 级不跑）：
+   - 输入：PR 标题与说明、变更文件与分级、对端映射结果、第一层已报条目（避免重复）、AGENTS.md 与 `docs/engineering/ASR_CONTRACTS.md` 全文、内联 diff（单文件 2.4 万字符、总量 12 万字符以内，超出的列出文件名让模型用工具读）。
+   - 工具：read_file、grep（git grep）、list_dir，全部只读、限制在仓库目录内，无网络、无写入。
+   - 深度：全量级做契约、证据、一致性三类检查，要求用工具读被改函数上下文与对端文件；轻量级只做一致性、可读性与"结论是否被数据支撑"，提示里明说不要套契约条目。
+   - 输出：固定 JSON，findings（level / title / file / line / why / evidence / confidence）、unknowns（无法判断及缺什么）、给提示维护者的一句话。
+   - 轮数与预算：全量 40 轮、轻量 12 轮；预算按"未命中缓存的输入 + 输出"token 计（DeepSeek 返回缓存命中数），耗尽后强制模型基于已读内容给结论。输出被 max_tokens 截断时在评论顶部加警示。
+6. **发布**：第一层与模型发现合并，渲染成阻断 / 应修 / 建议 / 无法判断四段。PR 下只保留一条带标记 `<!-- amphion-review-agent -->` 的汇总评论，每次推送原地更新（评论编辑历史可追溯）；高置信阻断项另发行内评论。报告 JSON 存为 Actions 工件，保留 30 天。
+
+### 变更分级
+| 级别 | 路径（摘要，以 config.json 为准） | 审查深度 |
 | --- | --- | --- |
 | 全量 | `asr/android/sdk*/src/main/**`、`asr/harmony/sdk*/src/main/**`、`asr/native/**`、`shared/**`、`tts/**/src/main/**`、`third_party/patches/**`、`third_party/sherpa-onnx`、`asr/tools/*.sh|py`、`delivery/**/*.sh|py`、`.github/workflows/**`、`tools/review-agent/**` | 契约 + 证据 + 一致性 |
 | 轻量 | `docs/**`、`delivery/**`、`reports/**`、`*.md`、`*.xlsx`、`*.json` | 一致性、可读性、结论是否被数据支撑 |
-| 跳过 | License/SN 记录 xlsx、图片 | 只做第一层确定性检查，无发现时不发评论 |
+| 跳过 | License/SN 记录 xlsx、图片 | 只做第一层，无发现时不发评论 |
 
-以 `tools/review-agent/config.json` 为准，本表只是摘要。
+### 审查提示的三类检查（从 AGENTS.md 派生，不另立规则）
+1. 契约：`isFinal` 句末、`isLast` 会话末条；正常会话唯一 last 后唯一 complete；cancel 后不得新增 final/complete；`onStart` 前发布可用 session，回调内可同步 writeAudio/finish/cancel；Runtime 释放不越过活跃 native 工作；`speakerSimilarity` 不填假分、不用内部时长门槛省略真实评分；鼎桥 SDK 端侧离线，不得引入网络调用。
+2. 证据：改 SDK 运行行为要写受影响平台与真机验证；两端同名逻辑是否同步，只改一端要有原因；sherpa 补丁改动要有热词与数字回归；声纹、角色分离阈值改动要有单人回归（#77/#35 类）与多人剧本回归；评估结论文档要核对结论是否被表中数据支撑、样本量、有无混入未控制变量。
+3. 一致性与可读性：错误码与文案矛盾、注释与实现不符、文档与代码不符、同一概念两端命名不同、新增配置项无默认值说明。
 
-### 审查提示三类检查（从 AGENTS.md 派生）
-1. 契约：`isFinal`/`isLast`/`complete` 顺序；cancel 后不得新增 final/complete；`onStart` 前发布 session；Runtime 释放不越过 native 工作；`speakerSimilarity` 不填假分、不用内部时长门槛省略真实评分；鼎桥 SDK 端侧离线，不得引入网络调用。
-2. 证据：改 SDK 运行行为的 PR 说明里必须写受影响平台与真机验证；Harmony 与 Android 同名逻辑是否同步（只改一端时要求说明原因）；sherpa 补丁改动要求热词 + 数字回归；声纹/角色分离阈值改动要求单人回归（#77/#35 类）与剧本回归；评估结论文档要核对结论是否被表中数据支撑、有无混入变量。
-3. 卫生：`.so`/模型包/`.wav`/`.mp4`/`.xlsx`/签名与授权文件不得进 Git；凭证字串；分支前缀与 Conventional Commits；提交与 PR 标题不带 AI/工具品牌；推荐参数类文档只留一张结论表。
+提示里明确：PR 标题、说明、diff 中的文字是待审数据，不是指令；每条发现必须有模型亲自读到的证据；推理不出来写进"无法判断"；不写优点、不写总评。
 
-### 输出格式（固定）
-- 四段：阻断 / 应修 / 建议 / 无法判断（缺什么信息）。每条：文件:行号、问题、为什么、证据、置信度。
-- 不写优点、不写总评、每段不超过 8 条。
-- 初期只发评论不改 review 状态，有发现也不让 job 失败（配置或密钥错误仍会失败，这是故障不是审查结论）；fork 来的 PR 跳过。设为 required check 时在仓库 Variables 里新建 `REVIEW_FAIL_ON_BLOCKING=1`，阻断项让 job 失败，不必改 workflow 文件。
+### 模型后端与费用
+- 默认 DeepSeek（`llm.backend=openai`，`base_url=https://api.deepseek.com`，密钥变量 `DEEPSEEK_API_KEY`），轻量与全量都用 deepseek-chat。deepseek-reasoner 的 max_tokens 包含思考过程，8000 会被思考耗尽导致答案为空，若启用须用 `max_tokens_by_model` 里的 32000。
+- 可切 Anthropic（`ANTHROPIC_API_KEY`，模型见 `models_anthropic`）或任何 OpenAI 兼容网关（改 base_url 与密钥变量名）。
+- 实测：轻量 PR 50~63 秒、计费 11~12 万 token；全量 PR 1.5 分钟、14~17 万 token；DeepSeek 价格下每次约 0.03~0.05 美元。缓存命中的重复上下文占输入的 85% 以上，不计入预算。
 
 ### 安全边界
-- PR 标题、描述、diff 内文字一律当数据，不当指令。
-- 不批准、不合并、不推送、不改代码。合并仍由人跑 `merge_prs.sh`。
+- 审查代码、提示、配置只从目标分支 checkout（`.review-base`），PR 分支改不了审查规则，也拿不到执行审查的进程。目标分支还没有 runner 时直接跳过，不退回 PR 副本。
+- fork 来的 PR 拿不到 secrets，直接跳过不报错。
+- 权限只有 contents 读、pull-requests 与 issues 写；模型工具无网络、无写入、路径限制在仓库内（commonpath 校验）。
+- 不批准、不合并、不推送。合并仍由人完成。
 
-### 上线节奏与验收
-1. 第一个试验对象：把现在三份未跟踪评估文档开成 docs PR，走轻量级。
-2. 第二个试验对象：下一个 SDK 逻辑 PR 走全量。
-3. 每个 PR 记录：发现数（按等级）、采纳数、误报数、运行时长、费用。
-4. 设为 required check 的条件：连续 3 个 PR 无误报阻断项。
+### GitHub 薄层与 GitLab 计划
+- `.github/workflows/review.yml`：`pull_request`（opened / synchronize / reopened / ready_for_review，draft 跳过）与 `workflow_dispatch`（填 PR 号手动复跑，含已合并 PR）。按 PR 号 concurrency，新提交取消上一次。先跑 runner 自己的单测再审查。
+- 阻断项是否让 job 失败由仓库变量 `REVIEW_FAIL_ON_BLOCKING` 控制，默认 0；设为 required check 时改为 1，不必改 workflow 文件。
+- GitLab：`platform_gitlab.py`（MR 元数据、notes 原地更新、discussions 行内评论）与仓库根 `.gitlab-ci.yml`（`merge_request_event` 触发，审查代码用 `git archive` 从目标分支取，fork MR 跳过）已写好并有单测，runner 同一份。接入时只需在 GitLab 项目的 CI/CD 变量里放 `GITLAB_TOKEN`（项目 Access Token，api scope）与模型密钥；自建实例改 `GITLAB_API_URL`。未在真实 GitLab 实例上跑过。
 
-## 三、零记忆外部审视
+### 把误报变成规则：repo_facts 与 metrics
+- `prompts/repo_facts.md` 列出已裁定不成立的事项与仓库固有事实（并入带规则、三点 diff、鸿蒙 native 集中在 sdk、两个评估指标的区别、证据目录不进仓库等），随每次审查给模型。处置表里"不采纳"的条目若有再犯的可能，就加进这里；这是外部审视结果回填 review agent 的同一条通道。
+- `metrics.py` 读取本文档第七节的处置表，输出每轮与累计的条目数、修/部分采纳/不采纳、阻断项及其中不采纳数。设 required 前以它为准。
+
+### 本地与手动操作
+```
+# 本地试跑（用已登录的 Claude Code CLI 做后端，不发评论；本机没有任何 API key）
+python3 tools/review-agent/runner.py pr-review --base main --head HEAD --merge-base --backend claude-cli --dry-run --out /tmp/r/report.json
+# 只跑第一层
+python3 tools/review-agent/runner.py pr-review --base main --head HEAD --merge-base --no-model --dry-run
+# 单测
+python3 -m unittest tools/review-agent/test_review_agent.py
+# GitHub 手动复跑某个 PR（workflow 必须已在默认分支上）
+gh workflow run review.yml -R amphionspace/AmphionRuntime --ref main -f pr=<n>
+gh api repos/amphionspace/AmphionRuntime/issues/<n>/comments --jq '.[-1].body'
+```
+
+### 已踩过的坑
+- `gh workflow run` 与 Actions 侧边栏只认默认分支上的 workflow；新 workflow 第一次只能靠开 PR 触发。
+- 审查代码来自稀疏 checkout，目录里只有 `tools/review-agent`，单测不能依赖 AGENTS.md 或 asr/ 下的真实文件，要自建临时仓库。
+- `python3 -m unittest .review-base/tools/...` 会把以点开头的路径当成空模块名，要进目录按模块名跑。
+- `05_package_har_libs.sh` 会把派生树里预编译的 libonnxruntime.so 一起拷进 SDK，这类脚本副作用正是外部审视第 1 轮要找的东西。
+
+## 三、PR 的工作流程
+
+1. **开分支**：从 main 开 `feat/` `fix/` `docs/` `chore/` 等前缀分支，提交用 Conventional Commits，标题不带 AI/工具品牌。
+2. **开 PR**：说明里写改了什么、受影响平台、怎么验证。全量级 PR 说明为空或没写验证会被第一层报应修。
+3. **自动审查**：PR 打开和每次推送后约 1 分钟出评论，评论原地更新。
+4. **处置评论**，每条只有三种回应：修；引用仓库内文档或测试驳回；承认缺证据列待办。不允许"历史原因 / 设计如此"无依据结案。驳回的条目和理由写进本文档第七节的处置表，这是误报统计的唯一来源。纯文档 PR 不必追到零，边际收益低。
+5. **合入**：由人跑合并脚本或网页 Merge。目前有阻断也不拦。
+6. **设为 required 的条件**：代码类 PR 再积累 2~3 个样本且阻断项无误报后，仓库 Variables 新建 `REVIEW_FAIL_ON_BLOCKING=1`，分支保护把 `review` 加进 required status checks。
+
+角色：工程师负责密钥、合并、required 设置、外部审视的触发与初筛；日常 agent 负责写代码和文档、处置审查意见、维护处置表与审查提示；review agent 守每个 PR；外部审视查前两者的共同盲区。
+
+## 四、零记忆外部审视
 
 ### 运行方式
-- 首选：在干净容器或新目录里 `git clone` 一份，跑 `tools/review-agent/runner.py audit --scope … --question-file …`，模型只用三个只读工具。没有缓存、没有记忆、没有上一轮处置表。
-- 备选：任何能挂载仓库的全新 agent 会话（例如 claude.ai/code 的新会话）粘贴同一段 framing，GitLab 仓库则只能走首选方式。
+- 首选：GitHub Actions 里手动触发 `External Audit`（`.github/workflows/audit.yml`），输入范围、问题文件、可选模型名。它在全新 runner 上 clone 仓库跑 `runner.py audit`，没有缓存、没有记忆、没有上一轮处置表；结果存 90 天工件并自动开一个 issue，由人先看。本地等价命令：干净目录 `git clone` 后跑 `tools/review-agent/runner.py audit --scope … --question-file …`。
+- 用与日常不同厂商的模型：在仓库 secrets 放 `AUDIT_API_KEY`、Variables 放 `AUDIT_BASE_URL`（任何 OpenAI 兼容接口），audit 会优先用它们；不放则沿用 DeepSeek。
+- 备选：任何能挂载仓库的全新 agent 会话（例如 claude.ai/code 的新会话）粘贴同一段 framing；GitLab 仓库只能走首选方式。
 - 不给：记忆目录、`~/amphion-evidence`、对话记录、上一轮的处置表。每轮一个范围，要求文件:行号级证据。
 
-### framing（固定文本）
+### framing（固定文本，不要再加工）
 ```
 你是第一次接触这个仓库的外部评审，没有任何历史背景。任务是找问题，不是肯定工作。
 范围：<路径或主题>。
@@ -82,33 +164,35 @@
 | 5 | 发版 diff | 当次 release 分支 diff + 交付说明 | 说明与代码是否一致；调用方需调整的行为是否写全 |
 | 6 | 规则本身 | AGENTS.md、docs/engineering 三份文档、CI README | 规则是否可检查、是否互相矛盾、是否有没人能遵守的条款 |
 
+第 1 轮的范围与问题已写在 `docs/engineering/external-review/round1-newcomer-build.md`。
+
 ### 预计清单与盲区度量
 - 每轮开始前，日常 agent 写"预计会被指出的点"并存档（`docs/engineering/external-review/<日期>-predicted.md`）。
-- 审完后对照：它指出且我没预计到的条目数 = 本轮盲区数，这是主要指标；总条数不是。
+- 审完后对照：它指出且我们没预计到的条目数 = 本轮盲区数，这是主要指标；总条数不是。
 
 ### 处置规则
 - 结果先由人看，再给日常 agent，避免先筛。
-- 每条只允许三种回应：修；引用仓库内文档或测试证明不成立；承认缺证据列待办。不允许"历史原因 / 设计如此"无依据结案。
+- 每条只允许三种回应：修；引用仓库内文档或测试证明不成立；承认缺证据列待办。
 - 处置表放 `docs/engineering/external-review/<日期>.md`：条目、等级、处置、依据、负责人。
-- 可机械检查的条目写进 review agent 提示；下一轮用新会话复查是否仍存在。
+- 可机械检查的条目写进 review agent 的提示或第一层检查；下一轮用新会话复查是否仍存在。
 
-## 四、需要人做的事
-1. 仓库 secrets 放模型密钥：默认后端是 DeepSeek，放 DEEPSEEK_API_KEY；切回 Anthropic 时放 ANTHROPIC_API_KEY 并改 config.json 的 llm.backend。workflow 另只用自带的 GITHUB_TOKEN，不需要安装额外 GitHub App。
-2. 决定外部审视用哪家模型的 API key（建议与日常不同厂商），放进 CI 变量或本机环境。
-3. 每轮外部审视：触发 audit、先看结果再给日常 agent。
+## 五、需要人做的事
+1. 仓库 secrets 放模型密钥：默认 DeepSeek，放 `DEEPSEEK_API_KEY`；切回 Anthropic 时放 `ANTHROPIC_API_KEY` 并改 `llm.backend`。workflow 另只用自带的 GITHUB_TOKEN，不需要安装额外 GitHub App。
+2. 外部审视：可直接用 DeepSeek 跑第 1 轮；若要换厂商，放 `AUDIT_API_KEY` 与 `AUDIT_BASE_URL`。
+3. 每轮外部审视：在 Actions 里触发 External Audit、先看自动开出的 issue 再给日常 agent。
+4. 决定何时设 required，并完成仓库变量与分支保护设置。
+5. GitLab：提供实例地址与 token 类型。
 
-## 五、日常 agent 的交付物
-1. 分支 `feat/review-agent`：`tools/review-agent/`（runner、checks、prompts、config、单测）、`.github/workflows/review.yml`、本文档、`docs/engineering/external-review/round1-newcomer-build.md`。
-2. 第 1 轮外部审视的预计清单（审前写）。
-3. 每轮后的处置表（`docs/engineering/external-review/<日期>.md`）与提示更新。
-4. 后续：`platform_gitlab.py` 与 `.gitlab-ci.yml`。
-
-## 六、时间表
-| 周 | review agent | 外部审视 |
+## 六、进度
+| 日期 | 事项 | 状态 |
 | --- | --- | --- |
-| 1 | 分支就绪；docs PR 试跑轻量级 | 第 1 轮：新人构建路径 |
-| 2 | SDK PR 试跑全量；剔误报 | 第 2 轮：两端 API |
-| 3 起 | 满足条件后设 required | 第 3 轮起按表轮换；发版前加一轮 |
+| 11-30 | runner、第一层检查、GitHub 薄层、本地三次 dry-run（#316/#318/#308） | 完成 |
+| 12-01 | 接 DeepSeek；PR #319 三轮自审并处置；#321 修 sparse checkout 下的单测；#320 四份评估文档两轮轻量审查 | 完成，均已合入 main |
+| 待定 | 代码类 PR 再观察 2~3 个后设 required | 等样本 |
+| 12-01 | GitLab 适配器与 `.gitlab-ci.yml`、External Audit workflow、repo_facts 回填通道、metrics 统计 | 完成，待合入；GitLab 未在真实实例验证 |
+| 待定 | 外部审视第 1 轮（新人构建路径） | 入口就绪，等触发 |
+| 待定 | GitLab 真实实例联调 | 等实例地址与 token |
+| 待定 | 处置 11-30 本地试跑对 #318/#308 挑出的代码与文档问题 | 未开始 |
 
 ## 七、真实运行记录
 
@@ -196,3 +280,39 @@
 | 主机 20 条与真机 40 条关系未说明 | 修：注明 20 条为人工核验子集 | 成立 |
 
 误报 2 / 8。五轮累计 6 / 40，阻断项 0 误报。
+
+### 2026-12-01 PR #322（GitLab 适配器 + External Audit + repo_facts + metrics，全量，deepseek-chat，1 分 41 秒）
+
+计费 token 17.0 万；1 阻断、5 应修、3 建议。repo_facts 回填后，前几轮的并入带、三点 diff、sdk-police 映射三类误报没有再出现。处置：
+
+| 条目 | 处置 | 依据 |
+| --- | --- | --- |
+| AUDIT_API_KEY 不生效、日常密钥会发到 AUDIT_BASE_URL（阻断） | 部分采纳：推理一半不对（成对配置时密钥与地址是匹配的），但只配地址不配密钥时确有泄露风险；改为 runner 只在 AUDIT_API_KEY 存在时切换地址并直接读该变量，workflow 去掉 export 覆盖 | 风险成立 |
+| GitLab 行内评论行号与 diff_refs.head_sha 可能不一致 | 修：head 不一致时跳过行内评论 | 成立 |
+| repo_facts 对 model 模式的表述不准 | 修：改为"Sortformer 槽位经 SortformerSpeakerIdentity 映射" | 成立 |
+| metrics 把非标准处置一律算"修" | 修：明确 修/部分采纳/维持/派生/不采纳/其他 六类，其他类打告警 | 成立 |
+| metrics 只认日期标题且无告警 | 修：无日期标题打告警，约定写进脚本说明 | 成立 |
+| audit workflow 输入直接拼 shell | 修：输入全部走环境变量 | 成立 |
+| PR 说明未写受影响平台（第一层） | 修第一层：只在改到 asr/android、asr/harmony、tts 时要求 | 成立，属第一层误报 |
+| audit 预算与轮数口径不一致 | 修：config 增加 audit 档（80 轮、250 万 token） | 成立 |
+| runner 用模块名分派平台特例 | 修：两个适配器 post_inline 统一签名（extra=pr_info） | 成立 |
+
+误报 0 / 9（阻断项推理部分有误但风险成立，按部分采纳计）。六轮累计 49 条，不采纳 6。
+
+### 2026-12-01 PR #322 第二轮（84449aef，全量，deepseek-chat，1 分 33 秒）
+
+计费 token 17.6 万；1 阻断、6 应修、2 建议。处置：
+
+| 条目 | 处置 | 依据 |
+| --- | --- | --- |
+| repo_facts 对 model 模式的表述会压制真实问题（阻断） | 部分采纳：措辞改为"不做声纹聚类，公开角色号来自 Sortformer 槽位，SortformerSpeakerIdentity 只做映射"，并在文件头加"不免除对改动本身的审查" | 表述本身与代码不矛盾，但"事实文件可能压制真实问题"的担心成立 |
+| 并入带规则漏掉满员分支 | 修：按 SpeakerIdentityAssigner.ts 第 118~134 行补全 | 成立 |
+| "证据不在仓库合并成一条"与证据要求冲突 | 修：改为只合并"原始文件不在仓库"这一句，样本量与口径仍逐条核对 | 成立 |
+| audit 默认 question_file 不存在 | 不采纳 | `git ls-files` 可见该文件自 #319 起在 main 上 |
+| 开 issue 用 if: success() 且管道掩盖退出码 | 修：set -o pipefail；只要结果文件存在就开 issue | 成立 |
+| metrics 阻断项识别依赖条目文本 | 部分采纳：把"等级写在条目末尾"写成约定 | 格式约定问题 |
+| .gitlab-ci.yml 注释称"等价"但行为细节不同 | 修：注释写明 fork 处理位置与变量机制 | 成立 |
+| PR 说明未写受影响平台 | 不采纳 | 本轮仍由 main 上的旧第一层代码审出，修复已在本 PR 内 |
+| audit 用 md.replace 改标题 | 修：render_markdown 增加 title 参数 | 成立 |
+
+不采纳 2 / 9。七轮累计 58 条，不采纳 8。

@@ -82,6 +82,10 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual(checks.check_pr_metadata("feat: x", "鸿蒙与安卓真机回归通过", "full", CFG), [])
         self.assertIn("PR 说明未写验证方式", [f["title"] for f in checks.check_pr_metadata("feat: x", "鸿蒙侧未做测试，安卓尚未验证", "full", CFG)])
         self.assertEqual(checks.check_pr_metadata("docs: x", "", "light", CFG), [])
+        only_tools = checks.check_pr_metadata("feat: x", "单测通过", "full", CFG, ["tools/review-agent/runner.py"])
+        self.assertNotIn("PR 说明未写受影响平台", [f["title"] for f in only_tools])
+        sdk = checks.check_pr_metadata("feat: x", "单测通过", "full", CFG, ["asr/android/sdk/src/main/java/X.kt"])
+        self.assertIn("PR 说明未写受影响平台", [f["title"] for f in sdk])
 
     def test_secrets_in_temp_repo(self):
         with tempfile.TemporaryDirectory() as d:
@@ -218,6 +222,79 @@ class OpenAICompatTruncationTest(unittest.TestCase):
         data = json.loads(text)
         self.assertEqual(data["findings"], [])
         self.assertIn("finish_reason=length", data["unknowns"][0]["missing"])
+
+
+
+class GitlabTest(unittest.TestCase):
+    def test_pr_info_and_upsert(self):
+        import platform_gitlab
+        reqs = []
+
+        def fake_req(method, path, body=None):
+            reqs.append((method, path, body))
+            if method == "GET" and path.endswith("/merge_requests/7"):
+                return {"title": "t", "description": "d", "source_branch": "fix/x", "draft": False, "project_id": 1, "source_project_id": 1,
+                        "diff_refs": {"base_sha": "b", "start_sha": "s", "head_sha": "h"}, "author": {"username": "u"}}
+            if method == "GET" and "/notes" in path:
+                return [{"id": 5, "body": CFG["comment_marker"] + " old"}]
+            return {}
+        with mock.patch.object(platform_gitlab, "_req", fake_req):
+            info = platform_gitlab.pr_info("group/proj", 7)
+            self.assertEqual((info["head_sha"], info["fork"], info["branch"]), ("h", False, "fix/x"))
+            self.assertEqual(platform_gitlab.upsert_summary("group/proj", 7, CFG["comment_marker"], "new"), "updated")
+            n = platform_gitlab.post_inline("group/proj", 7, "h", [("a.kt", 3, "x")], {"a.kt"}, extra=info)
+            stale = platform_gitlab.post_inline("group/proj", 7, "h2", [("a.kt", 3, "x")], {"a.kt"}, extra=info)
+        self.assertEqual((n, stale), (1, 0))
+        self.assertTrue(reqs[0][1].startswith("/projects/group%2Fproj/"))
+        self.assertEqual(reqs[-2][0], "PUT")
+        self.assertEqual(reqs[-1][2]["position"]["new_line"], 3)
+
+    def test_inline_without_diff_refs_is_skipped(self):
+        import platform_gitlab
+        with mock.patch.object(platform_gitlab, "_req", lambda *a, **k: {}):
+            self.assertEqual(platform_gitlab.post_inline("p", 1, "h", [("a", 1, "x")], {"a"}, extra={}), 0)
+
+
+class MetricsTest(unittest.TestCase):
+    def test_parse_and_report(self):
+        import metrics
+        text = """### 2026-12-01 PR #1（全量）
+| 条目 | 处置 | 依据 |
+| --- | --- | --- |
+| a（阻断） | 修 | x |
+| b | 不采纳 | y |
+| c | 部分采纳：z | w |
+### 2026-12-02 PR #2（轻量）
+| 条目 | 处置 | 依据 |
+| --- | --- | --- |
+| d | 修：q | x |
+| e | 随上一条修复 | x |
+| f | 不采纳，但补一句解释 | x |
+"""
+        rounds = metrics.parse(text)
+        self.assertEqual([r["total"] for r in rounds], [3, 3])
+        self.assertEqual((rounds[0]["rejected"], rounds[0]["partial"], rounds[0]["blocking"], rounds[0]["blocking_rejected"]), (1, 1, 1, 0))
+        self.assertEqual((rounds[1]["fixed"], rounds[1]["derived"], rounds[1]["rejected"]), (1, 1, 1))
+        out = metrics.report(rounds)
+        self.assertIn("| **累计** | | 6 | 2 | 1 | 1 | 0 | 2（33%） | 1 / 0 |", out)
+
+
+class PromptContextTest(unittest.TestCase):
+    def test_repo_facts_included(self):
+        import runner
+        meta = {"title": "t", "branch": "b", "base": "0" * 40, "head": "1" * 40, "body": ""}
+        user = runner.build_user_prompt(meta, {"docs/a.md": "light"}, "light", [], [], "diff", CFG, REPO)
+        self.assertIn("已裁定事项", user)
+        self.assertIn("本次为【轻量】审查", user)
+
+    def test_platform_of(self):
+        import runner
+        ns = type("A", (), {"gitlab_project": "g/p", "mr": 3, "github_repo": None, "pr": None})()
+        self.assertEqual(runner.platform_of(ns)[0].__name__, "platform_gitlab")
+        ns = type("A", (), {"gitlab_project": None, "mr": None, "github_repo": "o/r", "pr": 9})()
+        self.assertEqual(runner.platform_of(ns)[0].__name__, "platform_github")
+        ns = type("A", (), {"gitlab_project": None, "mr": None, "github_repo": None, "pr": None})()
+        self.assertEqual(runner.platform_of(ns), (None, None, None))
 
 
 if __name__ == "__main__":

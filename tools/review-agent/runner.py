@@ -73,13 +73,14 @@ def build_user_prompt(meta, per_tier, overall, pairs, layer1, diff, cfg, cwd):
     cps = "\n".join("- %s ↔ %s%s" % (a, b or "（无对端）", "" if (not b or c) else "（对端未改）") for a, b, c in pairs) or "- 无"
     l1 = "\n".join("- [%s] %s %s" % (f["level"], f["title"], f.get("file") or "") for f in layer1) or "- 无"
     docs = "\n\n".join("<<%s>>\n%s" % (d, read_doc(cwd, d)) for d in cfg["context_docs"])
+    facts = read_doc(HERE, "prompts/repo_facts.md")
     depth = ("本次为【全量】审查：三类检查都做，必须用工具读被改函数上下文与对端文件。" if overall == "full"
              else "本次为【轻量】审查：改动不涉及 SDK 运行代码，只做一致性、可读性与结论是否被数据支撑的检查，不要套用契约类条目。")
     return (
         "# PR\n标题：%s\n分支：%s\n范围：%s..%s\n\n说明：\n%s\n\n%s\n\n# 变更文件与分级\n%s\n\n# 对端同名文件\n%s\n\n"
-        "# 第一层确定性检查已报告（勿重复）\n%s\n\n# 仓库规则\n%s\n\n# Diff\n```diff\n%s\n```\n"
+        "# 第一层确定性检查已报告（勿重复）\n%s\n\n# 仓库规则\n%s\n\n%s\n\n# Diff\n```diff\n%s\n```\n"
         % (meta["title"], meta["branch"], meta["base"][:10], meta["head"][:10], meta["body"] or "（空）", depth,
-           files, cps, l1, docs, diff))
+           files, cps, l1, docs, facts, diff))
 
 
 def parse_model_json(text):
@@ -97,9 +98,9 @@ def parse_model_json(text):
     return data
 
 
-def render_markdown(meta, overall, layer1, model_out, usage, cfg, backend, model):
+def render_markdown(meta, overall, layer1, model_out, usage, cfg, backend, model, title=None):
     all_f = layer1 + model_out.get("findings", [])
-    lines = [cfg["comment_marker"], "## 审查结果（%s · %s）" % ("全量" if overall == "full" else "轻量", meta["head"][:10]), ""]
+    lines = [cfg["comment_marker"], title or "## 审查结果（%s · %s）" % ("全量" if overall == "full" else "轻量", meta["head"][:10]), ""]
     counts = {lv: sum(1 for f in all_f if f["level"] == lv) for lv in LEVELS}
     lines.append(" · ".join("%s %d" % (lv, counts[lv]) for lv in LEVELS))
     if model_out.get("truncated"):
@@ -150,10 +151,14 @@ def run_model(backend, system, user, model, max_turns, cfg, cwd, budget, tier="f
         import llm_openai_compat
         llm = cfg.get("llm", {})
         max_tokens = llm.get("max_tokens_by_model", {}).get(model, cfg["max_tokens"])
+        base_url, key_env = llm.get("base_url", "https://api.deepseek.com"), llm.get("api_key_env", "DEEPSEEK_API_KEY")
+        if tier == "audit" and os.environ.get("AUDIT_API_KEY"):
+            # 外部审视换厂商：密钥与地址必须成对出现，只配地址不配密钥时不切换，避免把日常密钥发到第三方地址
+            key_env = "AUDIT_API_KEY"
+            base_url = os.environ.get("AUDIT_BASE_URL") or base_url
         return llm_openai_compat.review(system, user, model, max_turns, max_tokens, cwd, log,
                                         token_budget=cfg.get("token_budget", {}).get(tier),
-                                        base_url=llm.get("base_url", "https://api.deepseek.com"),
-                                        api_key_env=llm.get("api_key_env", "DEEPSEEK_API_KEY"))
+                                        base_url=base_url, api_key_env=key_env)
     if backend == "anthropic":
         import llm_anthropic
         return llm_anthropic.review(system, user, model, max_turns, cfg["max_tokens"], cwd, log,
@@ -164,18 +169,33 @@ def run_model(backend, system, user, model, max_turns, cfg, cwd, budget, tier="f
     raise SystemExit("未知后端 %s" % backend)
 
 
+def platform_of(a):
+    """返回 (模块, 项目标识, 编号) 或 (None, None, None)。GitHub 用 --github-repo/--pr，GitLab 用 --gitlab-project/--mr。"""
+    if a.gitlab_project and a.mr:
+        import platform_gitlab
+        return platform_gitlab, a.gitlab_project, a.mr
+    if a.github_repo and a.pr:
+        import platform_github
+        return platform_github, a.github_repo, a.pr
+    return None, None, None
+
+
 def cmd_pr_review(a):
     cwd = os.path.abspath(a.repo_root)
     cfg = load_cfg(a.config or os.path.join(HERE, "config.json"))
     meta = {"title": a.title or "", "body": a.body or "", "branch": a.branch or "", "base": a.base, "head": a.head}
     if a.body_file:
         meta["body"] = read_doc(cwd, a.body_file)
-    if a.pr and a.github_repo and not a.dry_run:
-        import platform_github
-        info = platform_github.pr_info(a.github_repo, a.pr)
+    plat, proj, num = platform_of(a)
+    info = {}
+    if plat and not a.dry_run:
+        info = plat.pr_info(proj, num)
         meta.update({"title": info["title"], "body": info["body"], "branch": info["branch"]})
-        if info["draft"]:
-            log("draft PR，跳过")
+        if info.get("draft"):
+            log("draft，跳过")
+            return 0
+        if info.get("fork"):
+            log("来自 fork 的 MR，跳过")
             return 0
     base = git(["merge-base", a.base, a.head], cwd).strip() if a.merge_base else a.base
     meta["base"] = base
@@ -211,16 +231,15 @@ def cmd_pr_review(a):
         with open(os.path.splitext(a.out)[0] + ".md", "w", encoding="utf-8") as f:
             f.write(md)
     total_findings = len(layer1) + len(model_out.get("findings", []))
-    if a.dry_run or not (a.pr and a.github_repo):
+    if a.dry_run or not plat:
         print(md)
     elif overall == "skip" and total_findings == 0:
         log("跳过级别且无发现，不发评论")
     else:
-        import platform_github
-        how = platform_github.upsert_summary(a.github_repo, a.pr, cfg["comment_marker"], md)
+        how = plat.upsert_summary(proj, num, cfg["comment_marker"], md)
         inline = [(f.get("file"), f.get("line"), "**%s**\n\n%s\n\n证据：%s" % (f["title"], f.get("why", ""), f.get("evidence", "")))
                   for f in model_out.get("findings", []) if f["level"] == "阻断" and f.get("confidence") == "高"]
-        n = platform_github.post_inline(a.github_repo, a.pr, a.head, inline, set(paths)) if inline else 0
+        n = plat.post_inline(proj, num, a.head, inline, set(paths), extra=info) if inline else 0
         log("汇总评论 %s，行内评论 %d 条" % (how, n))
     blocking = [f for f in layer1 + model_out.get("findings", []) if f["level"] == "阻断"]
     if (a.fail_on_blocking or os.environ.get("REVIEW_FAIL_ON_BLOCKING") == "1") and blocking:
@@ -235,9 +254,10 @@ def cmd_audit(a):
     system = read_doc(HERE, "prompts/audit_system.md")
     user = "范围：%s\n\n问题：\n%s\n\n仓库根目录就是当前目录，用工具自行阅读。" % (a.scope, read_doc(cwd, a.question_file) if a.question_file else a.question)
     backend, model = pick_backend_and_model(a, cfg, "full")
-    text, usage = run_model(backend, system, user, model, a.max_turns or 60, cfg, cwd, a.budget)
+    text, usage = run_model(backend, system, user, model, a.max_turns or cfg["max_turns"].get("audit", 80), cfg, cwd, a.budget, "audit")
     data = parse_model_json(text)
-    md = render_markdown({"head": "audit", "title": a.scope}, "full", [], data, usage, cfg, backend, model)
+    md = render_markdown({"head": "audit", "title": a.scope}, "full", [], data, usage, cfg, backend, model,
+                         title="## 外部审视结果：%s" % a.scope)
     if data.get("assumptions"):
         md += "\n\n### 评审者的假定\n" + "\n".join("- %s" % s for s in data["assumptions"])
     if a.out:
@@ -258,8 +278,10 @@ def main():
     p.add_argument("--merge-base", action="store_true", help="用 merge-base(base, head) 作为比较基线")
     p.add_argument("--repo-root", default=".")
     p.add_argument("--config")
-    p.add_argument("--github-repo", help="owner/name")
-    p.add_argument("--pr", type=int)
+    p.add_argument("--github-repo", help="owner/name（GitHub）")
+    p.add_argument("--pr", type=int, help="GitHub PR 号")
+    p.add_argument("--gitlab-project", help="GitLab 项目 id 或 group/project 路径")
+    p.add_argument("--mr", type=int, help="GitLab MR iid")
     p.add_argument("--title")
     p.add_argument("--body")
     p.add_argument("--body-file")
