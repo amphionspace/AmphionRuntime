@@ -1,0 +1,33 @@
+# GitLab 薄层：与 .github/workflows/review.yml 等价。审查代码从目标分支取（git archive），MR 分支只提供被审代码。
+# 需要的 CI/CD 变量：GITLAB_TOKEN（项目 Access Token，api scope，用于发评论）、DEEPSEEK_API_KEY（或按 config.json 的 llm 配置换成对应密钥）。
+stages: [review]
+
+review-agent:
+  stage: review
+  image: python:3.11
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_EVENT_TYPE != "detached"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  variables:
+    GIT_DEPTH: "0"
+    REVIEW_FAIL_ON_BLOCKING: "0"
+  script:
+    - git fetch --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - mkdir -p .review-base
+    - |
+      if git archive "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" tools/review-agent 2>/dev/null | tar -x -C .review-base; then
+        echo "审查代码来自目标分支 $CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+      else
+        echo "目标分支没有 tools/review-agent，跳过审查"; exit 0
+      fi
+    - (cd .review-base/tools/review-agent && python3 -m unittest test_review_agent)
+    - |
+      python3 .review-base/tools/review-agent/runner.py pr-review --repo-root . \
+        --base "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --head "$CI_COMMIT_SHA" --merge-base \
+        --gitlab-project "$CI_PROJECT_ID" --mr "$CI_MERGE_REQUEST_IID" \
+        --out review-agent-out/report.json
+  artifacts:
+    when: always
+    paths: [review-agent-out/]
+    expire_in: 30 days
+  timeout: 30m

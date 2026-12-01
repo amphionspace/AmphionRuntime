@@ -1,0 +1,63 @@
+# 零记忆外部审视：在全新 runner 上 clone 仓库，用 tools/review-agent 的 audit 模式按范围找问题。
+# 没有缓存、没有记忆、没有上一轮处置表。结果存为工件并开一个 issue，由人先看再交给日常 agent 处置。
+name: External Audit
+
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: 审视范围（一句话）
+        required: true
+        default: 新人构建路径
+      question_file:
+        description: 范围与问题文件（仓库内路径）
+        required: true
+        default: docs/engineering/external-review/round1-newcomer-build.md
+      model:
+        description: 模型名（留空用 config.json 的全量模型）
+        required: false
+        default: ""
+      max_turns:
+        description: 最大工具轮数
+        required: false
+        default: "80"
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  audit:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Run audit
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          AUDIT_API_KEY: ${{ secrets.AUDIT_API_KEY }}
+        run: |
+          # AUDIT_API_KEY 存在时优先给外部审视用（可配成与日常不同厂商的 OpenAI 兼容接口，base_url 用 AUDIT_BASE_URL 变量）
+          if [ -n "$AUDIT_API_KEY" ]; then export DEEPSEEK_API_KEY="$AUDIT_API_KEY"; fi
+          if [ -n "${{ vars.AUDIT_BASE_URL }}" ]; then export AUDIT_BASE_URL="${{ vars.AUDIT_BASE_URL }}"; fi
+          MODEL_ARG=""; [ -n "${{ inputs.model }}" ] && MODEL_ARG="--model ${{ inputs.model }}"
+          python3 tools/review-agent/runner.py audit --scope "${{ inputs.scope }}" \
+            --question-file "${{ inputs.question_file }}" --max-turns "${{ inputs.max_turns }}" $MODEL_ARG \
+            --out audit-out/audit.json | tee audit-out/summary.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: external-audit
+          path: audit-out/
+          retention-days: 90
+      - name: Open issue with results
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TITLE="外部审视：${{ inputs.scope }}（$(date +%Y-%m-%d)）"
+          gh issue create -R "${{ github.repository }}" -t "$TITLE" -F audit-out/audit.md -l "external-audit" 2>/dev/null \
+            || gh issue create -R "${{ github.repository }}" -t "$TITLE" -F audit-out/audit.md
