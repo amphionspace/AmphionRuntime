@@ -34,10 +34,10 @@ def review(system, user, model, max_turns, max_tokens, repo_root, log, token_bud
     if not key:
         raise RuntimeError("缺少 %s" % api_key_env)
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-    usage = {"input": 0, "output": 0}
+    usage = {"input": 0, "input_cache_hit": 0, "output": 0, "billable": 0}
     tools_on = True
     for turn in range(max_turns + 1):
-        if turn == max_turns or (token_budget and usage["input"] + usage["output"] > token_budget):
+        if turn == max_turns or (token_budget and usage["billable"] > token_budget):
             if tools_on:
                 log("轮数或 token 预算耗尽，要求直接给结论")
                 messages.append({"role": "user", "content": "工具轮数已用完，请基于已读到的内容直接输出最终 JSON。"})
@@ -52,8 +52,12 @@ def review(system, user, model, max_turns, max_tokens, repo_root, log, token_bud
             payload["tools"] = OPENAI_TOOLS
         resp = _post(base_url, key, payload)
         u = resp.get("usage", {})
+        hit = u.get("prompt_cache_hit_tokens", 0)
         usage["input"] += u.get("prompt_tokens", 0)
+        usage["input_cache_hit"] += hit
         usage["output"] += u.get("completion_tokens", 0)
+        # 预算按"未命中缓存的输入 + 输出"计，缓存命中的重复上下文不计（DeepSeek 等按命中/未命中分别计价）
+        usage["billable"] += u.get("prompt_cache_miss_tokens", u.get("prompt_tokens", 0) - hit) + u.get("completion_tokens", 0)
         choice = resp["choices"][0]
         msg = choice["message"]
         calls = msg.get("tool_calls") or []

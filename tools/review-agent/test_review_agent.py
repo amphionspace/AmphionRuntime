@@ -134,9 +134,6 @@ class GithubTest(unittest.TestCase):
         self.assertEqual(reqs[-1], ("PATCH", "/repos/o/r/issues/comments/999"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class OpenAICompatLoopTest(unittest.TestCase):
     def test_tool_loop_then_json(self):
@@ -193,3 +190,7 @@ class OpenAICompatTruncationTest(unittest.TestCase):
         data = json.loads(text)
         self.assertEqual(data["findings"], [])
         self.assertIn("finish_reason=length", data["unknowns"][0]["missing"])
+
+
+if __name__ == "__main__":
+    unittest.main()
