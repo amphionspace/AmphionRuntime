@@ -16,7 +16,30 @@ import tools_fs  # noqa: E402
 from classify import classify, counterparts, tier_of  # noqa: E402
 
 CFG = json.load(open(os.path.join(HERE, "config.json"), encoding="utf-8"))
-REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
+
+
+def make_repo(files):
+    """建一个临时 git 仓库并提交 files（{path: content}），返回目录。测试不依赖真实仓库的其它文件。"""
+    d = tempfile.mkdtemp()
+    subprocess.run(["git", "init", "-q", d], check=True)
+    for rel, content in files.items():
+        full = os.path.join(d, rel)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8") as f:
+            f.write(content)
+    subprocess.run(["git", "-C", d, "add", "."], check=True)
+    subprocess.run(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"], check=True)
+    return d
+
+
+REPO = make_repo({
+    "AGENTS.md": "# rules\n- `isFinal` 表示句末\n",
+    "docs/a.md": "x\n",
+    "asr/android/sdk/src/main/java/com/amphion/asr/internal/SpeakerTurnFinalizer.kt": "class SpeakerTurnFinalizer\n",
+    "asr/harmony/sdk/src/main/ets/com/amphion/asr/SpeakerTurnFinalizer.ts": "export class SpeakerTurnFinalizer {}\n",
+    "asr/android/sdk-police/src/main/cpp/lac_person_ner_jni.cpp": "//\n",
+    "asr/harmony/sdk/src/main/cpp/lac_person_ner.cpp": "//\n",
+})
 
 
 class ClassifyTest(unittest.TestCase):
@@ -39,6 +62,10 @@ class ClassifyTest(unittest.TestCase):
         pairs = counterparts(["asr/android/sdk/src/main/java/com/amphion/asr/internal/SpeakerTurnFinalizer.kt"], CFG, REPO)
         self.assertEqual(pairs[0][1], "asr/harmony/sdk/src/main/ets/com/amphion/asr/SpeakerTurnFinalizer.ts")
         self.assertFalse(pairs[0][2])
+        cpp = counterparts(["asr/android/sdk-police/src/main/cpp/lac_person_ner_jni.cpp"], CFG, REPO)
+        self.assertEqual(cpp[0][1], "asr/harmony/sdk/src/main/cpp/lac_person_ner.cpp")
+        back = counterparts(["asr/harmony/sdk/src/main/cpp/lac_person_ner.cpp"], CFG, REPO)
+        self.assertEqual(back[0][1], "asr/android/sdk-police/src/main/cpp/lac_person_ner_jni.cpp")
 
 
 class ChecksTest(unittest.TestCase):
@@ -81,7 +108,7 @@ class ToolsFsTest(unittest.TestCase):
         self.assertEqual(tools_fs.run_tool(REPO, "grep", {"pattern": "zzz_no_such" + "_token_zzz"}), "(无匹配)")
 
     def test_escape(self):
-        self.assertIn("工具错误", tools_fs.run_tool(REPO, "read_file", {"path": "../AmphionRuntime-old/x"}))
+        self.assertIn("工具错误", tools_fs.run_tool(REPO, "read_file", {"path": "../" + os.path.basename(REPO) + "-old/x"}))
         self.assertIn("工具错误", tools_fs.run_tool(REPO, "read_file", {"path": "/etc/passwd"}))
 
 
