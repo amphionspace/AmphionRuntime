@@ -54,13 +54,22 @@ def review(system, user, model, max_turns, max_tokens, repo_root, log, token_bud
         u = resp.get("usage", {})
         usage["input"] += u.get("prompt_tokens", 0)
         usage["output"] += u.get("completion_tokens", 0)
-        msg = resp["choices"][0]["message"]
+        choice = resp["choices"][0]
+        msg = choice["message"]
         calls = msg.get("tool_calls") or []
+        finish = choice.get("finish_reason")
+        if finish == "length":
+            log("finish_reason=length：输出被 max_tokens=%d 截断" % max_tokens)
+            if not (msg.get("content") or "").strip():
+                return json.dumps({"findings": [], "unknowns": [{"question": "模型输出被截断，没有得到结论",
+                                   "missing": "finish_reason=length，max_tokens=%d 已用尽（含思考 token）；请换模型或调大 llm.max_tokens_by_model" % max_tokens}]},
+                                  ensure_ascii=False), usage
         assistant = {"role": "assistant", "content": msg.get("content") or ""}
         if calls:
             assistant["tool_calls"] = calls
         messages.append(assistant)
         if not calls or not tools_on:
+            log("最终答复 finish_reason=%s content=%d chars" % (finish, len(msg.get("content") or "")))
             return strip_fence(msg.get("content") or ""), usage
         for c in calls:
             try:

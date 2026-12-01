@@ -179,3 +179,17 @@ class OpenAICompatLoopTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True):
             with self.assertRaises(RuntimeError):
                 llm_openai_compat.review("s", "u", "m", 1, 10, REPO, lambda m: None)
+
+
+class OpenAICompatTruncationTest(unittest.TestCase):
+    def test_length_with_empty_content_reports_unknown(self):
+        import llm_openai_compat
+
+        def fake_post(base_url, key, payload):
+            return {"usage": {"prompt_tokens": 1, "completion_tokens": 8000},
+                    "choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": ""}}]}
+        with mock.patch.object(llm_openai_compat, "_post", fake_post), mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "x"}):
+            text, usage = llm_openai_compat.review("s", "u", "deepseek-reasoner", 3, 8000, REPO, lambda m: None)
+        data = json.loads(text)
+        self.assertEqual(data["findings"], [])
+        self.assertIn("finish_reason=length", data["unknowns"][0]["missing"])

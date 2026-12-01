@@ -148,10 +148,14 @@
     "base_url": "https://api.deepseek.com",
     "api_key_env": "DEEPSEEK_API_KEY",
     "models": {
-      "full": "deepseek-reasoner",
+      "full": "deepseek-chat",
       "light": "deepseek-chat"
     },
-    "note": "backend 可选 openai（任何 OpenAI 兼容接口，含 DeepSeek）/ anthropic / claude-cli；anthropic 后端用 ANTHROPIC_API_KEY，模型见 models_anthropic"
+    "note": "backend 可选 openai（任何 OpenAI 兼容接口，含 DeepSeek）/ anthropic / claude-cli。deepseek-reasoner 的 max_tokens 含思考过程，8000 会被思考耗尽导致答案为空，若启用请用 max_tokens_by_model 里的 32000",
+    "max_tokens_by_model": {
+      "deepseek-reasoner": 32000,
+      "deepseek-chat": 8000
+    }
   },
   "models_anthropic": {
     "full": "claude-opus-5",

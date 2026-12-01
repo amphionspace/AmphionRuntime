@@ -84,7 +84,8 @@ def parse_model_json(text):
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
-        return {"findings": [], "unknowns": [{"question": "模型输出不是合法 JSON", "missing": text[:300]}]}
+        return {"findings": [], "unknowns": [{"question": "模型输出不是合法 JSON",
+                                               "missing": (text[:300] if text.strip() else "模型返回空内容")}]}
     data.setdefault("findings", [])
     data.setdefault("unknowns", [])
     for f in data["findings"]:
@@ -143,7 +144,8 @@ def run_model(backend, system, user, model, max_turns, cfg, cwd, budget, tier="f
     if backend == "openai":
         import llm_openai_compat
         llm = cfg.get("llm", {})
-        return llm_openai_compat.review(system, user, model, max_turns, cfg["max_tokens"], cwd, log,
+        max_tokens = llm.get("max_tokens_by_model", {}).get(model, cfg["max_tokens"])
+        return llm_openai_compat.review(system, user, model, max_turns, max_tokens, cwd, log,
                                         token_budget=cfg.get("token_budget", {}).get(tier),
                                         base_url=llm.get("base_url", "https://api.deepseek.com"),
                                         api_key_env=llm.get("api_key_env", "DEEPSEEK_API_KEY"))
