@@ -29,10 +29,14 @@ def _post(payload):
     raise RuntimeError("Anthropic API 重试耗尽")
 
 
-def review(system, user, model, max_turns, max_tokens, repo_root, log):
+def review(system, user, model, max_turns, max_tokens, repo_root, log, token_budget=None):
+    """token_budget：累计 input+output token 上限，超出后停止调用工具，要求直接给结论。"""
     messages = [{"role": "user", "content": user}]
     usage = {"input": 0, "output": 0}
     for turn in range(max_turns):
+        if token_budget and usage["input"] + usage["output"] > token_budget:
+            log("token 预算 %d 已用尽" % token_budget)
+            break
         resp = _post({"model": model, "max_tokens": max_tokens, "system": system, "tools": TOOLS, "messages": messages})
         u = resp.get("usage", {})
         usage["input"] += u.get("input_tokens", 0)
@@ -49,8 +53,12 @@ def review(system, user, model, max_turns, max_tokens, repo_root, log):
                 log("tool %s %s -> %d chars" % (c["name"], json.dumps(c.get("input"), ensure_ascii=False)[:120], len(out)))
                 results.append({"type": "tool_result", "tool_use_id": c["id"], "content": out[:60000]})
         messages.append({"role": "user", "content": results})
-    # 轮数耗尽：要求直接给结论
+    # 轮数或预算耗尽：要求直接给结论（历史里有 tool 块，必须仍带 tools 定义）
     messages.append({"role": "user", "content": "工具轮数已用完，请基于已读到的内容直接输出最终 JSON。"})
-    resp = _post({"model": model, "max_tokens": max_tokens, "system": system, "messages": messages})
+    resp = _post({"model": model, "max_tokens": max_tokens, "system": system, "tools": TOOLS,
+                  "tool_choice": {"type": "none"}, "messages": messages})
+    u = resp.get("usage", {})
+    usage["input"] += u.get("input_tokens", 0)
+    usage["output"] += u.get("output_tokens", 0)
     text = "".join(c.get("text", "") for c in resp.get("content", []) if c.get("type") == "text")
     return strip_fence(text), usage

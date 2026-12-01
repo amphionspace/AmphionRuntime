@@ -17,8 +17,9 @@ TOOLS = [
 
 
 def _safe(root, path):
-    p = os.path.realpath(os.path.join(root, path or "."))
-    if not p.startswith(os.path.realpath(root)):
+    r = os.path.realpath(root)
+    p = os.path.realpath(os.path.join(r, path or "."))
+    if os.path.commonpath([r, p]) != r:
         raise ValueError("路径越出仓库")
     return p
 
@@ -35,8 +36,9 @@ def run_tool(root, name, args):
             e = min(len(lines), int(args.get("end_line") or s + 199), s + 399)
             return "".join("%d\t%s" % (i, lines[i - 1]) for i in range(s, e + 1)) or "(空)"
         if name == "grep":
-            cmd = ["git", "grep", "-n", "-I", "-E", "--", args["pattern"]]
+            cmd = ["git", "grep", "-n", "-I", "-E", "-e", args["pattern"], "--"]
             if args.get("path"):
+                _safe(root, args["path"])
                 cmd.append(args["path"])
             r = subprocess.run(cmd, cwd=root, capture_output=True, text=True, errors="replace")
             out = r.stdout.splitlines()

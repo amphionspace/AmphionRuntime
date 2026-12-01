@@ -13,7 +13,7 @@ python3 tools/review-agent/runner.py pr-review --base main --head HEAD --merge-b
 # CI（GitHub Actions，见 .github/workflows/review.yml）
 python3 tools/review-agent/runner.py pr-review --base origin/main --head <sha> --merge-base --github-repo owner/name --pr <n>
 # 外部审视
-python3 tools/review-agent/runner.py audit --scope "新人构建路径" --question-file docs/engineering/external-review/round1.md --out /tmp/a/audit.json
+python3 tools/review-agent/runner.py audit --scope "新人构建路径" --question-file docs/engineering/external-review/round1-newcomer-build.md --out /tmp/a/audit.json
 ```
 
-分级、禁入文件、密钥模式、对端映射、模型与预算都在 `config.json`。GitLab 适配器与 `.gitlab-ci.yml` 后续补，runner 不变。
+分级、禁入文件、密钥模式、对端映射、模型、轮数与 token 预算都在 `config.json`（anthropic 后端按累计 token 限额，claude-cli 后端按美元限额）。CI 里 runner、提示与配置一律从基线分支 checkout，PR 分支只提供被审的代码与 diff。设置 `REVIEW_FAIL_ON_BLOCKING=1` 时阻断项让 job 失败，用于设为 required check 之后。GitLab 适配器与 `.gitlab-ci.yml` 后续补，runner 不变。

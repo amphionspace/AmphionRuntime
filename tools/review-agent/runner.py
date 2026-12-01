@@ -129,10 +129,11 @@ def render_markdown(meta, overall, layer1, model_out, usage, cfg, backend, model
     return "\n".join(lines)
 
 
-def run_model(backend, system, user, model, max_turns, cfg, cwd, budget):
+def run_model(backend, system, user, model, max_turns, cfg, cwd, budget, tier="full"):
     if backend == "anthropic":
         import llm_anthropic
-        return llm_anthropic.review(system, user, model, max_turns, cfg["max_tokens"], cwd, log)
+        return llm_anthropic.review(system, user, model, max_turns, cfg["max_tokens"], cwd, log,
+                                    token_budget=cfg.get("token_budget", {}).get(tier))
     if backend == "claude-cli":
         import llm_claude_cli
         return llm_claude_cli.review(system, user, model, max_turns, cfg["max_tokens"], cwd, log, budget)
@@ -172,7 +173,8 @@ def cmd_pr_review(a):
         diff = build_diff(base, a.head, reviewed, cfg, cwd)
         system = read_doc(HERE, "prompts/review_system.md")
         user = build_user_prompt(meta, {p: per_tier[p] for p in reviewed}, overall, pairs, layer1, diff, cfg, cwd)
-        text, usage = run_model(a.backend, system, user, model, cfg["max_turns"][overall], cfg, cwd, cfg["max_budget_usd"][overall])
+        text, usage = run_model(a.backend, system, user, model, cfg["max_turns"][overall], cfg, cwd,
+                                cfg["max_budget_usd"][overall], overall)
         model_out = parse_model_json(text)
     report = {"generated_at": datetime.datetime.now().isoformat(timespec="seconds"), "meta": meta, "tier": overall,
               "per_file_tier": per_tier, "counterparts": pairs, "layer1": layer1, "model": model_out,
@@ -184,8 +186,11 @@ def cmd_pr_review(a):
             json.dump(report, f, ensure_ascii=False, indent=2)
         with open(os.path.splitext(a.out)[0] + ".md", "w", encoding="utf-8") as f:
             f.write(md)
+    total_findings = len(layer1) + len(model_out.get("findings", []))
     if a.dry_run or not (a.pr and a.github_repo):
         print(md)
+    elif overall == "skip" and total_findings == 0:
+        log("跳过级别且无发现，不发评论")
     else:
         import platform_github
         how = platform_github.upsert_summary(a.github_repo, a.pr, cfg["comment_marker"], md)
@@ -194,7 +199,7 @@ def cmd_pr_review(a):
         n = platform_github.post_inline(a.github_repo, a.pr, a.head, inline, set(paths)) if inline else 0
         log("汇总评论 %s，行内评论 %d 条" % (how, n))
     blocking = [f for f in layer1 + model_out.get("findings", []) if f["level"] == "阻断"]
-    if a.fail_on_blocking and blocking:
+    if (a.fail_on_blocking or os.environ.get("REVIEW_FAIL_ON_BLOCKING") == "1") and blocking:
         log("存在 %d 条阻断项" % len(blocking))
         return 2
     return 0

@@ -30,8 +30,13 @@ def pr_info(repo, number):
 
 
 def upsert_summary(repo, number, marker, body):
-    comments = _req("GET", "/repos/%s/issues/%s/comments?per_page=100" % (repo, number))
-    mine = [c for c in comments if marker in (c.get("body") or "")]
+    mine, page = [], 1
+    while True:
+        batch = _req("GET", "/repos/%s/issues/%s/comments?per_page=100&page=%d" % (repo, number, page))
+        mine += [c for c in batch if marker in (c.get("body") or "")]
+        if len(batch) < 100 or page >= 20:
+            break
+        page += 1
     if mine:
         _req("PATCH", "/repos/%s/issues/comments/%s" % (repo, mine[-1]["id"]), {"body": body})
         return "updated"

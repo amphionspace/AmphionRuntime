@@ -12,7 +12,8 @@ def review(system, user, model, max_turns, max_tokens, repo_root, log, budget_us
         f.write(system)
         sys_path = f.name
     cmd = ["claude", "-p", "--output-format", "json", "--system-prompt-file", sys_path,
-           "--allowedTools", "Read,Grep,Glob,LS", "--max-turns", str(max_turns), "--max-budget-usd", str(budget_usd)]
+           "--allowedTools", "Read,Grep,Glob,LS",
+           "--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Agent,Task", "--max-turns", str(max_turns), "--max-budget-usd", str(budget_usd)]
     alias = {"claude-opus-5": "opus", "claude-sonnet-5": "sonnet", "claude-fable-5-1": "opus"}
     if model:
         cmd += ["--model", alias.get(model, model)]
