@@ -129,7 +129,24 @@ def render_markdown(meta, overall, layer1, model_out, usage, cfg, backend, model
     return "\n".join(lines)
 
 
+def pick_backend_and_model(a, cfg, tier):
+    llm = cfg.get("llm", {})
+    backend = a.backend or llm.get("backend", "anthropic")
+    if a.model:
+        return backend, a.model
+    if backend == "openai":
+        return backend, llm["models"][tier]
+    return backend, cfg["models_anthropic"][tier]
+
+
 def run_model(backend, system, user, model, max_turns, cfg, cwd, budget, tier="full"):
+    if backend == "openai":
+        import llm_openai_compat
+        llm = cfg.get("llm", {})
+        return llm_openai_compat.review(system, user, model, max_turns, cfg["max_tokens"], cwd, log,
+                                        token_budget=cfg.get("token_budget", {}).get(tier),
+                                        base_url=llm.get("base_url", "https://api.deepseek.com"),
+                                        api_key_env=llm.get("api_key_env", "DEEPSEEK_API_KEY"))
     if backend == "anthropic":
         import llm_anthropic
         return llm_anthropic.review(system, user, model, max_turns, cfg["max_tokens"], cwd, log,
@@ -164,22 +181,22 @@ def cmd_pr_review(a):
     pairs = counterparts([p for p in paths if per_tier[p] == "full"], cfg, cwd)
     layer1 = checks.run_all(changed, cfg, base, a.head, cwd, meta["branch"], meta["title"], meta["body"], overall, pairs)
     log("files=%d tier=%s layer1=%d" % (len(paths), overall, len(layer1)))
-    model_out, usage, model = {"findings": [], "unknowns": []}, {}, "-"
+    model_out, usage, model, backend = {"findings": [], "unknowns": []}, {}, "-", a.backend or cfg.get("llm", {}).get("backend", "anthropic")
     if overall == "skip" or a.no_model:
         log("跳过模型审查（tier=%s, no_model=%s）" % (overall, a.no_model))
     else:
-        model = a.model or cfg["models"][overall]
+        backend, model = pick_backend_and_model(a, cfg, overall)
         reviewed = [p for p in paths if per_tier[p] != "skip"]
         diff = build_diff(base, a.head, reviewed, cfg, cwd)
         system = read_doc(HERE, "prompts/review_system.md")
         user = build_user_prompt(meta, {p: per_tier[p] for p in reviewed}, overall, pairs, layer1, diff, cfg, cwd)
-        text, usage = run_model(a.backend, system, user, model, cfg["max_turns"][overall], cfg, cwd,
+        text, usage = run_model(backend, system, user, model, cfg["max_turns"][overall], cfg, cwd,
                                 cfg["max_budget_usd"][overall], overall)
         model_out = parse_model_json(text)
     report = {"generated_at": datetime.datetime.now().isoformat(timespec="seconds"), "meta": meta, "tier": overall,
               "per_file_tier": per_tier, "counterparts": pairs, "layer1": layer1, "model": model_out,
-              "usage": usage, "backend": a.backend, "model_name": model}
-    md = render_markdown(meta, overall, layer1, model_out, usage, cfg, a.backend, model)
+              "usage": usage, "backend": backend, "model_name": model}
+    md = render_markdown(meta, overall, layer1, model_out, usage, cfg, backend, model)
     if a.out:
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
         with open(a.out, "w", encoding="utf-8") as f:
@@ -210,10 +227,10 @@ def cmd_audit(a):
     cfg = load_cfg(a.config or os.path.join(HERE, "config.json"))
     system = read_doc(HERE, "prompts/audit_system.md")
     user = "范围：%s\n\n问题：\n%s\n\n仓库根目录就是当前目录，用工具自行阅读。" % (a.scope, read_doc(cwd, a.question_file) if a.question_file else a.question)
-    model = a.model or cfg["models"]["full"]
-    text, usage = run_model(a.backend, system, user, model, a.max_turns or 60, cfg, cwd, a.budget)
+    backend, model = pick_backend_and_model(a, cfg, "full")
+    text, usage = run_model(backend, system, user, model, a.max_turns or 60, cfg, cwd, a.budget)
     data = parse_model_json(text)
-    md = render_markdown({"head": "audit", "title": a.scope}, "full", [], data, usage, cfg, a.backend, model)
+    md = render_markdown({"head": "audit", "title": a.scope}, "full", [], data, usage, cfg, backend, model)
     if data.get("assumptions"):
         md += "\n\n### 评审者的假定\n" + "\n".join("- %s" % s for s in data["assumptions"])
     if a.out:
@@ -240,7 +257,7 @@ def main():
     p.add_argument("--body")
     p.add_argument("--body-file")
     p.add_argument("--branch")
-    p.add_argument("--backend", default="anthropic", choices=["anthropic", "claude-cli"])
+    p.add_argument("--backend", choices=["openai", "anthropic", "claude-cli"], help="默认取 config.json 的 llm.backend")
     p.add_argument("--model")
     p.add_argument("--no-model", action="store_true")
     p.add_argument("--dry-run", action="store_true", help="只打印，不发评论")
@@ -253,7 +270,7 @@ def main():
     q.add_argument("--question-file")
     q.add_argument("--repo-root", default=".")
     q.add_argument("--config")
-    q.add_argument("--backend", default="anthropic", choices=["anthropic", "claude-cli"])
+    q.add_argument("--backend", choices=["openai", "anthropic", "claude-cli"])
     q.add_argument("--model")
     q.add_argument("--max-turns", type=int)
     q.add_argument("--budget", type=float, default=5.0)

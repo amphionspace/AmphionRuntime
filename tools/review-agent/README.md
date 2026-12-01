@@ -10,6 +10,7 @@
 ```
 # 本地试跑（用已登录的 Claude Code CLI，不发评论）
 python3 tools/review-agent/runner.py pr-review --base main --head HEAD --merge-base --backend claude-cli --dry-run --out /tmp/r/report.json
+# 模型后端由 config.json 的 llm.backend 决定：openai（默认，DeepSeek：DEEPSEEK_API_KEY）/ anthropic（ANTHROPIC_API_KEY）/ claude-cli（本地）
 # CI（GitHub Actions，见 .github/workflows/review.yml）
 python3 tools/review-agent/runner.py pr-review --base origin/main --head <sha> --merge-base --github-repo owner/name --pr <n>
 # 外部审视

@@ -77,7 +77,7 @@ class ToolsFsTest(unittest.TestCase):
         self.assertTrue(out.startswith("1\t"))
         out = tools_fs.run_tool(REPO, "grep", {"pattern": "isFinal", "path": "AGENTS.md"})
         self.assertIn("AGENTS.md:", out)
-        self.assertEqual(tools_fs.run_tool(REPO, "grep", {"pattern": "zzz_no_such_token_zzz"}), "(无匹配)")
+        self.assertEqual(tools_fs.run_tool(REPO, "grep", {"pattern": "zzz_no_such" + "_token_zzz"}), "(无匹配)")
 
     def test_escape(self):
         self.assertIn("工具错误", tools_fs.run_tool(REPO, "read_file", {"path": "../AmphionRuntime-old/x"}))
@@ -136,3 +136,46 @@ class GithubTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OpenAICompatLoopTest(unittest.TestCase):
+    def test_tool_loop_then_json(self):
+        import llm_openai_compat
+        calls = []
+
+        def fake_post(base_url, key, payload):
+            calls.append(json.loads(json.dumps(payload)))
+            if len(calls) == 1:
+                return {"usage": {"prompt_tokens": 10, "completion_tokens": 2}, "choices": [{"message": {
+                    "role": "assistant", "content": None,
+                    "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "grep", "arguments": json.dumps({"pattern": "isFinal", "path": "AGENTS.md"})}}]}}]}
+            return {"usage": {"prompt_tokens": 30, "completion_tokens": 5}, "choices": [{"message": {
+                "role": "assistant", "content": '{"findings": [], "unknowns": []}'}}]}
+        with mock.patch.object(llm_openai_compat, "_post", fake_post), mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "x"}):
+            text, usage = llm_openai_compat.review("s", "u", "deepseek-chat", 5, 100, REPO, lambda m: None)
+        self.assertEqual(json.loads(text), {"findings": [], "unknowns": []})
+        self.assertEqual(usage, {"input": 40, "output": 7})
+        self.assertEqual(calls[1]["messages"][-1]["role"], "tool")
+        self.assertIn("AGENTS.md:", calls[1]["messages"][-1]["content"])
+
+    def test_turns_exhausted(self):
+        import llm_openai_compat
+        calls = []
+
+        def fake_post(base_url, key, payload):
+            calls.append(payload)
+            if payload.get("tool_choice") == "none":
+                return {"usage": {}, "choices": [{"message": {"role": "assistant", "content": '{"findings": []}'}}]}
+            return {"usage": {"prompt_tokens": 1, "completion_tokens": 1}, "choices": [{"message": {
+                "role": "assistant", "content": None,
+                "tool_calls": [{"id": "c", "type": "function", "function": {"name": "list_dir", "arguments": "{}"}}]}}]}
+        with mock.patch.object(llm_openai_compat, "_post", fake_post), mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "x"}):
+            text, _ = llm_openai_compat.review("s", "u", "m", 2, 100, REPO, lambda m: None)
+        self.assertEqual(json.loads(text), {"findings": []})
+        self.assertEqual(len(calls), 3)
+
+    def test_missing_key(self):
+        import llm_openai_compat
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(RuntimeError):
+                llm_openai_compat.review("s", "u", "m", 1, 10, REPO, lambda m: None)

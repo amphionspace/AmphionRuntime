@@ -1,0 +1,73 @@
+"""OpenAI 兼容 Chat Completions 后端（DeepSeek、通义、内网网关等），标准库实现，带工具循环。
+环境变量：由 config.json 的 llm.api_key_env 指定密钥变量名（默认 DEEPSEEK_API_KEY），llm.base_url 指定地址。密钥不打印。"""
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+
+from tools_fs import TOOLS, run_tool, strip_fence
+
+OPENAI_TOOLS = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
+                                                  "parameters": t["input_schema"]}} for t in TOOLS]
+
+
+def _post(base_url, key, payload):
+    req = urllib.request.Request(base_url.rstrip("/") + "/chat/completions", data=json.dumps(payload).encode(),
+                                 headers={"content-type": "application/json", "authorization": "Bearer " + key})
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(req, timeout=600) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors="replace")[:500]
+            if e.code in (429, 500, 502, 503) and attempt < 3:
+                time.sleep(5 * (attempt + 1))
+                continue
+            raise RuntimeError("LLM API %s: %s" % (e.code, body))
+    raise RuntimeError("LLM API 重试耗尽")
+
+
+def review(system, user, model, max_turns, max_tokens, repo_root, log, token_budget=None,
+           base_url="https://api.deepseek.com", api_key_env="DEEPSEEK_API_KEY"):
+    key = os.environ.get(api_key_env)
+    if not key:
+        raise RuntimeError("缺少 %s" % api_key_env)
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    usage = {"input": 0, "output": 0}
+    tools_on = True
+    for turn in range(max_turns + 1):
+        if turn == max_turns or (token_budget and usage["input"] + usage["output"] > token_budget):
+            if tools_on:
+                log("轮数或 token 预算耗尽，要求直接给结论")
+                messages.append({"role": "user", "content": "工具轮数已用完，请基于已读到的内容直接输出最终 JSON。"})
+                tools_on = False
+            else:
+                break
+        payload = {"model": model, "max_tokens": max_tokens, "messages": messages, "temperature": 0}
+        if tools_on:
+            payload["tools"] = OPENAI_TOOLS
+        else:
+            payload["tool_choice"] = "none"
+            payload["tools"] = OPENAI_TOOLS
+        resp = _post(base_url, key, payload)
+        u = resp.get("usage", {})
+        usage["input"] += u.get("prompt_tokens", 0)
+        usage["output"] += u.get("completion_tokens", 0)
+        msg = resp["choices"][0]["message"]
+        calls = msg.get("tool_calls") or []
+        assistant = {"role": "assistant", "content": msg.get("content") or ""}
+        if calls:
+            assistant["tool_calls"] = calls
+        messages.append(assistant)
+        if not calls or not tools_on:
+            return strip_fence(msg.get("content") or ""), usage
+        for c in calls:
+            try:
+                args = json.loads(c["function"].get("arguments") or "{}")
+            except json.JSONDecodeError:
+                args = {}
+            out = run_tool(repo_root, c["function"]["name"], args)
+            log("tool %s %s -> %d chars" % (c["function"]["name"], json.dumps(args, ensure_ascii=False)[:120], len(out)))
+            messages.append({"role": "tool", "tool_call_id": c["id"], "content": out[:60000]})
+    return "", usage
