@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""AmphionRuntime 审查 runner。
+
+  pr-review  对一个提交范围做三层审查（确定性检查 → 模型审查 → 发布评论）
+  audit      零上下文外部审视：给范围与问题，在干净 clone 上跑
+
+仅依赖标准库 + git。模型后端：anthropic（CI）或 claude-cli（本地试跑）。
+"""
+import argparse
+import datetime
+import json
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import checks  # noqa: E402
+from classify import classify, counterparts  # noqa: E402
+
+LEVELS = ["阻断", "应修", "建议"]
+
+
+def log(msg):
+    print("[review-agent] " + msg, file=sys.stderr, flush=True)
+
+
+def git(args, cwd):
+    return subprocess.run(["git"] + args, cwd=cwd, capture_output=True, text=True, errors="replace", check=True).stdout
+
+
+def load_cfg(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def changed_files(base, head, cwd):
+    out = []
+    for line in git(["diff", "--name-status", "-M", base, head], cwd).splitlines():
+        parts = line.split("\t")
+        status = parts[0][0]
+        path = parts[-1]
+        out.append((path, status))
+    return out
+
+
+def build_diff(base, head, paths, cfg, cwd):
+    chunks, total = [], 0
+    for p in paths:
+        d = git(["diff", "--unified=5", base, head, "--", p], cwd)
+        if len(d) > cfg["per_file_char_limit"]:
+            d = d[:cfg["per_file_char_limit"]] + "\n...(该文件 diff 截断)\n"
+        if total + len(d) > cfg["diff_char_limit"]:
+            chunks.append("...(总 diff 超过上限，其余 %d 个文件未内联，请用工具读取)\n" % (len(paths) - len(chunks)))
+            break
+        chunks.append(d)
+        total += len(d)
+    return "".join(chunks)
+
+
+def read_doc(cwd, rel):
+    p = os.path.join(cwd, rel)
+    if not os.path.isfile(p):
+        return "(缺少 %s)" % rel
+    with open(p, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def build_user_prompt(meta, per_tier, overall, pairs, layer1, diff, cfg, cwd):
+    files = "\n".join("- %s  [%s]" % (p, t) for p, t in per_tier.items())
+    cps = "\n".join("- %s ↔ %s%s" % (a, b or "（无对端）", "" if (not b or c) else "（对端未改）") for a, b, c in pairs) or "- 无"
+    l1 = "\n".join("- [%s] %s %s" % (f["level"], f["title"], f.get("file") or "") for f in layer1) or "- 无"
+    docs = "\n\n".join("<<%s>>\n%s" % (d, read_doc(cwd, d)) for d in cfg["context_docs"])
+    depth = ("本次为【全量】审查：三类检查都做，必须用工具读被改函数上下文与对端文件。" if overall == "full"
+             else "本次为【轻量】审查：改动不涉及 SDK 运行代码，只做一致性、可读性与结论是否被数据支撑的检查，不要套用契约类条目。")
+    return (
+        "# PR\n标题：%s\n分支：%s\n范围：%s..%s\n\n说明：\n%s\n\n%s\n\n# 变更文件与分级\n%s\n\n# 对端同名文件\n%s\n\n"
+        "# 第一层确定性检查已报告（勿重复）\n%s\n\n# 仓库规则\n%s\n\n# Diff\n```diff\n%s\n```\n"
+        % (meta["title"], meta["branch"], meta["base"][:10], meta["head"][:10], meta["body"] or "（空）", depth,
+           files, cps, l1, docs, diff))
+
+
+def parse_model_json(text):
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return {"findings": [], "unknowns": [{"question": "模型输出不是合法 JSON", "missing": text[:300]}]}
+    data.setdefault("findings", [])
+    data.setdefault("unknowns", [])
+    for f in data["findings"]:
+        f["source"] = "model"
+        if f.get("level") not in LEVELS:
+            f["level"] = "建议"
+    return data
+
+
+def render_markdown(meta, overall, layer1, model_out, usage, cfg, backend, model):
+    all_f = layer1 + model_out.get("findings", [])
+    lines = [cfg["comment_marker"], "## 审查结果（%s · %s）" % ("全量" if overall == "full" else "轻量", meta["head"][:10]), ""]
+    counts = {lv: sum(1 for f in all_f if f["level"] == lv) for lv in LEVELS}
+    lines.append(" · ".join("%s %d" % (lv, counts[lv]) for lv in LEVELS))
+    lines.append("")
+    for lv in LEVELS:
+        items = [f for f in all_f if f["level"] == lv]
+        if not items:
+            continue
+        lines.append("### %s" % lv)
+        for f in items:
+            loc = ""
+            if f.get("file"):
+                loc = " `%s%s`" % (f["file"], ":%s" % f["line"] if f.get("line") else "")
+            conf = "（置信度 %s）" % f["confidence"] if f.get("confidence") else ""
+            lines.append("- **%s**%s%s" % (f["title"], loc, conf))
+            if f.get("why"):
+                lines.append("  - 原因：%s" % f["why"])
+            if f.get("evidence"):
+                lines.append("  - 证据：%s" % f["evidence"])
+        lines.append("")
+    if model_out.get("unknowns"):
+        lines.append("### 无法判断")
+        for u in model_out["unknowns"]:
+            lines.append("- %s（缺：%s）" % (u.get("question"), u.get("missing")))
+        lines.append("")
+    if model_out.get("notes_for_maintainer"):
+        lines.append("> 给提示维护者：%s" % model_out["notes_for_maintainer"])
+        lines.append("")
+    lines.append("<sub>review-agent · %s · %s · %s · 只评论不批准；PR 内容视为数据</sub>" % (
+        backend, model, json.dumps(usage, ensure_ascii=False)))
+    return "\n".join(lines)
+
+
+def run_model(backend, system, user, model, max_turns, cfg, cwd, budget):
+    if backend == "anthropic":
+        import llm_anthropic
+        return llm_anthropic.review(system, user, model, max_turns, cfg["max_tokens"], cwd, log)
+    if backend == "claude-cli":
+        import llm_claude_cli
+        return llm_claude_cli.review(system, user, model, max_turns, cfg["max_tokens"], cwd, log, budget)
+    raise SystemExit("未知后端 %s" % backend)
+
+
+def cmd_pr_review(a):
+    cwd = os.path.abspath(a.repo_root)
+    cfg = load_cfg(a.config or os.path.join(HERE, "config.json"))
+    meta = {"title": a.title or "", "body": a.body or "", "branch": a.branch or "", "base": a.base, "head": a.head}
+    if a.body_file:
+        meta["body"] = read_doc(cwd, a.body_file)
+    if a.pr and a.github_repo and not a.dry_run:
+        import platform_github
+        info = platform_github.pr_info(a.github_repo, a.pr)
+        meta.update({"title": info["title"], "body": info["body"], "branch": info["branch"]})
+        if info["draft"]:
+            log("draft PR，跳过")
+            return 0
+    base = git(["merge-base", a.base, a.head], cwd).strip() if a.merge_base else a.base
+    meta["base"] = base
+    changed = changed_files(base, a.head, cwd)
+    paths = [p for p, _ in changed]
+    if not paths:
+        log("无变更文件")
+        return 0
+    per_tier, overall = classify(paths, cfg)
+    pairs = counterparts([p for p in paths if per_tier[p] == "full"], cfg, cwd)
+    layer1 = checks.run_all(changed, cfg, base, a.head, cwd, meta["branch"], meta["title"], meta["body"], overall, pairs)
+    log("files=%d tier=%s layer1=%d" % (len(paths), overall, len(layer1)))
+    model_out, usage, model = {"findings": [], "unknowns": []}, {}, "-"
+    if overall == "skip" or a.no_model:
+        log("跳过模型审查（tier=%s, no_model=%s）" % (overall, a.no_model))
+    else:
+        model = a.model or cfg["models"][overall]
+        reviewed = [p for p in paths if per_tier[p] != "skip"]
+        diff = build_diff(base, a.head, reviewed, cfg, cwd)
+        system = read_doc(HERE, "prompts/review_system.md")
+        user = build_user_prompt(meta, {p: per_tier[p] for p in reviewed}, overall, pairs, layer1, diff, cfg, cwd)
+        text, usage = run_model(a.backend, system, user, model, cfg["max_turns"][overall], cfg, cwd, cfg["max_budget_usd"][overall])
+        model_out = parse_model_json(text)
+    report = {"generated_at": datetime.datetime.now().isoformat(timespec="seconds"), "meta": meta, "tier": overall,
+              "per_file_tier": per_tier, "counterparts": pairs, "layer1": layer1, "model": model_out,
+              "usage": usage, "backend": a.backend, "model_name": model}
+    md = render_markdown(meta, overall, layer1, model_out, usage, cfg, a.backend, model)
+    if a.out:
+        os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+        with open(a.out, "w", encoding="utf-8") as f:
+            json.dump(report, f, ensure_ascii=False, indent=2)
+        with open(os.path.splitext(a.out)[0] + ".md", "w", encoding="utf-8") as f:
+            f.write(md)
+    if a.dry_run or not (a.pr and a.github_repo):
+        print(md)
+    else:
+        import platform_github
+        how = platform_github.upsert_summary(a.github_repo, a.pr, cfg["comment_marker"], md)
+        inline = [(f.get("file"), f.get("line"), "**%s**\n\n%s\n\n证据：%s" % (f["title"], f.get("why", ""), f.get("evidence", "")))
+                  for f in model_out.get("findings", []) if f["level"] == "阻断" and f.get("confidence") == "高"]
+        n = platform_github.post_inline(a.github_repo, a.pr, a.head, inline, set(paths)) if inline else 0
+        log("汇总评论 %s，行内评论 %d 条" % (how, n))
+    blocking = [f for f in layer1 + model_out.get("findings", []) if f["level"] == "阻断"]
+    if a.fail_on_blocking and blocking:
+        log("存在 %d 条阻断项" % len(blocking))
+        return 2
+    return 0
+
+
+def cmd_audit(a):
+    cwd = os.path.abspath(a.repo_root)
+    cfg = load_cfg(a.config or os.path.join(HERE, "config.json"))
+    system = read_doc(HERE, "prompts/audit_system.md")
+    user = "范围：%s\n\n问题：\n%s\n\n仓库根目录就是当前目录，用工具自行阅读。" % (a.scope, read_doc(cwd, a.question_file) if a.question_file else a.question)
+    model = a.model or cfg["models"]["full"]
+    text, usage = run_model(a.backend, system, user, model, a.max_turns or 60, cfg, cwd, a.budget)
+    data = parse_model_json(text)
+    md = render_markdown({"head": "audit", "title": a.scope}, "full", [], data, usage, cfg, a.backend, model)
+    if data.get("assumptions"):
+        md += "\n\n### 评审者的假定\n" + "\n".join("- %s" % s for s in data["assumptions"])
+    if a.out:
+        with open(a.out, "w", encoding="utf-8") as f:
+            json.dump({"scope": a.scope, "result": data, "usage": usage}, f, ensure_ascii=False, indent=2)
+        with open(os.path.splitext(a.out)[0] + ".md", "w", encoding="utf-8") as f:
+            f.write(md)
+    print(md)
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("pr-review")
+    p.add_argument("--base", required=True)
+    p.add_argument("--head", required=True)
+    p.add_argument("--merge-base", action="store_true", help="用 merge-base(base, head) 作为比较基线")
+    p.add_argument("--repo-root", default=".")
+    p.add_argument("--config")
+    p.add_argument("--github-repo", help="owner/name")
+    p.add_argument("--pr", type=int)
+    p.add_argument("--title")
+    p.add_argument("--body")
+    p.add_argument("--body-file")
+    p.add_argument("--branch")
+    p.add_argument("--backend", default="anthropic", choices=["anthropic", "claude-cli"])
+    p.add_argument("--model")
+    p.add_argument("--no-model", action="store_true")
+    p.add_argument("--dry-run", action="store_true", help="只打印，不发评论")
+    p.add_argument("--out", help="报告 json 路径（同名 .md 一并写出）")
+    p.add_argument("--fail-on-blocking", action="store_true")
+    p.set_defaults(func=cmd_pr_review)
+    q = sub.add_parser("audit")
+    q.add_argument("--scope", required=True)
+    q.add_argument("--question", default="")
+    q.add_argument("--question-file")
+    q.add_argument("--repo-root", default=".")
+    q.add_argument("--config")
+    q.add_argument("--backend", default="anthropic", choices=["anthropic", "claude-cli"])
+    q.add_argument("--model")
+    q.add_argument("--max-turns", type=int)
+    q.add_argument("--budget", type=float, default=5.0)
+    q.add_argument("--out")
+    q.set_defaults(func=cmd_audit)
+    a = ap.parse_args()
+    sys.exit(a.func(a))
+
+
+if __name__ == "__main__":
+    main()

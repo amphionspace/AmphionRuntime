@@ -1,0 +1,56 @@
+# PR 审查 agent：确定性检查 + 模型审查，只评论不批准。核心逻辑在 tools/review-agent，平台无关；本文件只是 GitHub 薄层。
+name: Review Agent
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: PR 编号
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: review-agent-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || format('refs/pull/{0}/head', inputs.pr) }}
+      - name: Resolve range
+        id: range
+        env:
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+          BASE_REF: ${{ github.event.pull_request.base.ref || 'main' }}
+        run: |
+          git fetch --no-tags origin "$BASE_REF"
+          echo "pr=$PR" >> "$GITHUB_OUTPUT"
+          echo "base=origin/$BASE_REF" >> "$GITHUB_OUTPUT"
+          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Run review agent
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 tools/review-agent/runner.py pr-review \
+            --base "${{ steps.range.outputs.base }}" --head "${{ steps.range.outputs.head }}" --merge-base \
+            --github-repo "${{ github.repository }}" --pr "${{ steps.range.outputs.pr }}" \
+            --out review-agent-out/report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: review-agent-report
+          path: review-agent-out/
+          retention-days: 30
