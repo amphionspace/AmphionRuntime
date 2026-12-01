@@ -73,8 +73,17 @@ def review(system, user, model, max_turns, max_tokens, repo_root, log, token_bud
             assistant["tool_calls"] = calls
         messages.append(assistant)
         if not calls or not tools_on:
-            log("最终答复 finish_reason=%s content=%d chars" % (finish, len(msg.get("content") or "")))
-            return strip_fence(msg.get("content") or ""), usage
+            content = strip_fence(msg.get("content") or "")
+            log("最终答复 finish_reason=%s content=%d chars" % (finish, len(content)))
+            if finish == "length":
+                note = {"question": "模型输出在 max_tokens=%d 处被截断，结论可能不完整" % max_tokens, "missing": "调大 llm.max_tokens_by_model 或缩小 PR"}
+                try:
+                    data = json.loads(content)
+                    data.setdefault("unknowns", []).append(note)
+                    return json.dumps(data, ensure_ascii=False), usage
+                except (json.JSONDecodeError, AttributeError):
+                    return json.dumps({"findings": [], "unknowns": [note, {"question": "截断前的片段", "missing": content[:300]}]}, ensure_ascii=False), usage
+            return content, usage
         for c in calls:
             try:
                 args = json.loads(c["function"].get("arguments") or "{}")

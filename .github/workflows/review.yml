@@ -25,7 +25,8 @@ concurrency:
 env:
   # pull_request：审查代码取自 PR 的目标分支；workflow_dispatch：取自触发时选择的分支（维护者手选，可用于合入前试跑）
   REVIEW_BASE_REF: ${{ github.event.pull_request.base.ref || github.ref_name }}
-  REVIEW_FAIL_ON_BLOCKING: "0"
+  # 仓库 Settings → Variables 里新建 REVIEW_FAIL_ON_BLOCKING=1 即可让阻断项使 job 失败，不必改本文件
+  REVIEW_FAIL_ON_BLOCKING: ${{ vars.REVIEW_FAIL_ON_BLOCKING || '0' }}
 
 jobs:
   review:

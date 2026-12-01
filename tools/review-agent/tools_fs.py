@@ -41,6 +41,8 @@ def run_tool(root, name, args):
                 _safe(root, args["path"])
                 cmd.append(args["path"])
             r = subprocess.run(cmd, cwd=root, capture_output=True, text=True, errors="replace")
+            if r.returncode > 1:
+                return "grep 执行失败（请检查正则或路径）：%s" % r.stderr.strip()[:300]
             out = r.stdout.splitlines()
             return "\n".join(out[:200]) + ("\n...(截断，共 %d 行)" % len(out) if len(out) > 200 else "") or "(无匹配)"
         if name == "list_dir":

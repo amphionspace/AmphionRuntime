@@ -46,12 +46,17 @@ def counterparts(paths, cfg, repo_root="."):
             for i, g in enumerate(m.groups(), 1):
                 root = root.replace("{%d}" % i, g or "")
             stem = m.group(rule["stem"])
+            suffixes = rule.get("alt_suffixes", [])
+            for suf in suffixes:
+                if stem.endswith(suf):
+                    stem = stem[: -len(suf)]
+            names = {stem} | {stem + suf for suf in suffixes}
             found = None
             abs_root = os.path.join(repo_root, root)
             if os.path.isdir(abs_root):
                 for dirpath, _, files in os.walk(abs_root):
                     for f in files:
-                        if os.path.splitext(f)[0] == stem and os.path.splitext(f)[1] in rule["exts"]:
+                        if os.path.splitext(f)[0] in names and os.path.splitext(f)[1] in rule["exts"]:
                             found = os.path.relpath(os.path.join(dirpath, f), repo_root)
                             break
                     if found:

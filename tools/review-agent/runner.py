@@ -45,16 +45,18 @@ def changed_files(base, head, cwd):
 
 
 def build_diff(base, head, paths, cfg, cwd):
-    chunks, total = [], 0
+    chunks, total, inlined = [], 0, 0
     for p in paths:
         d = git(["diff", "--unified=5", base, head, "--", p], cwd)
         if len(d) > cfg["per_file_char_limit"]:
             d = d[:cfg["per_file_char_limit"]] + "\n...(该文件 diff 截断)\n"
         if total + len(d) > cfg["diff_char_limit"]:
-            chunks.append("...(总 diff 超过上限，其余 %d 个文件未内联，请用工具读取)\n" % (len(paths) - len(chunks)))
+            rest = paths[inlined:]
+            chunks.append("...(总 diff 超过上限，以下 %d 个文件未内联，请用工具读取：%s)\n" % (len(rest), ", ".join(rest[:40])))
             break
         chunks.append(d)
         total += len(d)
+        inlined += 1
     return "".join(chunks)
 
 

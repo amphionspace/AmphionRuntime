@@ -137,6 +137,32 @@
       "exts": [
         ".kt"
       ]
+    },
+    {
+      "from": "^asr/android/(sdk[^/]*)/src/main/cpp/([A-Za-z0-9_]+)\\.(cpp|cc|h)$",
+      "search_root": "asr/harmony",
+      "stem": 2,
+      "exts": [
+        ".cpp",
+        ".cc",
+        ".h"
+      ],
+      "alt_suffixes": [
+        "_jni"
+      ]
+    },
+    {
+      "from": "^asr/harmony/(sdk[^/]*)/src/main/cpp/([A-Za-z0-9_]+)\\.(cpp|cc|h)$",
+      "search_root": "asr/android",
+      "stem": 2,
+      "exts": [
+        ".cpp",
+        ".cc",
+        ".h"
+      ],
+      "alt_suffixes": [
+        "_jni"
+      ]
     }
   ],
   "context_docs": [

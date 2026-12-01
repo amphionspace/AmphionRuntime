@@ -88,10 +88,10 @@ def check_pr_metadata(title, body, overall_tier, cfg):
         out.append(finding("应修", "PR 标题含 AI/工具品牌词", None, None, "AGENTS.md：PR 标题不加入 AI/工具品牌", "命中 %s" % hit))
     if overall_tier == "full":
         text = body or ""
-        has_verify = re.search(r"验证|真机|回归|测试|smoke|test|verif", text, re.I)
+        has_verify = re.search(r"验证|真机|回归|(?<!未)(?<!没有)测试|smoke|unit ?test|verif", text, re.I)
         has_platform = re.search(r"鸿蒙|harmony|安卓|android|两端|双端|ohos", text, re.I)
         if not text.strip():
-            out.append(finding("应修", "PR 说明为空，而本次改动涉及 SDK 运行逻辑或构建脚本", None, None,
+            out.append(finding("应修", "PR 说明为空，而本次改动命中全量审查范围（SDK 运行代码、构建脚本或 CI）", None, None,
                                "AGENTS.md：SDK 运行行为修改须完成受影响平台和真机验证，并在 PR 中写明", "正文为空"))
         else:
             if not has_verify:
