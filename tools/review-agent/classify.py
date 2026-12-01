@@ -1,5 +1,6 @@
 """变更分级与对端文件映射。纯函数，无副作用，便于单测。"""
 import fnmatch
+import glob as globmod
 import os
 import re
 
@@ -52,8 +53,10 @@ def counterparts(paths, cfg, repo_root="."):
                     stem = stem[: -len(suf)]
             names = {stem} | {stem + suf for suf in suffixes}
             found = None
-            abs_root = os.path.join(repo_root, root)
-            if os.path.isdir(abs_root):
+            roots = sorted(globmod.glob(os.path.join(repo_root, root))) if any(ch in root for ch in "*?[") else [os.path.join(repo_root, root)]
+            for abs_root in roots:
+                if not os.path.isdir(abs_root):
+                    continue
                 for dirpath, _, files in os.walk(abs_root):
                     for f in files:
                         if os.path.splitext(f)[0] in names and os.path.splitext(f)[1] in rule["exts"]:
@@ -61,5 +64,7 @@ def counterparts(paths, cfg, repo_root="."):
                             break
                     if found:
                         break
+                if found:
+                    break
             out.append((p, found, bool(found and found in changed)))
     return out

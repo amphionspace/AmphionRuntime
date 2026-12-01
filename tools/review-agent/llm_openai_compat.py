@@ -79,6 +79,7 @@ def review(system, user, model, max_turns, max_tokens, repo_root, log, token_bud
                 note = {"question": "模型输出在 max_tokens=%d 处被截断，结论可能不完整" % max_tokens, "missing": "调大 llm.max_tokens_by_model 或缩小 PR"}
                 try:
                     data = json.loads(content)
+                    data["truncated"] = True
                     data.setdefault("unknowns", []).append(note)
                     return json.dumps(data, ensure_ascii=False), usage
                 except (json.JSONDecodeError, AttributeError):

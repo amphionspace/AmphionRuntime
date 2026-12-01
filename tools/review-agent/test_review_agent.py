@@ -53,6 +53,7 @@ class ChecksTest(unittest.TestCase):
         self.assertIn("PR 标题含 AI/工具品牌词", titles)
         self.assertTrue(any(t.startswith("PR 说明为空") for t in titles))
         self.assertEqual(checks.check_pr_metadata("feat: x", "鸿蒙与安卓真机回归通过", "full", CFG), [])
+        self.assertIn("PR 说明未写验证方式", [f["title"] for f in checks.check_pr_metadata("feat: x", "鸿蒙侧未做测试，安卓尚未验证", "full", CFG)])
         self.assertEqual(checks.check_pr_metadata("docs: x", "", "light", CFG), [])
 
     def test_secrets_in_temp_repo(self):
@@ -98,7 +99,7 @@ class AnthropicLoopTest(unittest.TestCase):
         with mock.patch.object(llm_anthropic, "_post", fake_post):
             text, usage = llm_anthropic.review("sys", "user", "m", 5, 100, REPO, lambda m: None)
         self.assertEqual(json.loads(text), {"findings": [], "unknowns": []})
-        self.assertEqual(usage, {"input": 30, "output": 10})
+        self.assertEqual((usage["input"], usage["output"], usage["billable"]), (30, 10, 40))
         self.assertEqual(calls[1]["messages"][2]["content"][0]["tool_use_id"], "t1")
 
     def test_budget_exhausted_keeps_tools(self):

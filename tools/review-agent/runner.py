@@ -4,7 +4,7 @@
   pr-review  对一个提交范围做三层审查（确定性检查 → 模型审查 → 发布评论）
   audit      零上下文外部审视：给范围与问题，在干净 clone 上跑
 
-仅依赖标准库 + git。模型后端：anthropic（CI）或 claude-cli（本地试跑）。
+仅依赖标准库 + git。模型后端由 config.json 的 llm.backend 决定：openai（OpenAI 兼容接口，默认 DeepSeek）、anthropic、claude-cli（仅本地试跑）。
 """
 import argparse
 import datetime
@@ -102,6 +102,9 @@ def render_markdown(meta, overall, layer1, model_out, usage, cfg, backend, model
     lines = [cfg["comment_marker"], "## 审查结果（%s · %s）" % ("全量" if overall == "full" else "轻量", meta["head"][:10]), ""]
     counts = {lv: sum(1 for f in all_f if f["level"] == lv) for lv in LEVELS}
     lines.append(" · ".join("%s %d" % (lv, counts[lv]) for lv in LEVELS))
+    if model_out.get("truncated"):
+        lines.append("")
+        lines.append("> ⚠️ 模型输出被截断，以下发现可能不完整，不能作为通过依据。")
     lines.append("")
     for lv in LEVELS:
         items = [f for f in all_f if f["level"] == lv]

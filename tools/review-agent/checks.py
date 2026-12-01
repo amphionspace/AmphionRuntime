@@ -5,7 +5,7 @@ import subprocess
 
 from classify import _match
 
-MAX_SCAN_BYTES = 2_000_000
+MAX_SCAN_CHARS = 2_000_000  # 单文件 diff 超过此字符数时按行截断，并记录一条"未扫描完"的发现
 
 
 def _git(args, cwd):
@@ -39,8 +39,10 @@ def check_secrets(changed, cfg, base, head, cwd):
         if status == "D":
             continue
         diff = _git(["diff", "--unified=0", base, head, "--", path], cwd)
-        if len(diff) > MAX_SCAN_BYTES:
-            diff = diff[:MAX_SCAN_BYTES]
+        if len(diff) > MAX_SCAN_CHARS:
+            diff = diff[:MAX_SCAN_CHARS].rsplit("\n", 1)[0]
+            out.append(finding("建议", "文件 diff 过大，凭证扫描只覆盖前 %d 字符" % MAX_SCAN_CHARS, path, None,
+                               "超大 diff 未全量扫描", "请人工确认该文件不含凭证"))
         lineno = None
         for raw in diff.splitlines():
             m = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)", raw)
@@ -88,7 +90,8 @@ def check_pr_metadata(title, body, overall_tier, cfg):
         out.append(finding("应修", "PR 标题含 AI/工具品牌词", None, None, "AGENTS.md：PR 标题不加入 AI/工具品牌", "命中 %s" % hit))
     if overall_tier == "full":
         text = body or ""
-        has_verify = re.search(r"验证|真机|回归|(?<!未)(?<!没有)测试|smoke|unit ?test|verif", text, re.I)
+        positive = re.sub(r"(未|没有|无|尚未|不|没)\s*(做|跑|经|进行)?\s*(测试|验证|回归|真机)", " ", text)
+        has_verify = re.search(r"验证|真机|回归|测试|smoke|unit ?test|verif", positive, re.I)
         has_platform = re.search(r"鸿蒙|harmony|安卓|android|两端|双端|ohos", text, re.I)
         if not text.strip():
             out.append(finding("应修", "PR 说明为空，而本次改动命中全量审查范围（SDK 运行代码、构建脚本或 CI）", None, None,

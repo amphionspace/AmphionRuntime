@@ -140,7 +140,7 @@
     },
     {
       "from": "^asr/android/(sdk[^/]*)/src/main/cpp/([A-Za-z0-9_]+)\\.(cpp|cc|h)$",
-      "search_root": "asr/harmony",
+      "search_root": "asr/harmony/sdk*/src/main/cpp",
       "stem": 2,
       "exts": [
         ".cpp",
@@ -149,11 +149,12 @@
       ],
       "alt_suffixes": [
         "_jni"
-      ]
+      ],
+      "note": "鸿蒙 native 源码集中在 sdk/src/main/cpp，跨模块命中是预期"
     },
     {
       "from": "^asr/harmony/(sdk[^/]*)/src/main/cpp/([A-Za-z0-9_]+)\\.(cpp|cc|h)$",
-      "search_root": "asr/android",
+      "search_root": "asr/android/sdk*/src/main/cpp",
       "stem": 2,
       "exts": [
         ".cpp",
