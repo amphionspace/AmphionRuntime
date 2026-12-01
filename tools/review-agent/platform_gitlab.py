@@ -53,10 +53,14 @@ def upsert_summary(project, iid, marker, body):
     return "created"
 
 
-def post_inline(project, iid, head_sha, items, changed_paths, diff_refs=None):
-    """items: [(file, line, text)]。GitLab 行内评论需要 diff_refs 三个 sha；缺失时只保留汇总。失败不阻断主流程。"""
-    refs = diff_refs or {}
+def post_inline(project, iid, head_sha, items, changed_paths, extra=None):
+    """items: [(file, line, text)]。行号按 head_sha 计算，必须与 MR 当前 diff_refs.head_sha 一致，否则会错位，此时只保留汇总。
+    extra 为 pr_info 的返回值（含 diff_refs）。失败不阻断主流程。"""
+    refs = (extra or {}).get("diff_refs") or {}
     if not (refs.get("base_sha") and refs.get("start_sha") and refs.get("head_sha")):
+        return 0
+    if refs["head_sha"] != head_sha:
+        print("[warn] MR head 已变化（%s → %s），跳过行内评论" % (head_sha[:10], refs["head_sha"][:10]))
         return 0
     n = 0
     for f, l, t in items:

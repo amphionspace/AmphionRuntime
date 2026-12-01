@@ -151,10 +151,14 @@ def run_model(backend, system, user, model, max_turns, cfg, cwd, budget, tier="f
         import llm_openai_compat
         llm = cfg.get("llm", {})
         max_tokens = llm.get("max_tokens_by_model", {}).get(model, cfg["max_tokens"])
+        base_url, key_env = llm.get("base_url", "https://api.deepseek.com"), llm.get("api_key_env", "DEEPSEEK_API_KEY")
+        if tier == "audit" and os.environ.get("AUDIT_API_KEY"):
+            # 外部审视换厂商：密钥与地址必须成对出现，只配地址不配密钥时不切换，避免把日常密钥发到第三方地址
+            key_env = "AUDIT_API_KEY"
+            base_url = os.environ.get("AUDIT_BASE_URL") or base_url
         return llm_openai_compat.review(system, user, model, max_turns, max_tokens, cwd, log,
-                                        token_budget=cfg.get("token_budget", {}).get("full" if tier == "audit" else tier),
-                                        base_url=(os.environ.get("AUDIT_BASE_URL") if tier == "audit" else None) or llm.get("base_url", "https://api.deepseek.com"),
-                                        api_key_env=llm.get("api_key_env", "DEEPSEEK_API_KEY"))
+                                        token_budget=cfg.get("token_budget", {}).get(tier),
+                                        base_url=base_url, api_key_env=key_env)
     if backend == "anthropic":
         import llm_anthropic
         return llm_anthropic.review(system, user, model, max_turns, cfg["max_tokens"], cwd, log,
@@ -235,12 +239,7 @@ def cmd_pr_review(a):
         how = plat.upsert_summary(proj, num, cfg["comment_marker"], md)
         inline = [(f.get("file"), f.get("line"), "**%s**\n\n%s\n\n证据：%s" % (f["title"], f.get("why", ""), f.get("evidence", "")))
                   for f in model_out.get("findings", []) if f["level"] == "阻断" and f.get("confidence") == "高"]
-        n = 0
-        if inline:
-            if plat.__name__ == "platform_gitlab":
-                n = plat.post_inline(proj, num, a.head, inline, set(paths), info.get("diff_refs"))
-            else:
-                n = plat.post_inline(proj, num, a.head, inline, set(paths))
+        n = plat.post_inline(proj, num, a.head, inline, set(paths), extra=info) if inline else 0
         log("汇总评论 %s，行内评论 %d 条" % (how, n))
     blocking = [f for f in layer1 + model_out.get("findings", []) if f["level"] == "阻断"]
     if (a.fail_on_blocking or os.environ.get("REVIEW_FAIL_ON_BLOCKING") == "1") and blocking:
@@ -255,7 +254,7 @@ def cmd_audit(a):
     system = read_doc(HERE, "prompts/audit_system.md")
     user = "范围：%s\n\n问题：\n%s\n\n仓库根目录就是当前目录，用工具自行阅读。" % (a.scope, read_doc(cwd, a.question_file) if a.question_file else a.question)
     backend, model = pick_backend_and_model(a, cfg, "full")
-    text, usage = run_model(backend, system, user, model, a.max_turns or 60, cfg, cwd, a.budget, "audit")
+    text, usage = run_model(backend, system, user, model, a.max_turns or cfg["max_turns"].get("audit", 80), cfg, cwd, a.budget, "audit")
     data = parse_model_json(text)
     md = render_markdown({"head": "audit", "title": a.scope}, "full", [], data, usage, cfg, backend, model)
     if data.get("assumptions"):

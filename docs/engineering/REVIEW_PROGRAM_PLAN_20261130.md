@@ -280,3 +280,21 @@ gh api repos/amphionspace/AmphionRuntime/issues/<n>/comments --jq '.[-1].body'
 | 主机 20 条与真机 40 条关系未说明 | 修：注明 20 条为人工核验子集 | 成立 |
 
 误报 2 / 8。五轮累计 6 / 40，阻断项 0 误报。
+
+### 2026-12-01 PR #322（GitLab 适配器 + External Audit + repo_facts + metrics，全量，deepseek-chat，1 分 41 秒）
+
+计费 token 17.0 万；1 阻断、5 应修、3 建议。repo_facts 回填后，前几轮的并入带、三点 diff、sdk-police 映射三类误报没有再出现。处置：
+
+| 条目 | 处置 | 依据 |
+| --- | --- | --- |
+| AUDIT_API_KEY 不生效、日常密钥会发到 AUDIT_BASE_URL（阻断） | 部分采纳：推理一半不对（成对配置时密钥与地址是匹配的），但只配地址不配密钥时确有泄露风险；改为 runner 只在 AUDIT_API_KEY 存在时切换地址并直接读该变量，workflow 去掉 export 覆盖 | 风险成立 |
+| GitLab 行内评论行号与 diff_refs.head_sha 可能不一致 | 修：head 不一致时跳过行内评论 | 成立 |
+| repo_facts 对 model 模式的表述不准 | 修：改为"Sortformer 槽位经 SortformerSpeakerIdentity 映射" | 成立 |
+| metrics 把非标准处置一律算"修" | 修：明确 修/部分采纳/维持/派生/不采纳/其他 六类，其他类打告警 | 成立 |
+| metrics 只认日期标题且无告警 | 修：无日期标题打告警，约定写进脚本说明 | 成立 |
+| audit workflow 输入直接拼 shell | 修：输入全部走环境变量 | 成立 |
+| PR 说明未写受影响平台（第一层） | 修第一层：只在改到 asr/android、asr/harmony、tts 时要求 | 成立，属第一层误报 |
+| audit 预算与轮数口径不一致 | 修：config 增加 audit 档（80 轮、250 万 token） | 成立 |
+| runner 用模块名分派平台特例 | 修：两个适配器 post_inline 统一签名（extra=pr_info） | 成立 |
+
+误报 0 / 9（阻断项推理部分有误但风险成立，按部分采纳计）。六轮累计 49 条，不采纳 6。

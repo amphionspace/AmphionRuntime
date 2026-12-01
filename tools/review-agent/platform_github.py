@@ -44,7 +44,7 @@ def upsert_summary(repo, number, marker, body):
     return "created"
 
 
-def post_inline(repo, number, head_sha, items, changed_paths):
+def post_inline(repo, number, head_sha, items, changed_paths, extra=None):
     """items: [(file, line, text)]，只对本次 diff 内的文件发行内评论；失败不阻断主流程。"""
     comments = [{"path": f, "line": int(l), "side": "RIGHT", "body": t} for f, l, t in items if f in changed_paths and l]
     if not comments:

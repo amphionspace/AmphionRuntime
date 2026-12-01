@@ -38,15 +38,18 @@ jobs:
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # 换厂商：AUDIT_API_KEY 与 AUDIT_BASE_URL 成对配置；runner 只在 AUDIT_API_KEY 存在时才切换地址，避免把日常密钥发到第三方
           AUDIT_API_KEY: ${{ secrets.AUDIT_API_KEY }}
+          AUDIT_BASE_URL: ${{ vars.AUDIT_BASE_URL }}
+          SCOPE: ${{ inputs.scope }}
+          QUESTION_FILE: ${{ inputs.question_file }}
+          MODEL: ${{ inputs.model }}
+          MAX_TURNS: ${{ inputs.max_turns }}
         run: |
-          # AUDIT_API_KEY 存在时优先给外部审视用（可配成与日常不同厂商的 OpenAI 兼容接口，base_url 用 AUDIT_BASE_URL 变量）
-          if [ -n "$AUDIT_API_KEY" ]; then export DEEPSEEK_API_KEY="$AUDIT_API_KEY"; fi
-          if [ -n "${{ vars.AUDIT_BASE_URL }}" ]; then export AUDIT_BASE_URL="${{ vars.AUDIT_BASE_URL }}"; fi
-          MODEL_ARG=""; [ -n "${{ inputs.model }}" ] && MODEL_ARG="--model ${{ inputs.model }}"
-          python3 tools/review-agent/runner.py audit --scope "${{ inputs.scope }}" \
-            --question-file "${{ inputs.question_file }}" --max-turns "${{ inputs.max_turns }}" $MODEL_ARG \
-            --out audit-out/audit.json | tee audit-out/summary.md
+          mkdir -p audit-out
+          set -- audit --scope "$SCOPE" --question-file "$QUESTION_FILE" --max-turns "$MAX_TURNS" --out audit-out/audit.json
+          [ -n "$MODEL" ] && set -- "$@" --model "$MODEL"
+          python3 tools/review-agent/runner.py "$@" | tee audit-out/summary.md
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -57,7 +60,8 @@ jobs:
         if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SCOPE: ${{ inputs.scope }}
         run: |
-          TITLE="外部审视：${{ inputs.scope }}（$(date +%Y-%m-%d)）"
+          TITLE="外部审视：${SCOPE}（$(date +%Y-%m-%d)）"
           gh issue create -R "${{ github.repository }}" -t "$TITLE" -F audit-out/audit.md -l "external-audit" 2>/dev/null \
             || gh issue create -R "${{ github.repository }}" -t "$TITLE" -F audit-out/audit.md

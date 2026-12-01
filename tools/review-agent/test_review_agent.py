@@ -82,6 +82,10 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual(checks.check_pr_metadata("feat: x", "鸿蒙与安卓真机回归通过", "full", CFG), [])
         self.assertIn("PR 说明未写验证方式", [f["title"] for f in checks.check_pr_metadata("feat: x", "鸿蒙侧未做测试，安卓尚未验证", "full", CFG)])
         self.assertEqual(checks.check_pr_metadata("docs: x", "", "light", CFG), [])
+        only_tools = checks.check_pr_metadata("feat: x", "单测通过", "full", CFG, ["tools/review-agent/runner.py"])
+        self.assertNotIn("PR 说明未写受影响平台", [f["title"] for f in only_tools])
+        sdk = checks.check_pr_metadata("feat: x", "单测通过", "full", CFG, ["asr/android/sdk/src/main/java/X.kt"])
+        self.assertIn("PR 说明未写受影响平台", [f["title"] for f in sdk])
 
     def test_secrets_in_temp_repo(self):
         with tempfile.TemporaryDirectory() as d:
@@ -238,8 +242,9 @@ class GitlabTest(unittest.TestCase):
             info = platform_gitlab.pr_info("group/proj", 7)
             self.assertEqual((info["head_sha"], info["fork"], info["branch"]), ("h", False, "fix/x"))
             self.assertEqual(platform_gitlab.upsert_summary("group/proj", 7, CFG["comment_marker"], "new"), "updated")
-            n = platform_gitlab.post_inline("group/proj", 7, "h", [("a.kt", 3, "x")], {"a.kt"}, info["diff_refs"])
-        self.assertEqual(n, 1)
+            n = platform_gitlab.post_inline("group/proj", 7, "h", [("a.kt", 3, "x")], {"a.kt"}, extra=info)
+            stale = platform_gitlab.post_inline("group/proj", 7, "h2", [("a.kt", 3, "x")], {"a.kt"}, extra=info)
+        self.assertEqual((n, stale), (1, 0))
         self.assertTrue(reqs[0][1].startswith("/projects/group%2Fproj/"))
         self.assertEqual(reqs[-2][0], "PUT")
         self.assertEqual(reqs[-1][2]["position"]["new_line"], 3)
@@ -247,7 +252,7 @@ class GitlabTest(unittest.TestCase):
     def test_inline_without_diff_refs_is_skipped(self):
         import platform_gitlab
         with mock.patch.object(platform_gitlab, "_req", lambda *a, **k: {}):
-            self.assertEqual(platform_gitlab.post_inline("p", 1, "h", [("a", 1, "x")], {"a"}, {}), 0)
+            self.assertEqual(platform_gitlab.post_inline("p", 1, "h", [("a", 1, "x")], {"a"}, extra={}), 0)
 
 
 class MetricsTest(unittest.TestCase):
@@ -263,12 +268,15 @@ class MetricsTest(unittest.TestCase):
 | 条目 | 处置 | 依据 |
 | --- | --- | --- |
 | d | 修：q | x |
+| e | 随上一条修复 | x |
+| f | 不采纳，但补一句解释 | x |
 """
         rounds = metrics.parse(text)
-        self.assertEqual([r["total"] for r in rounds], [3, 1])
+        self.assertEqual([r["total"] for r in rounds], [3, 3])
         self.assertEqual((rounds[0]["rejected"], rounds[0]["partial"], rounds[0]["blocking"], rounds[0]["blocking_rejected"]), (1, 1, 1, 0))
+        self.assertEqual((rounds[1]["fixed"], rounds[1]["derived"], rounds[1]["rejected"]), (1, 1, 1))
         out = metrics.report(rounds)
-        self.assertIn("| **累计** | | 4 | 2 | 1 | 1（25%） | 1 / 0 |", out)
+        self.assertIn("| **累计** | | 6 | 2 | 1 | 1 | 0 | 2（33%） | 1 / 0 |", out)
 
 
 class PromptContextTest(unittest.TestCase):

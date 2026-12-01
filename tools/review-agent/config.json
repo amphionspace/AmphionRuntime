@@ -190,15 +190,18 @@
   },
   "max_turns": {
     "full": 40,
-    "light": 12
+    "light": 12,
+    "audit": 80
   },
   "max_budget_usd": {
     "full": 3.0,
-    "light": 0.8
+    "light": 0.8,
+    "audit": 5.0
   },
   "token_budget": {
     "full": 1200000,
-    "light": 300000
+    "light": 300000,
+    "audit": 2500000
   },
   "max_tokens": 8000,
   "diff_char_limit": 120000,
