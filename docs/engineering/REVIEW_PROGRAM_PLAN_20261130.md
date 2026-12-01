@@ -98,7 +98,11 @@ tools/review-agent/
 ### GitHub 薄层与 GitLab 计划
 - `.github/workflows/review.yml`：`pull_request`（opened / synchronize / reopened / ready_for_review，draft 跳过）与 `workflow_dispatch`（填 PR 号手动复跑，含已合并 PR）。按 PR 号 concurrency，新提交取消上一次。先跑 runner 自己的单测再审查。
 - 阻断项是否让 job 失败由仓库变量 `REVIEW_FAIL_ON_BLOCKING` 控制，默认 0；设为 required check 时改为 1，不必改 workflow 文件。
-- GitLab：新增 `platform_gitlab.py`（MR 元数据、discussions 接口发评论）与 `.gitlab-ci.yml` 一个 job（`merge_request_event` 触发，变量 `CI_MERGE_REQUEST_DIFF_BASE_SHA` / `CI_COMMIT_SHA` 给范围，项目 Access Token 发评论），runner 不变。等实例地址与 token 类型确定后做。
+- GitLab：`platform_gitlab.py`（MR 元数据、notes 原地更新、discussions 行内评论）与仓库根 `.gitlab-ci.yml`（`merge_request_event` 触发，审查代码用 `git archive` 从目标分支取，fork MR 跳过）已写好并有单测，runner 同一份。接入时只需在 GitLab 项目的 CI/CD 变量里放 `GITLAB_TOKEN`（项目 Access Token，api scope）与模型密钥；自建实例改 `GITLAB_API_URL`。未在真实 GitLab 实例上跑过。
+
+### 把误报变成规则：repo_facts 与 metrics
+- `prompts/repo_facts.md` 列出已裁定不成立的事项与仓库固有事实（并入带规则、三点 diff、鸿蒙 native 集中在 sdk、两个评估指标的区别、证据目录不进仓库等），随每次审查给模型。处置表里"不采纳"的条目若有再犯的可能，就加进这里；这是外部审视结果回填 review agent 的同一条通道。
+- `metrics.py` 读取本文档第七节的处置表，输出每轮与累计的条目数、修/部分采纳/不采纳、阻断项及其中不采纳数。设 required 前以它为准。
 
 ### 本地与手动操作
 ```
@@ -133,7 +137,8 @@ gh api repos/amphionspace/AmphionRuntime/issues/<n>/comments --jq '.[-1].body'
 ## 四、零记忆外部审视
 
 ### 运行方式
-- 首选：在干净容器或新目录里 `git clone` 一份，跑 `tools/review-agent/runner.py audit --scope … --question-file …`，模型只用三个只读工具。没有缓存、没有记忆、没有上一轮处置表。建议用与日常不同厂商的模型，再少一层共同盲区。
+- 首选：GitHub Actions 里手动触发 `External Audit`（`.github/workflows/audit.yml`），输入范围、问题文件、可选模型名。它在全新 runner 上 clone 仓库跑 `runner.py audit`，没有缓存、没有记忆、没有上一轮处置表；结果存 90 天工件并自动开一个 issue，由人先看。本地等价命令：干净目录 `git clone` 后跑 `tools/review-agent/runner.py audit --scope … --question-file …`。
+- 用与日常不同厂商的模型：在仓库 secrets 放 `AUDIT_API_KEY`、Variables 放 `AUDIT_BASE_URL`（任何 OpenAI 兼容接口），audit 会优先用它们；不放则沿用 DeepSeek。
 - 备选：任何能挂载仓库的全新 agent 会话（例如 claude.ai/code 的新会话）粘贴同一段 framing；GitLab 仓库只能走首选方式。
 - 不给：记忆目录、`~/amphion-evidence`、对话记录、上一轮的处置表。每轮一个范围，要求文件:行号级证据。
 
@@ -173,8 +178,8 @@ gh api repos/amphionspace/AmphionRuntime/issues/<n>/comments --jq '.[-1].body'
 
 ## 五、需要人做的事
 1. 仓库 secrets 放模型密钥：默认 DeepSeek，放 `DEEPSEEK_API_KEY`；切回 Anthropic 时放 `ANTHROPIC_API_KEY` 并改 `llm.backend`。workflow 另只用自带的 GITHUB_TOKEN，不需要安装额外 GitHub App。
-2. 决定外部审视用哪家模型的 key，放进 CI 变量或本机环境。
-3. 每轮外部审视：触发 audit、先看结果再给日常 agent。
+2. 外部审视：可直接用 DeepSeek 跑第 1 轮；若要换厂商，放 `AUDIT_API_KEY` 与 `AUDIT_BASE_URL`。
+3. 每轮外部审视：在 Actions 里触发 External Audit、先看自动开出的 issue 再给日常 agent。
 4. 决定何时设 required，并完成仓库变量与分支保护设置。
 5. GitLab：提供实例地址与 token 类型。
 
@@ -184,8 +189,9 @@ gh api repos/amphionspace/AmphionRuntime/issues/<n>/comments --jq '.[-1].body'
 | 11-30 | runner、第一层检查、GitHub 薄层、本地三次 dry-run（#316/#318/#308） | 完成 |
 | 12-01 | 接 DeepSeek；PR #319 三轮自审并处置；#321 修 sparse checkout 下的单测；#320 四份评估文档两轮轻量审查 | 完成，均已合入 main |
 | 待定 | 代码类 PR 再观察 2~3 个后设 required | 等样本 |
-| 待定 | 外部审视第 1 轮（新人构建路径） | 等模型 key |
-| 待定 | GitLab 适配器与 `.gitlab-ci.yml` | 等实例信息 |
+| 12-01 | GitLab 适配器与 `.gitlab-ci.yml`、External Audit workflow、repo_facts 回填通道、metrics 统计 | 完成，待合入；GitLab 未在真实实例验证 |
+| 待定 | 外部审视第 1 轮（新人构建路径） | 入口就绪，等触发 |
+| 待定 | GitLab 真实实例联调 | 等实例地址与 token |
 | 待定 | 处置 11-30 本地试跑对 #318/#308 挑出的代码与文档问题 | 未开始 |
 
 ## 七、真实运行记录
