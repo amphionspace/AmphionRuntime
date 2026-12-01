@@ -1,0 +1,96 @@
+"""OpenAI 兼容 Chat Completions 后端（DeepSeek、通义、内网网关等），标准库实现，带工具循环。
+环境变量：由 config.json 的 llm.api_key_env 指定密钥变量名（默认 DEEPSEEK_API_KEY），llm.base_url 指定地址。密钥不打印。"""
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+
+from tools_fs import TOOLS, run_tool, strip_fence
+
+OPENAI_TOOLS = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
+                                                  "parameters": t["input_schema"]}} for t in TOOLS]
+
+
+def _post(base_url, key, payload):
+    req = urllib.request.Request(base_url.rstrip("/") + "/chat/completions", data=json.dumps(payload).encode(),
+                                 headers={"content-type": "application/json", "authorization": "Bearer " + key})
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(req, timeout=600) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors="replace")[:500]
+            if e.code in (429, 500, 502, 503) and attempt < 3:
+                time.sleep(5 * (attempt + 1))
+                continue
+            raise RuntimeError("LLM API %s: %s" % (e.code, body))
+    raise RuntimeError("LLM API 重试耗尽")
+
+
+def review(system, user, model, max_turns, max_tokens, repo_root, log, token_budget=None,
+           base_url="https://api.deepseek.com", api_key_env="DEEPSEEK_API_KEY"):
+    key = os.environ.get(api_key_env)
+    if not key:
+        raise RuntimeError("缺少 %s" % api_key_env)
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    usage = {"input": 0, "input_cache_hit": 0, "output": 0, "billable": 0}
+    tools_on = True
+    for turn in range(max_turns + 1):
+        if turn == max_turns or (token_budget and usage["billable"] > token_budget):
+            if tools_on:
+                log("轮数或 token 预算耗尽，要求直接给结论")
+                messages.append({"role": "user", "content": "工具轮数已用完，请基于已读到的内容直接输出最终 JSON。"})
+                tools_on = False
+            else:
+                break
+        payload = {"model": model, "max_tokens": max_tokens, "messages": messages, "temperature": 0}
+        if tools_on:
+            payload["tools"] = OPENAI_TOOLS
+        else:
+            payload["tool_choice"] = "none"
+            payload["tools"] = OPENAI_TOOLS
+        resp = _post(base_url, key, payload)
+        u = resp.get("usage", {})
+        hit = u.get("prompt_cache_hit_tokens", 0)
+        usage["input"] += u.get("prompt_tokens", 0)
+        usage["input_cache_hit"] += hit
+        usage["output"] += u.get("completion_tokens", 0)
+        # 预算按"未命中缓存的输入 + 输出"计，缓存命中的重复上下文不计（DeepSeek 等按命中/未命中分别计价）
+        usage["billable"] += u.get("prompt_cache_miss_tokens", u.get("prompt_tokens", 0) - hit) + u.get("completion_tokens", 0)
+        choice = resp["choices"][0]
+        msg = choice["message"]
+        calls = msg.get("tool_calls") or []
+        finish = choice.get("finish_reason")
+        if finish == "length":
+            log("finish_reason=length：输出被 max_tokens=%d 截断" % max_tokens)
+            if not (msg.get("content") or "").strip():
+                return json.dumps({"findings": [], "unknowns": [{"question": "模型输出被截断，没有得到结论",
+                                   "missing": "finish_reason=length，max_tokens=%d 已用尽（含思考 token）；请换模型或调大 llm.max_tokens_by_model" % max_tokens}]},
+                                  ensure_ascii=False), usage
+        assistant = {"role": "assistant", "content": msg.get("content") or ""}
+        if calls:
+            assistant["tool_calls"] = calls
+        messages.append(assistant)
+        if not calls or not tools_on:
+            content = strip_fence(msg.get("content") or "")
+            log("最终答复 finish_reason=%s content=%d chars" % (finish, len(content)))
+            if finish == "length":
+                note = {"question": "模型输出在 max_tokens=%d 处被截断，结论可能不完整" % max_tokens, "missing": "调大 llm.max_tokens_by_model 或缩小 PR"}
+                try:
+                    data = json.loads(content)
+                    data["truncated"] = True
+                    data.setdefault("unknowns", []).append(note)
+                    return json.dumps(data, ensure_ascii=False), usage
+                except (json.JSONDecodeError, AttributeError):
+                    return json.dumps({"findings": [], "unknowns": [note, {"question": "截断前的片段", "missing": content[:300]}]}, ensure_ascii=False), usage
+            return content, usage
+        for c in calls:
+            try:
+                args = json.loads(c["function"].get("arguments") or "{}")
+            except json.JSONDecodeError:
+                args = {}
+            out = run_tool(repo_root, c["function"]["name"], args)
+            log("tool %s %s -> %d chars" % (c["function"]["name"], json.dumps(args, ensure_ascii=False)[:120], len(out)))
+            messages.append({"role": "tool", "tool_call_id": c["id"], "content": out[:60000]})
+    return "", usage

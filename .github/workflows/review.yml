@@ -1,0 +1,99 @@
+# PR 审查 agent：确定性检查 + 模型审查，只评论不批准。核心逻辑在 tools/review-agent，平台无关；本文件只是 GitHub 薄层。
+# 安全：runner、提示与配置从基线分支（main）checkout 到 .review-base，PR 分支只提供被审代码与 diff，PR 改不了审查规则。
+# 基线分支还没有 tools/review-agent 时（首次引入）直接跳过，不执行 PR 分支里的任何审查代码。
+# fork 来的 PR 拿不到 secrets，直接跳过，不报错。
+name: Review Agent
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: PR 编号
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: review-agent-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: true
+
+env:
+  # pull_request：审查代码取自 PR 的目标分支；workflow_dispatch：取自触发时选择的分支（维护者手选，可用于合入前试跑）
+  REVIEW_BASE_REF: ${{ github.event.pull_request.base.ref || github.ref_name }}
+  # 仓库 Settings → Variables 里新建 REVIEW_FAIL_ON_BLOCKING=1 即可让阻断项使 job 失败，不必改本文件
+  REVIEW_FAIL_ON_BLOCKING: ${{ vars.REVIEW_FAIL_ON_BLOCKING || '0' }}
+
+jobs:
+  review:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.draft == false &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout PR head (被审代码)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || format('refs/pull/{0}/head', inputs.pr) }}
+      - name: Checkout review agent from base branch (审查规则)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REVIEW_BASE_REF }}
+          path: .review-base
+          sparse-checkout: tools/review-agent
+      - name: Resolve range
+        id: range
+        env:
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "pr=$PR" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --no-tags origin "${{ github.event.pull_request.base.ref }}"
+            echo "base=origin/${{ github.event.pull_request.base.ref }}" >> "$GITHUB_OUTPUT"
+            echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          else
+            # 手动触发：按 PR 当时的 base/head 提交算范围，已合并的 PR 也能复跑
+            BASE_SHA=$(gh api "repos/${{ github.repository }}/pulls/$PR" --jq .base.sha)
+            HEAD_SHA=$(gh api "repos/${{ github.repository }}/pulls/$PR" --jq .head.sha)
+            git fetch --no-tags origin "$BASE_SHA" "$HEAD_SHA"
+            git checkout -q "$HEAD_SHA"   # 工作区与 --head 对齐，模型读到的文件就是被审版本
+            echo "base=$BASE_SHA" >> "$GITHUB_OUTPUT"
+            echo "head=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check review agent exists on base branch
+        id: src
+        run: |
+          if [ -f .review-base/tools/review-agent/runner.py ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::基线分支 $REVIEW_BASE_REF 没有 tools/review-agent，本次跳过审查；PR 分支的审查代码不会被执行"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Unit tests of review agent
+        if: steps.src.outputs.skip != 'true'
+        run: python3 -m unittest .review-base/tools/review-agent/test_review_agent.py
+      - name: Run review agent
+        if: steps.src.outputs.skip != 'true'
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 .review-base/tools/review-agent/runner.py pr-review --repo-root . \
+            --base "${{ steps.range.outputs.base }}" --head "${{ steps.range.outputs.head }}" --merge-base \
+            --github-repo "${{ github.repository }}" --pr "${{ steps.range.outputs.pr }}" \
+            --out review-agent-out/report.json
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.src.outputs.skip != 'true' 
+        with:
+          name: review-agent-report
+          path: review-agent-out/
+          retention-days: 30

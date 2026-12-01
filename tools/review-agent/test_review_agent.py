@@ -1,0 +1,197 @@
+"""标准库 unittest：python3 -m unittest tools/review-agent/test_review_agent.py"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import checks  # noqa: E402
+import llm_anthropic  # noqa: E402
+import platform_github  # noqa: E402
+import tools_fs  # noqa: E402
+from classify import classify, counterparts, tier_of  # noqa: E402
+
+CFG = json.load(open(os.path.join(HERE, "config.json"), encoding="utf-8"))
+REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
+
+
+class ClassifyTest(unittest.TestCase):
+    def test_tiers(self):
+        self.assertEqual(tier_of("asr/android/sdk/src/main/java/a/B.kt", CFG), "full")
+        self.assertEqual(tier_of("asr/android/sdk-dingqiao/src/main/java/a/B.kt", CFG), "full")
+        self.assertEqual(tier_of("asr/harmony/sdk/src/main/ets/com/amphion/asr/Runtime.ets", CFG), "full")
+        self.assertEqual(tier_of("third_party/patches/sherpa-amphion/0037.patch", CFG), "full")
+        self.assertEqual(tier_of("asr/tools/05_package_har_libs.sh", CFG), "full")
+        self.assertEqual(tier_of("asr/android/sdk/src/test/java/T.kt", CFG), "light")
+        self.assertEqual(tier_of("docs/a.md", CFG), "light")
+        self.assertEqual(tier_of("License对账表-20261127.xlsx", CFG), "skip")
+
+    def test_overall(self):
+        self.assertEqual(classify(["docs/a.md", "asr/android/sdk/src/main/java/X.kt"], CFG)[1], "full")
+        self.assertEqual(classify(["docs/a.md", "a.png"], CFG)[1], "light")
+        self.assertEqual(classify(["a.png"], CFG)[1], "skip")
+
+    def test_counterparts(self):
+        pairs = counterparts(["asr/android/sdk/src/main/java/com/amphion/asr/internal/SpeakerTurnFinalizer.kt"], CFG, REPO)
+        self.assertEqual(pairs[0][1], "asr/harmony/sdk/src/main/ets/com/amphion/asr/SpeakerTurnFinalizer.ts")
+        self.assertFalse(pairs[0][2])
+
+
+class ChecksTest(unittest.TestCase):
+    def test_forbidden(self):
+        got = checks.check_forbidden_files([("x/lib.so", "A"), ("a.wav", "M"), (".secure/k.json", "A"),
+                                            ("docs/a.md", "A"), ("m.onnx", "D"),
+                                            ("asr/harmony/sdk/src/main/cpp/libs/arm64-v8a/libonnxruntime.provenance.json", "M")], CFG)
+        self.assertEqual(sorted(f["file"] for f in got), [".secure/k.json", "a.wav", "x/lib.so"])
+
+    def test_pr_metadata(self):
+        titles = [f["title"] for f in checks.check_pr_metadata("Add Claude review", "", "full", CFG)]
+        self.assertIn("PR 标题含 AI/工具品牌词", titles)
+        self.assertTrue(any(t.startswith("PR 说明为空") for t in titles))
+        self.assertEqual(checks.check_pr_metadata("feat: x", "鸿蒙与安卓真机回归通过", "full", CFG), [])
+        self.assertIn("PR 说明未写验证方式", [f["title"] for f in checks.check_pr_metadata("feat: x", "鸿蒙侧未做测试，安卓尚未验证", "full", CFG)])
+        self.assertEqual(checks.check_pr_metadata("docs: x", "", "light", CFG), [])
+
+    def test_secrets_in_temp_repo(self):
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q", d], check=True)
+            subprocess.run(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+            base = subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+            open(os.path.join(d, "c.kt"), "w").write('val t = "ghp_' + "a" * 36 + '"\nval ok = 1\n')
+            subprocess.run(["git", "-C", d, "add", "."], check=True)
+            subprocess.run(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "feat: add"], check=True)
+            got = checks.check_secrets([("c.kt", "A")], CFG, base, "HEAD", d)
+            self.assertEqual(len(got), 1)
+            self.assertEqual((got[0]["file"], got[0]["line"]), ("c.kt", 1))
+            self.assertNotIn("ghp_", json.dumps(got))
+            bc = checks.check_branch_and_commits("Feature_X", base, "HEAD", CFG, d)
+            self.assertIn("分支名不符合前缀约定", [f["title"] for f in bc])
+
+
+class ToolsFsTest(unittest.TestCase):
+    def test_read_and_grep(self):
+        out = tools_fs.run_tool(REPO, "read_file", {"path": "AGENTS.md", "start_line": 1, "end_line": 2})
+        self.assertTrue(out.startswith("1\t"))
+        out = tools_fs.run_tool(REPO, "grep", {"pattern": "isFinal", "path": "AGENTS.md"})
+        self.assertIn("AGENTS.md:", out)
+        self.assertEqual(tools_fs.run_tool(REPO, "grep", {"pattern": "zzz_no_such" + "_token_zzz"}), "(无匹配)")
+
+    def test_escape(self):
+        self.assertIn("工具错误", tools_fs.run_tool(REPO, "read_file", {"path": "../AmphionRuntime-old/x"}))
+        self.assertIn("工具错误", tools_fs.run_tool(REPO, "read_file", {"path": "/etc/passwd"}))
+
+
+class AnthropicLoopTest(unittest.TestCase):
+    def test_tool_loop_then_json(self):
+        calls = []
+
+        def fake_post(payload):
+            calls.append(payload)
+            if len(calls) == 1:
+                return {"stop_reason": "tool_use", "usage": {"input_tokens": 10, "output_tokens": 5},
+                        "content": [{"type": "tool_use", "id": "t1", "name": "read_file", "input": {"path": "AGENTS.md", "end_line": 1}}]}
+            return {"stop_reason": "end_turn", "usage": {"input_tokens": 20, "output_tokens": 5},
+                    "content": [{"type": "text", "text": '```json\n{"findings": [], "unknowns": []}\n```'}]}
+        with mock.patch.object(llm_anthropic, "_post", fake_post):
+            text, usage = llm_anthropic.review("sys", "user", "m", 5, 100, REPO, lambda m: None)
+        self.assertEqual(json.loads(text), {"findings": [], "unknowns": []})
+        self.assertEqual((usage["input"], usage["output"], usage["billable"]), (30, 10, 40))
+        self.assertEqual(calls[1]["messages"][2]["content"][0]["tool_use_id"], "t1")
+
+    def test_budget_exhausted_keeps_tools(self):
+        calls = []
+
+        def fake_post(payload):
+            calls.append(payload)
+            if payload.get("tool_choice"):
+                return {"stop_reason": "end_turn", "usage": {}, "content": [{"type": "text", "text": '{"findings": []}'}]}
+            return {"stop_reason": "tool_use", "usage": {"input_tokens": 500, "output_tokens": 1},
+                    "content": [{"type": "tool_use", "id": "t", "name": "list_dir", "input": {"path": "docs"}}]}
+        with mock.patch.object(llm_anthropic, "_post", fake_post):
+            text, _ = llm_anthropic.review("s", "u", "m", 10, 100, REPO, lambda m: None, token_budget=600)
+        self.assertEqual(json.loads(text), {"findings": []})
+        self.assertIn("tools", calls[-1])
+        self.assertLessEqual(len(calls), 4)
+
+
+class GithubTest(unittest.TestCase):
+    def test_upsert_updates_existing_on_second_page(self):
+        reqs = []
+
+        def fake_req(method, path, body=None):
+            reqs.append((method, path))
+            if method == "GET" and "&page=1" in path:
+                return [{"id": i, "body": "x"} for i in range(100)]
+            if method == "GET" and "&page=2" in path:
+                return [{"id": 999, "body": CFG["comment_marker"] + " old"}]
+            return {}
+        with mock.patch.object(platform_github, "_req", fake_req):
+            how = platform_github.upsert_summary("o/r", 1, CFG["comment_marker"], "new")
+        self.assertEqual(how, "updated")
+        self.assertEqual(reqs[-1], ("PATCH", "/repos/o/r/issues/comments/999"))
+
+
+
+class OpenAICompatLoopTest(unittest.TestCase):
+    def test_tool_loop_then_json(self):
+        import llm_openai_compat
+        calls = []
+
+        def fake_post(base_url, key, payload):
+            calls.append(json.loads(json.dumps(payload)))
+            if len(calls) == 1:
+                return {"usage": {"prompt_tokens": 10, "completion_tokens": 2}, "choices": [{"message": {
+                    "role": "assistant", "content": None,
+                    "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "grep", "arguments": json.dumps({"pattern": "isFinal", "path": "AGENTS.md"})}}]}}]}
+            return {"usage": {"prompt_tokens": 30, "completion_tokens": 5}, "choices": [{"message": {
+                "role": "assistant", "content": '{"findings": [], "unknowns": []}'}}]}
+        with mock.patch.object(llm_openai_compat, "_post", fake_post), mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "x"}):
+            text, usage = llm_openai_compat.review("s", "u", "deepseek-chat", 5, 100, REPO, lambda m: None)
+        self.assertEqual(json.loads(text), {"findings": [], "unknowns": []})
+        self.assertEqual((usage["input"], usage["output"], usage["billable"]), (40, 7, 47))
+        self.assertEqual(calls[1]["messages"][-1]["role"], "tool")
+        self.assertIn("AGENTS.md:", calls[1]["messages"][-1]["content"])
+
+    def test_turns_exhausted(self):
+        import llm_openai_compat
+        calls = []
+
+        def fake_post(base_url, key, payload):
+            calls.append(payload)
+            if payload.get("tool_choice") == "none":
+                return {"usage": {}, "choices": [{"message": {"role": "assistant", "content": '{"findings": []}'}}]}
+            return {"usage": {"prompt_tokens": 1, "completion_tokens": 1}, "choices": [{"message": {
+                "role": "assistant", "content": None,
+                "tool_calls": [{"id": "c", "type": "function", "function": {"name": "list_dir", "arguments": "{}"}}]}}]}
+        with mock.patch.object(llm_openai_compat, "_post", fake_post), mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "x"}):
+            text, _ = llm_openai_compat.review("s", "u", "m", 2, 100, REPO, lambda m: None)
+        self.assertEqual(json.loads(text), {"findings": []})
+        self.assertEqual(len(calls), 3)
+
+    def test_missing_key(self):
+        import llm_openai_compat
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(RuntimeError):
+                llm_openai_compat.review("s", "u", "m", 1, 10, REPO, lambda m: None)
+
+
+class OpenAICompatTruncationTest(unittest.TestCase):
+    def test_length_with_empty_content_reports_unknown(self):
+        import llm_openai_compat
+
+        def fake_post(base_url, key, payload):
+            return {"usage": {"prompt_tokens": 1, "completion_tokens": 8000},
+                    "choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": ""}}]}
+        with mock.patch.object(llm_openai_compat, "_post", fake_post), mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "x"}):
+            text, usage = llm_openai_compat.review("s", "u", "deepseek-reasoner", 3, 8000, REPO, lambda m: None)
+        data = json.loads(text)
+        self.assertEqual(data["findings"], [])
+        self.assertIn("finish_reason=length", data["unknowns"][0]["missing"])
+
+
+if __name__ == "__main__":
+    unittest.main()

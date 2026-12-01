@@ -1,0 +1,207 @@
+{
+  "tiers": [
+    {
+      "name": "skip",
+      "globs": [
+        "*License*SN*.xlsx",
+        "*License*.xlsx",
+        "License*",
+        "*.png",
+        "*.jpg",
+        "*.svg"
+      ]
+    },
+    {
+      "name": "full",
+      "globs": [
+        "asr/android/sdk*/src/main/**",
+        "asr/harmony/sdk*/src/main/**",
+        "asr/native/**",
+        "shared/**",
+        "tts/**/src/main/**",
+        "third_party/patches/**",
+        "third_party/sherpa-onnx",
+        "asr/tools/*.sh",
+        "asr/tools/*.py",
+        "delivery/**/*.sh",
+        "delivery/**/*.py",
+        ".github/workflows/**",
+        ".gitlab-ci.yml",
+        "tools/review-agent/**"
+      ]
+    },
+    {
+      "name": "light",
+      "globs": [
+        "docs/**",
+        "delivery/**",
+        "reports/**",
+        "**/*.md",
+        "**/*.xlsx",
+        "**/*.json",
+        "**/*.json5"
+      ]
+    }
+  ],
+  "default_tier": "light",
+  "forbidden_globs": [
+    "*.so",
+    "*.a",
+    "*.aar",
+    "*.har",
+    "*.hap",
+    "*.apk",
+    "*.onnx",
+    "*.ort",
+    "*.bin",
+    "*.tar",
+    "*.tar.gz",
+    "*.zip",
+    "*.wav",
+    "*.mp3",
+    "*.m4a",
+    "*.mp4",
+    "*.mov",
+    "*.keystore",
+    "*.jks",
+    "*.p12",
+    "*.pem",
+    "*.key",
+    "*.cer",
+    "*.p7b",
+    ".secure/**",
+    "**/local.properties"
+  ],
+  "forbidden_allowlist": [
+    "asr/harmony/sdk/src/main/cpp/libs/arm64-v8a/libonnxruntime.provenance.json"
+  ],
+  "secret_patterns": {
+    "AWS access key": "AKIA[0-9A-Z]{16}",
+    "GitHub token": "gh[pousr]_[A-Za-z0-9]{30,}",
+    "Anthropic key": "sk-ant-[A-Za-z0-9_-]{20,}",
+    "OpenAI style key": "sk-[A-Za-z0-9]{32,}",
+    "Private key block": "-----BEGIN (RSA |EC |OPENSSH |)PRIVATE KEY-----",
+    "Tencent SecretKey": "(?i)secret_?key\\s*[:=]\\s*['\"][A-Za-z0-9]{32,}['\"]",
+    "Hardcoded password": "(?i)(password|passwd|pwd)\\s*[:=]\\s*['\"][^'\"\\s]{6,}['\"]"
+  },
+  "branch_prefixes": [
+    "feat/",
+    "fix/",
+    "chore/",
+    "docs/",
+    "refactor/",
+    "test/",
+    "ci/",
+    "perf/",
+    "release/",
+    "hotfix/",
+    "build/"
+  ],
+  "conventional_types": [
+    "feat",
+    "fix",
+    "chore",
+    "docs",
+    "refactor",
+    "test",
+    "ci",
+    "perf",
+    "build",
+    "revert",
+    "style"
+  ],
+  "brand_words": [
+    "claude",
+    "codex",
+    "copilot",
+    "chatgpt",
+    "gpt",
+    "cursor",
+    "ai-generated",
+    "ai generated"
+  ],
+  "counterparts": [
+    {
+      "from": "^asr/android/(sdk[^/]*)/src/main/java/.*/([A-Za-z0-9_]+)\\.kt$",
+      "search_root": "asr/harmony/{1}/src/main/ets",
+      "stem": 2,
+      "exts": [
+        ".ets",
+        ".ts"
+      ]
+    },
+    {
+      "from": "^asr/harmony/(sdk[^/]*)/src/main/ets/.*/([A-Za-z0-9_]+)\\.(ets|ts)$",
+      "search_root": "asr/android/{1}/src/main/java",
+      "stem": 2,
+      "exts": [
+        ".kt"
+      ]
+    },
+    {
+      "from": "^asr/android/(sdk[^/]*)/src/main/cpp/([A-Za-z0-9_]+)\\.(cpp|cc|h)$",
+      "search_root": "asr/harmony/sdk*/src/main/cpp",
+      "stem": 2,
+      "exts": [
+        ".cpp",
+        ".cc",
+        ".h"
+      ],
+      "alt_suffixes": [
+        "_jni"
+      ],
+      "note": "鸿蒙 native 源码集中在 sdk/src/main/cpp，跨模块命中是预期"
+    },
+    {
+      "from": "^asr/harmony/(sdk[^/]*)/src/main/cpp/([A-Za-z0-9_]+)\\.(cpp|cc|h)$",
+      "search_root": "asr/android/sdk*/src/main/cpp",
+      "stem": 2,
+      "exts": [
+        ".cpp",
+        ".cc",
+        ".h"
+      ],
+      "alt_suffixes": [
+        "_jni"
+      ]
+    }
+  ],
+  "context_docs": [
+    "AGENTS.md",
+    "docs/engineering/ASR_CONTRACTS.md"
+  ],
+  "llm": {
+    "backend": "openai",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "models": {
+      "full": "deepseek-chat",
+      "light": "deepseek-chat"
+    },
+    "note": "backend 可选 openai（任何 OpenAI 兼容接口，含 DeepSeek）/ anthropic / claude-cli。deepseek-reasoner 的 max_tokens 含思考过程，8000 会被思考耗尽导致答案为空，若启用请用 max_tokens_by_model 里的 32000",
+    "max_tokens_by_model": {
+      "deepseek-reasoner": 32000,
+      "deepseek-chat": 8000
+    }
+  },
+  "models_anthropic": {
+    "full": "claude-opus-5",
+    "light": "claude-sonnet-5"
+  },
+  "max_turns": {
+    "full": 40,
+    "light": 12
+  },
+  "max_budget_usd": {
+    "full": 3.0,
+    "light": 0.8
+  },
+  "token_budget": {
+    "full": 1200000,
+    "light": 300000
+  },
+  "max_tokens": 8000,
+  "diff_char_limit": 120000,
+  "per_file_char_limit": 24000,
+  "comment_marker": "<!-- amphion-review-agent -->"
+}
