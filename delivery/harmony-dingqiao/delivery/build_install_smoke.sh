@@ -43,7 +43,8 @@ Options:
   --prepare-only    Prepare and discard an isolated source tree; do not require device/signing.
   --build-only      Build, sign and verify the HAP, then stop before install (no device needed).
   --build-mode MODE Build debug or diagnostics artifacts; default debug.
-  --zh-en-only      Verify and build the current USB carrier without unrelated Yue-English assets.
+  --zh-en-only      Build without Yue-English assets (default on; Yue-English has no public model).
+  --with-yue-en     Include Yue-English assets; requires asr/tools/demo-model/yueen.
   --signing-config  Local signing material JSON; defaults to .secure/harmony-signing.json.
   -h, --help        Show this help.
 EOF
@@ -58,6 +59,7 @@ while [[ $# -gt 0 ]]; do
     --build-only) BUILD_ONLY=true; shift ;;
     --build-mode) BUILD_MODE="$2"; shift 2 ;;
     --zh-en-only) ZH_EN_ONLY=true; shift ;;
+    --with-yue-en) ZH_EN_ONLY=false; shift ;;
     --signing-config) SIGNING_CONFIG="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "[ERROR] unknown argument: $1" >&2; usage >&2; exit 2 ;;

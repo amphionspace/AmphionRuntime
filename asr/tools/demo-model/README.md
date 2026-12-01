@@ -54,7 +54,7 @@ bash asr/tools/00_fetch_demo_model.sh push      # prepare + push 到设备
 
 产物落到 `demo-model/zipformer_L_zh_en/`，manifest.json 带 `"lang": "zh-en"`，与 `decode_offline.py` / `decode_streaming.py` 默认 `--model-dir` 以及 sample app MainActivity 的 lang 路由一致。
 
-粤英 (yue-en) 上游没有公开 demo，需自有训练后用方式二填到 `demo-model/zipformer_L_yue_en/`。
+粤英 (yue-en) 上游没有公开 demo，需自有训练后用方式二填到 `demo-model/yueen/`（`08_pack_sdk_assets.sh` 与 `08_pack_harmony_assets.sh` 的默认目录）。
 
 ### 方式二：用自己训练的 ONNX 模型
 
@@ -77,6 +77,6 @@ bash asr/tools/00_push_my_model.sh
 | 目录 | manifest.lang |
 | --- | --- |
 | zipformer_L_zh_en | zh-en |
-| zipformer_L_yue_en | yue-en |
+| yueen | yue-en |
 
 如果你换了 model_id，需要同步改 `asr/android/samples/public-demo/src/main/java/com/amphion/asr/sample/MainActivity.kt` 里的 lang 路由逻辑。

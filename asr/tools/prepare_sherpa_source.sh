@@ -38,7 +38,8 @@ IDENTITY="$PINNED_COMMIT:$PATCH_SIG"
 # 而所有 SHERPA_ROOT="$(bash prepare_sherpa_source.sh)" 的构建都在用那棵未校验的树。
 if [[ -e "$CURRENT_LINK" && ! -L "$CURRENT_LINK" ]]; then
   echo "[ERROR] $CURRENT_LINK is not a symlink; refusing to leave builds on an unverified tree" >&2
-  echo "        preserve or inspect it, then move it aside and re-run" >&2
+  echo "        it should be a symlink into third_party/.derived/sherpa-onnx-<pin>-<patchsig>/; nothing you need is kept there" >&2
+  echo "        fix: mv \"$CURRENT_LINK\" \"$CURRENT_LINK.bak-$(date +%Y%m%d%H%M%S)\" && re-run this script" >&2
   exit 1
 fi
 
