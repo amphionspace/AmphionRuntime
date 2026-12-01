@@ -151,7 +151,7 @@ class OpenAICompatLoopTest(unittest.TestCase):
         with mock.patch.object(llm_openai_compat, "_post", fake_post), mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "x"}):
             text, usage = llm_openai_compat.review("s", "u", "deepseek-chat", 5, 100, REPO, lambda m: None)
         self.assertEqual(json.loads(text), {"findings": [], "unknowns": []})
-        self.assertEqual(usage, {"input": 40, "output": 7})
+        self.assertEqual((usage["input"], usage["output"], usage["billable"]), (40, 7, 47))
         self.assertEqual(calls[1]["messages"][-1]["role"], "tool")
         self.assertIn("AGENTS.md:", calls[1]["messages"][-1]["content"])
 
