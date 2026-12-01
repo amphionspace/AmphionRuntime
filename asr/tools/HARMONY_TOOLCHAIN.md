@@ -8,7 +8,9 @@
 - `@deveco/deveco-cli@1.3.0-stable`（本次迁移固定版本）。
 - 官方 [Command Line Tools](https://developer.huawei.com/consumer/cn/download/command-line-tools-for-hmos) 26.0.0+，按本机系统和 CPU 架构下载、解压。
 - 独立 JDK 17；CLT 不提供 Studio 的 JBR。
-- native 构建还需要 `bash`、`curl`、`unzip`、Meson 1.0+、Ninja，不能使用 Android NDK 代替 OHOS 编译器。
+- native 构建还需要 `bash`、`curl`、`unzip`、Meson 与 Ninja（`asr/tools/ensure_agc_build_tools.sh` 要求 Meson 1.7.0、Ninja 1.11.1.x，版本不符时会在仓库 `.venv` 里自动安装一套，不动系统的），不能使用 Android NDK 代替 OHOS 编译器。
+- 首次检出先 `git submodule update --init third_party/sherpa-onnx`。`04_build_harmony_so.sh` 调用的 `build-ohos-arm64-v8a.sh` 是上游 sherpa-onnx v1.13.1 自带的脚本（上游提交 e424cc9e），不是本仓补丁生成。
+- 签名材料、license 私钥与设备清单放在 `.secure/`，不进 Git：从受限 bundle `team-secure-state-v6` 与 `harmony-demo-license-v2` 恢复，需要 `amphionkeys` 仓库里的团队密钥，步骤见 [tools/assets/README.md](../../tools/assets/README.md)。没有这些材料时只能走到 `build_install_smoke.sh --prepare-only`。
 
 ```bash
 npm install -g @deveco/deveco-cli@1.3.0-stable
@@ -75,7 +77,7 @@ cd delivery/harmony-dingqiao
 
 TTS 工程使用 `cd tts/harmony`，再执行 `../../asr/tools/deveco_cli.sh build --modules sdk@default --build-mode release`；宿主模块是 `sample@default`。
 
-正式 USB 验收继续使用 `delivery/harmony-dingqiao/delivery/build_install_smoke.sh`。该脚本及打包门禁直接调用 **CLT 中的 Hvigor、ohpm、hdc 和签名工具**，保留原有 `--no-daemon`、隔离签名、构建身份核对及 SDK 生命周期断言。CLI 的 `run` 冒烟检查不能代替 SDK 验收。
+正式 USB 验收继续使用 `delivery/harmony-dingqiao/delivery/build_install_smoke.sh`（`--build-mode` 只接受 `debug` 或 `diagnostics`，上面的 `release` 是 CLI 直接构建用的）。注意它成功后会把 4 个 HAR 写回 `asr/harmony/sdk*/build/.../outputs` 与派生 sherpa 树、删除同目录其它 `.har`，并把签名 HAP 写回 `samples/dingqiao-demo/entry/build/`；它用 `cp -cR` 整目录拷贝 `asr/harmony/*`，会把 `build/` 缓存一起带走，改了 ArkTS 后先删 `asr/harmony/*/build` 再跑。该脚本及打包门禁直接调用 **CLT 中的 Hvigor、ohpm、hdc 和签名工具**，保留原有 `--no-daemon`、隔离签名、构建身份核对及 SDK 生命周期断言。CLI 的 `run` 冒烟检查不能代替 SDK 验收。
 
 迁移工具链不修改工程的 `compatibleSdkVersion`、`targetSdkVersion`、模型、签名或交付范围。更换 SDK 后新生成的 HAP/HAR 必须按现有规则重新绑定构建身份和相关验收证据，旧二进制的通过结果不能自动用于新产物。
 
@@ -117,6 +119,8 @@ asr/harmony/sdk/src/main/cpp/libs/arm64-v8a/
 third_party/.derived/sherpa-onnx/harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/libs/arm64-v8a/
 ```
 
+`05_package_har_libs.sh` 会把派生树 `install/lib` 里的 `libsherpa-onnx-c-api.so` 和 `libonnxruntime.so` 一起拷进上面两个目录。派生树 `install/lib` 的 ONNX Runtime 是上游预编译版（12.9 MB），不是本仓自编的 1.16.3（13.4 MB，`libonnxruntime.provenance.json` 记录其哈希）；打包后要核对 `asr/harmony/sdk/src/main/cpp/libs/arm64-v8a/libonnxruntime.so` 的 SHA-256 与 provenance 一致，不一致就把自编版拷回去。派生树里这两个 libs 目录不被 git 跟踪，不会触发 `prepare_sherpa_source.sh` 的"tracked modifications"校验。
+
 ## 模型预优化与资源打包
 
 ```bash
@@ -125,7 +129,7 @@ bash asr/tools/08_pack_harmony_assets.sh
 
 该脚本不依赖 Android assets，会直接从以下默认目录组装五类模型：
 
-- 中英：`asr/tools/demo-model/amphion-zh-en-police-179m-1.4.0-chunk32-lc256-transducer-fp32`（[恢复说明](demo-model/README.md)）
+- 中英：`asr/tools/demo-model/amphion-zh-en-police-179m-1.4.0-chunk32-lc256-edge-transducer`（[恢复说明](demo-model/README.md)）
 - 粤英：`asr/tools/demo-model/yueen`
 - 标点：`asr/tools/punct-model/...-int8`
 - ITN：`asr/tools/weitn-fsts-v2`（保留“啊、呃”）

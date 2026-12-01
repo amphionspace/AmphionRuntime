@@ -18,7 +18,6 @@ ZH_EN_ONLY=false
 source "$REPO_ROOT/asr/tools/harmony_env.sh"
 LICENSE_VENV="$REPO_ROOT/tools/license/.venv"
 VERIFY_DIR=""
-ZH_EN_ONLY=false
 
 usage() {
   cat <<'EOF'

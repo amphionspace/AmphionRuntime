@@ -167,7 +167,7 @@ gh api repos/amphionspace/AmphionRuntime/issues/<n>/comments --jq '.[-1].body'
 第 1 轮的范围与问题已写在 `docs/engineering/external-review/round1-newcomer-build.md`。
 
 ### 预计清单与盲区度量
-- 每轮开始前，日常 agent 写"预计会被指出的点"并存档（`docs/engineering/external-review/<日期>-predicted.md`）。
+- 每轮开始前，日常 agent 写"预计会被指出的点"，审前放在仓库外（`~/amphion-evidence/<日期>-external-review/`），否则审视会话在干净 clone 里能读到；审后与处置表一起入库为 `docs/engineering/external-review/<日期>-round<N>-predicted.md`。
 - 审完后对照：它指出且我们没预计到的条目数 = 本轮盲区数，这是主要指标；总条数不是。
 
 ### 处置规则
@@ -190,7 +190,7 @@ gh api repos/amphionspace/AmphionRuntime/issues/<n>/comments --jq '.[-1].body'
 | 12-01 | 接 DeepSeek；PR #319 三轮自审并处置；#321 修 sparse checkout 下的单测；#320 四份评估文档两轮轻量审查 | 完成，均已合入 main |
 | 待定 | 代码类 PR 再观察 2~3 个后设 required | 等样本 |
 | 12-01 | GitLab 适配器与 `.gitlab-ci.yml`、External Audit workflow、repo_facts 回填通道、metrics 统计 | 完成，待合入；GitLab 未在真实实例验证 |
-| 待定 | 外部审视第 1 轮（新人构建路径） | 入口就绪，等触发 |
+| 12-01 | 外部审视第 1 轮（新人构建路径）：issue #324，22 条，盲区 13；处置表 `external-review/20261201-round1.md`，12 条已修、8 条待办 | 完成一轮 |
 | 待定 | GitLab 真实实例联调 | 等实例地址与 token |
 | 待定 | 处置 11-30 本地试跑对 #318/#308 挑出的代码与文档问题 | 未开始 |
 
@@ -316,3 +316,11 @@ gh api repos/amphionspace/AmphionRuntime/issues/<n>/comments --jq '.[-1].body'
 | audit 用 md.replace 改标题 | 修：render_markdown 增加 title 参数 | 成立 |
 
 不采纳 2 / 9。七轮累计 58 条，不采纳 8。
+
+### 2026-12-01 外部审视第 1 轮（新人构建路径，audit，deepseek-chat，3 分 03 秒）
+
+计费 token 24.8 万；4 阻断、11 应修、7 建议；逐条处置见 `external-review/20261201-round1.md`。本节只记统计：
+
+| 条目 | 处置 | 依据 |
+| --- | --- | --- |
+| 22 条合计（阻断 4） | 修 12 / 不采纳 2 / 待办 8 | 见处置表；盲区 13 条，预计到 6 条 |

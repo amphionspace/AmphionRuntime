@@ -18,7 +18,7 @@
 #                 这是 byte-level BPE 模型让热词编码能命中 ASR token 的必要文件，
 #                 缺失会让 modeling_unit=bbpe 路径在构造 bpe_encoder_ 时 segfault。
 #                 如果只有 bbpe.model（protobuf），先跑 asr/tools/09_export_bbpe_vocab.py 转换
-#   YUE_EN_DIR    默认 asr/tools/demo-model/zipformer_L_yue_en
+#   YUE_EN_DIR    默认 asr/tools/demo-model/yueen
 #                 内容同上
 #   PUNCT_DIR     默认 asr/tools/punct-model/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8
 #                 必须包含 model.int8.onnx
@@ -70,7 +70,7 @@ LOCK_HELD=false
 ZH_EN_ONLY=false
 
 DEFAULT_VAD_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
-DEFAULT_VAD_SHA256="a4a060cb50f7464b7e6da6a5df1c3a6b4c4a4ca1f0f5e7a2cf2a1d2e0fbe93d5"
+DEFAULT_VAD_SHA256="9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"  # 与 08_pack_harmony_assets.sh 相同，2026-12-01 核对实际文件
 
 while [[ $# -gt 0 ]]; do
   case "$1" in

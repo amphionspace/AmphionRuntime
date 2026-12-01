@@ -96,7 +96,7 @@ ICU 原生库与运行时资源；缺少它们时各端构建会在第一步直�
 
 | 端 | 入口 | 说明 |
 | --- | --- | --- |
-| Android ASR | `bash asr/tools/04_build_android_so.sh arm64-v8a` 然后 `bash asr/tools/05_package_aar_libs.sh` 然后 `cd asr/android && ./gradlew :sdk:assembleRelease` | 详见 [asr/android/README.md](asr/android/README.md) |
+| Android ASR | 先 `python3 tools/assets/sync.py fetch asr-shared-models-v1`（`:sdk-police` 与 `:sdk-dingqiao` 的 Gradle 配置会检查 `shared/models/asr` 下的模型，缺失直接失败），再 `bash asr/tools/04_build_android_so.sh arm64-v8a` 然后 `bash asr/tools/05_package_aar_libs.sh` 然后 `cd asr/android && ./gradlew :sdk:assembleRelease` | 详见 [asr/android/README.md](asr/android/README.md) |
 | HarmonyOS ASR | `bash asr/tools/04_build_harmony_so.sh` 然后 `bash asr/tools/05_package_har_libs.sh` | 详见 [asr/harmony/README.md](asr/harmony/README.md) |
 | Android TTS | `cd tts/android && ./gradlew :sdk:assembleRelease :sample:assembleDebug` | 详见 [tts/android/README.md](tts/android/README.md) |
 | HarmonyOS TTS | 先构建共享 native，再在 `tts/harmony/` 使用 DevEco CLI | 详见 [tts/harmony/docs/BUILD.md](tts/harmony/docs/BUILD.md) |
@@ -118,7 +118,7 @@ ICU 原生库与运行时资源；缺少它们时各端构建会在第一步直�
 ```bash
 cd third_party/sherpa-onnx
 git fetch --tags
-git checkout v1.14.0      # 或目标 tag
+git checkout <目标 tag>      # 当前锁定 v1.13.1（见 third_party/patches/sherpa-amphion/README.md）
 cd ../..
 git add third_party/sherpa-onnx
 bash asr/tools/07_sync_kotlin_from_upstream.sh   # 同步 Kotlin 桥接文件
