@@ -79,7 +79,9 @@ jobs:
           fi
       - name: Unit tests of review agent
         if: steps.src.outputs.skip != 'true'
-        run: python3 -m unittest .review-base/tools/review-agent/test_review_agent.py
+        # 路径以 .review-base 开头时 unittest 会把它当成空模块名，所以进目录后按模块名运行
+        working-directory: .review-base/tools/review-agent
+        run: python3 -m unittest test_review_agent
       - name: Run review agent
         if: steps.src.outputs.skip != 'true'
         env:
