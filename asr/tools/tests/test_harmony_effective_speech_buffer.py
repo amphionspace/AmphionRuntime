@@ -433,6 +433,61 @@ class HarmonyEffectiveSpeechBufferTest(unittest.TestCase):
             """
         )
 
+    def test_vad_evidence_below_the_quantization_floor_is_not_evidence(self) -> None:
+        """客户 #92 第三轮：关麦后宿主仍喂音频，对端通道全是稀疏 ±1 LSB（−116.5 dBFS）。
+
+        主机用同一套 silero 配置复跑这段，994/1056 个窗被判成语音，于是"无 VAD 语音"与
+        "无独立证据"两个前提都不成立，静音里的「嗯。」照常上屏。整个 run 都在量化噪声底
+        以下时不认 VAD 证据。
+        """
+        self.run_buffer(
+            """
+            const dither = new Float32Array(3 * sampleRate);
+            const step = Math.round(1 / 0.0024);
+            let sign = 1;
+            for (let i = 0; i < dither.length; i += step) {
+              dither[i] = sign / 32768; sign = -sign;
+            }
+            const buffer = new EffectiveSpeechBuffer(sampleRate, 25 * sampleRate);
+            buffer.observe(dither);
+            buffer.confirmSpeech();
+
+            const filler = buffer.resolveFinal('嗯。', true, false);
+            assert.equal(filler.publish, false);
+            assert.equal(filler.reason, 'effective-speech-boundary');
+
+            const buffer2 = new EffectiveSpeechBuffer(sampleRate, 25 * sampleRate);
+            buffer2.observe(dither);
+            buffer2.confirmSpeech();
+            // 同一条输入上的实词也要拦下。
+            assert.equal(buffer2.resolveFinal('帮我记录一下。', true, false).publish, false);
+            """
+        )
+
+    def test_vad_evidence_just_above_the_quantization_floor_still_counts(self) -> None:
+        """门只拦量化噪声底以下的输入：1e-5 之上的低音量真实语音照常算 VAD 证据。"""
+        self.run_buffer(
+            """
+            const constant = new Float32Array(Math.round(1.5 * sampleRate));
+            for (let i = 0; i < constant.length; i++) constant[i] = i % 16 < 8 ? 0.0002 : -0.0002;
+            const buffer = new EffectiveSpeechBuffer(sampleRate, 25 * sampleRate);
+            buffer.observe(constant);
+            buffer.confirmSpeech();
+
+            const decision = buffer.resolveFinal('嗯。', true, false);
+            assert.equal(decision.publish, true);
+            assert.equal(decision.reason, '');
+            """
+        )
+
+    def test_vad_floor_constant_matches_android(self) -> None:
+        android = (REPO_ROOT /
+                   "asr/android/sdk/src/main/java/com/amphion/asr/internal/EffectiveSpeechBuffer.kt"
+                   ).read_text(encoding="utf-8")
+        harmony = BUFFER.read_text(encoding="utf-8")
+        self.assertIn("const val VAD_EVIDENCE_RMS_FLOOR = 1e-5", android)
+        self.assertIn("VAD_EVIDENCE_RMS_FLOOR: number = 1e-5", harmony)
+
     def test_vad_confirmed_constant_envelope_speech_still_publishes(self) -> None:
         """低音量恒定包络过不了包络起伏那关，靠原生 VAD 这条独立信号救回。"""
         self.run_buffer(

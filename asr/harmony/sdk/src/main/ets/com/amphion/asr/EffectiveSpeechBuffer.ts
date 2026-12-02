@@ -18,6 +18,22 @@ export const MIN_SPEECH_ENERGY_RATIO: number = 3;
  */
 export const PUBLISH_RMS_THRESHOLD: number = 0.0002;
 /**
+ * VAD 证据要求的最低窗能量：低于它的窗上 silero 的判定不作为语音证据。
+ *
+ * 客户 #92 第三轮（11-30）的通话录音里，双方关麦后宿主仍在喂音频，对端通道 54 万个样本里
+ * 只有 1295 个非零、取值全是 ±1 LSB（逐秒 RMS −115~−118 dBFS）。主机用同一套 silero 配置
+ * （阈值 0.5、窗 512）复跑：这段把 994/1056 个窗判成语音，而本端通道（−100.9 dBFS、没有这种
+ * 稀疏脉冲）是 0/1056。合成数据定位到这是一个很窄的失效模式，只有"整条数字静音里零星
+ * ±1 LSB 脉冲"会触发：数字零 0/625；稀疏 ±1 LSB 密度 0.24%（= 客户那份）**245/625**；
+ * 密度 1%/5%/20%/100% 与均匀白噪 ±1~±128 LSB 全部 0/625。
+ *
+ * VAD 一误判，两道发布门禁的前提就都不成立（"无 VAD 语音"与"无独立证据"），识别器在静音里
+ * 吐出的「嗯。」照常上屏。取 1e-5（约 −100 dBFS）：比发布门禁的 0.0002 低 20 倍、比真实远场
+ * 语音（实测最低约 −40 dBFS）低 60 dB，16 位量化下不存在这个电平的真实语音；同时比客户那段
+ * 的 −116.5 dBFS 高 16 dB。与 Android `VAD_EVIDENCE_RMS_FLOOR` 同值。
+ */
+export const VAD_EVIDENCE_RMS_FLOOR: number = 1e-5;
+/**
  * 只由填充词构成的文本（"嗯""呃""啊"…）在没有原生 VAD 语音证据时不发布（客户 #92）。
  *
  * 真机实测（Mate 80，0.3.29）：真人声之后接 −40～−70 dBFS 的粉噪，57 s 内会出 1～4 个"嗯。/呃。"，
@@ -65,6 +81,8 @@ class EffectiveSpeechRun {
   // 原生 VAD 确认过这个 run。与 externallyConfirmed 的区别是来源：后者也会被
   // asrSpeechConfirmed 置真，而那来自识别器自己，拿它验证识别器的文本是循环论证。
   vadConfirmed: boolean = false;
+  /** 这个 run 里至少有一个窗的 RMS 达到 VAD_EVIDENCE_RMS_FLOOR；见该常量注释。 */
+  aboveQuantizationFloor: boolean = false;
 }
 
 export class EffectiveSpeechFinalDecision {
@@ -200,7 +218,10 @@ export class EffectiveSpeechBuffer {
 
   /** 原生 VAD 是否确认过本句里的任一 run（不看窗数：真人"嗯"可能只有十几个窗）。 */
   hasVadSpeechEvidence(): boolean {
-    return this.runs.some((run: EffectiveSpeechRun): boolean => run.vadConfirmed);
+    // 整个 run 都在量化噪声底以下时不算：那种输入上 silero 的判定不可信，见
+    // VAD_EVIDENCE_RMS_FLOOR。
+    return this.runs.some((run: EffectiveSpeechRun): boolean =>
+      run.vadConfirmed && run.aboveQuantizationFloor);
   }
 
   // 是否存在独立于识别器的语音证据：按 PUBLISH_RMS_THRESHOLD 确认的声学 run，或原生 VAD
@@ -210,7 +231,7 @@ export class EffectiveSpeechBuffer {
   hasIndependentSpeechEvidence(): boolean {
     return this.runs.some((run: EffectiveSpeechRun): boolean =>
       run.windowCount >= REQUIRED_SPEECH_LIKE_WINDOWS &&
-      (run.publishSupported || run.vadConfirmed));
+      (run.publishSupported || (run.vadConfirmed && run.aboveQuantizationFloor)));
   }
 
   reset(): void {
@@ -268,6 +289,7 @@ export class EffectiveSpeechBuffer {
     }
     this.appendToRun(this.currentRun, effectiveSamples);
     this.currentRun.windowCount += 1;
+    if (rms >= VAD_EVIDENCE_RMS_FLOOR) this.currentRun.aboveQuantizationFloor = true;
     this.windowsSinceLatestRun = 0;
 
     // 发布支撑的判定必须在下面那个 0.01 的提前返回之前做，否则低于 0.01 的窗就被跳过了。
