@@ -70,6 +70,20 @@ Mate 80、`--mode speaker-vad-turn --cycles 5 --speaker-vad-vad-end-ms 1600`，�
 
 机主句的 bestWindow 在 0.71~0.78，远在 0.45 之上，机主一侧判定逐条不变。改后 h1 的发布文本只剩机主那句「上个星期三下午，对方说我的医保卡在外涉嫌洗钱，让我配合调查，还说要把电话。」，h3 只剩「天花板从上个月15号开始渗水，一开始只是一块。」
 
+另一套"声线容易区分"的 7 条在改后同样全部保持原判（机主 0.94~0.98 发布、非机主 0.13~0.26 拒绝、只有非机主那条无输出、只有机主那条两句都在），确认收紧没有误伤低分非机主以外的路径。
+
+安卓 BRA-AL00 用 `DingqiaoCustomerBugEvidenceInstrumentedTest#bug100OwnerReturn...`（`-e bug100SpeakerVad true -e bug100VadEnd 1600`）跑同一组难样本：
+
+| 用例 | 改前 | 改后 |
+| --- | --- | --- |
+| h1 | 非机主 0.4078 发布，`leakedOtherTexts=1` | 0.4078 被拒，`leakedOtherTexts=0`，只剩机主那句 |
+| h2 同轮 | （USB 掉线未取到） | 非机主 0.201 / 0.304 拒绝，机主 0.811 发布 |
+| h3 | （同上） | 非机主四段全拒，机主 0.774 发布 |
+| h4 只有机主两句 | （同上） | 0.798 / 0.808 都发布 |
+| h5 冷启动只有旁人 | （同上） | 0.402 仍发布（设计如此） |
+
+五条的 `missingOwnerTexts` 都是 0。安卓改前那轮只取到 h1（跑测中途主机 USB 掉线，两台设备同时离线），h2~h5 的改前基线以鸿蒙同语料那轮为准——两端是同一套判定逻辑且由跨端门禁测试强制一致。
+
 ## 六、证据
 
 `~/amphion-evidence/20261202-issue87-selftest/`：`build_fixture.py` / `build_hard.py`（两套语料生成，含文本与分数核对）、`probe.py` / `hard_pick.py` / `cross_sim.py`（主机声纹分）、`fixture/` 与 `fixture_hard/`（wav + manifest）、`hm_fixture*/` 与 `hmfix_*/`（鸿蒙 report.json + hilog）、`android/`（安卓 `bug100OwnerReturn` 载体的 jsonl）、`run_hm87.sh` / `run_android87.sh`。
