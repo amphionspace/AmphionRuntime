@@ -398,6 +398,9 @@ class DingqiaoRecognitionEngineImpl implements SpeechRecognitionEngine {
     if (this.policePostprocessingAvailable) {
       const pipeline = PoliceEnhancePipeline.create(context);
       pipeline.configurePersonNames(parseLexicon(this.params.extraParams['sysGeneralLexicon']));
+      pipeline.configureHotwordCorrections(
+        parseLexicon(this.params.extraParams['hotwordCorrections']),
+        parseLexicon(this.params.extraParams['sysGeneralLexicon']));
       this.enhancePipeline = pipeline;
     } else {
       hilog.info(0x0000, 'AmphionDingqiao',

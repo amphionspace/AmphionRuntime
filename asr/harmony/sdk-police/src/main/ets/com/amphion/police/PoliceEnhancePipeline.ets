@@ -4,6 +4,7 @@ import { PlateV2 } from './PlateV2';
 import { PoliceStationV2 } from './PoliceStationV2';
 import { PoliceTermsV2 } from './PoliceTermsV2';
 import { PersonNameNormalizer } from './PersonNameNormalizer';
+import { HotwordCorrectionMap } from './HotwordCorrectionMap';
 import { PoliceTextProvenance, PoliceTextTrace } from './PoliceTextTrace';
 
 export class PoliceEnhanceResult {
@@ -31,6 +32,7 @@ export class PoliceEnhancePipeline {
   private station: PoliceStationV2;
   private context: common.Context;
   private personNames?: PersonNameNormalizer;
+  private corrections?: HotwordCorrectionMap;
 
   constructor(context: common.Context, options?: PoliceEnhanceOptions) {
     this.context = context;
@@ -42,6 +44,17 @@ export class PoliceEnhancePipeline {
 
   static create(context: common.Context, options?: PoliceEnhanceOptions): PoliceEnhancePipeline {
     return new PoliceEnhancePipeline(context, options);
+  }
+
+  /**
+   * 配置集成方显式声明的纠错词对，形如 `渔船=>拘传`；目标写法必须同时在 `hotwords` 里才生效。
+   * 与安卓 `configureHotwordCorrections` 同一契约。
+   */
+  configureHotwordCorrections(rawPairs: string[], hotwords: string[]): void {
+    this.corrections = undefined;
+    if (rawPairs.length === 0 || hotwords.length === 0) return;
+    const map = HotwordCorrectionMap.of(rawPairs, hotwords);
+    if (!map.isEmpty()) this.corrections = map;
   }
 
   configurePersonNames(customHotwords: string[]): void {
@@ -98,6 +111,18 @@ export class PoliceEnhancePipeline {
           'person-name normalize skipped: %{public}s', `${e}`);
       }
     }
+    if (this.corrections !== undefined) {
+      try {
+        const corrected = this.corrections.apply(text);
+        if (corrected !== text) {
+          hilog.info(0x0000, 'AmphionHotwordFix',
+            'HOTWORD_CORRECT before=%{public}s after=%{public}s', text, corrected);
+          text = corrected;
+        }
+      } catch (e) {
+        hilog.warn(0x0000, 'AmphionHotwordFix', 'correction skipped: %{public}s', `${e}`);
+      }
+    }
     result.text = text;
     // A skipped (failed) step leaves the trace behind the text: no provenance.
     if (trace.matches(text)) result.provenance = trace.provenance();
@@ -107,5 +132,6 @@ export class PoliceEnhancePipeline {
   close(): void {
     this.personNames?.close();
     this.personNames = undefined;
+    this.corrections = undefined;
   }
 }

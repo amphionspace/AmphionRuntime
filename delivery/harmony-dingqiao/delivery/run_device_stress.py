@@ -166,6 +166,9 @@ def parse_args() -> argparse.Namespace:
                         help="customer-* modes: override the profile recognizerMode.")
     parser.add_argument("--max-speakers", type=int, default=0,
                         help="customer-meeting-minutes / diarization-windows: override SpeakerDiarizationConfig.maxSpeakers (1..4).")
+    parser.add_argument("--hotword-corrections", type=Path, default=None,
+                        help="UTF-8 text, one correction pair per line, e.g. 渔船=>拘传; "
+                             "passed as hotwordCorrections when creating the engine.")
     parser.add_argument("--hotwords-file", type=Path, default=None,
                         help="UTF-8 text, one user hotword per line; passed as sysGeneralLexicon when creating the engine.")
     parser.add_argument("--speaker-identity-mode", choices=("", "model", "voiceprint"), default="",
@@ -1366,6 +1369,13 @@ def run_stress(args: argparse.Namespace) -> Path:
             "\n".join("".join(f"{ord(ch):04x}" for ch in word) for word in words) + "\n", encoding="ascii")
         remote_hotwords = f"{remote_dir}/hotwords.txt"
         (artifact_dir / "hotwords.txt").write_text("\n".join(words) + "\n", encoding="utf-8")
+    remote_corrections = "none"
+    if args.hotword_corrections is not None:
+        pairs = [line.strip() for line in args.hotword_corrections.read_text(encoding="utf-8").splitlines() if line.strip()]
+        (payload / "hotword-corrections.txt").write_text(
+            "\n".join("".join(f"{ord(ch):04x}" for ch in pair) for pair in pairs) + "\n", encoding="ascii")
+        remote_corrections = f"{remote_dir}/hotword-corrections.txt"
+        (artifact_dir / "hotword-corrections.txt").write_text("\n".join(pairs) + "\n", encoding="utf-8")
     (artifact_dir / "session-overrides.json").write_text(json.dumps({
         "vad_end_ms": args.vad_end_ms, "recognizer_mode": args.recognizer_mode,
         "max_speakers": args.max_speakers, "hotwords": (len(words) if args.hotwords_file is not None else 0),
@@ -1418,6 +1428,7 @@ def run_stress(args: argparse.Namespace) -> Path:
         "--ps", "stressRecognizerMode", args.recognizer_mode or "none",
         "--ps", "stressMaxSpeakers", str(args.max_speakers),
         "--ps", "stressHotwordsFile", remote_hotwords,
+        "--ps", "stressHotwordCorrections", remote_corrections,
     ]
     # `aa start --ps` 不接受空值（实测报 invalid number of parameters for option --ps），
     # 所以只在显式指定时才追加这对参数；不指定就跟随 SDK 默认（0.3.27 起为 'voiceprint'）。

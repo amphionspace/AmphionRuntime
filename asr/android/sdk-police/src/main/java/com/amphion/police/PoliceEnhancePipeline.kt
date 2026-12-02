@@ -15,6 +15,7 @@ import com.amphion.police.terms.PoliceTermsEnhance
 import com.amphion.police.terms.PoliceTermsEnhancePrefs
 import com.amphion.police.terms.PoliceTermsNormalizeResult
 import com.amphion.police.terms.PoliceTermsNormalizer
+import com.amphion.police.terms.HotwordCorrectionMap
 import com.amphion.police.terms.PoliceTermsNormalizerV2
 import com.amphion.police.person.PersonNameNormalizer
 
@@ -40,6 +41,7 @@ class PoliceEnhancePipeline private constructor(
 ) : AutoCloseable {
 
     private var personNames: PersonNameNormalizer? = null
+    private var corrections: HotwordCorrectionMap? = null
 
     data class Result(
         val text: String,
@@ -47,6 +49,7 @@ class PoliceEnhancePipeline private constructor(
         val plate: PlateNormalizeResult,
         val station: PoliceStationNormalizeResult,
         val personNameChanged: Boolean = false,
+        val correctionApplied: Boolean = false,
     )
 
     /** Configures fail-soft LAC person-name correction from sysGeneralLexicon. */
@@ -57,6 +60,18 @@ class PoliceEnhancePipeline private constructor(
         personNames = runCatching {
             PersonNameNormalizer(checkNotNull(context), customHotwords)
         }.getOrNull()
+    }
+
+    /**
+     * 配置集成方显式声明的纠错词对。`rawPairs` 形如 `渔船=>拘传`；目标写法必须同时在
+     * `hotwords` 里才生效，详见 [HotwordCorrectionMap]。
+     */
+    fun configureHotwordCorrections(rawPairs: List<String>, hotwords: List<String>) {
+        corrections = if (rawPairs.isEmpty() || hotwords.isEmpty()) {
+            null
+        } else {
+            HotwordCorrectionMap.of(rawPairs, hotwords).takeUnless { it.isEmpty() }
+        }
     }
 
     /** 默认全开三场景后处理（鼎桥交付 v0.1）。 */
@@ -97,14 +112,17 @@ class PoliceEnhancePipeline private constructor(
             termsV2 != null -> termsV2.polish(station.text)
             else -> station.text
         }
-        val finalText = runCatching { personNames?.normalize(polishedText) ?: polishedText }
+        val namedText = runCatching { personNames?.normalize(polishedText) ?: polishedText }
             .getOrDefault(polishedText)
+        val finalText = runCatching { corrections?.apply(namedText) ?: namedText }
+            .getOrDefault(namedText)
         return Result(
             text = finalText,
             terms = terms,
             plate = plate,
             station = station,
-            personNameChanged = finalText != polishedText,
+            personNameChanged = namedText != polishedText,
+            correctionApplied = finalText != namedText,
         )
     }
 
@@ -112,6 +130,7 @@ class PoliceEnhancePipeline private constructor(
         try {
             personNames?.close()
             personNames = null
+            corrections = null
         } catch (_: Throwable) {}
         try {
             termsNormalizer.close()

@@ -61,6 +61,10 @@ internal class DingqiaoRecognitionEngine(
             termsV2Enabled = true,
         ).also { pipeline ->
             pipeline.configurePersonNames(DingqiaoEngineConfig.sysGeneralLexicon(createParams))
+            pipeline.configureHotwordCorrections(
+                DingqiaoEngineConfig.hotwordCorrections(createParams),
+                DingqiaoEngineConfig.sysGeneralLexicon(createParams),
+            )
         }
     } else {
         null

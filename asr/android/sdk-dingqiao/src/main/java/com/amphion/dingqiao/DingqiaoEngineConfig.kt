@@ -94,6 +94,14 @@ internal object DingqiaoEngineConfig {
     }
 
     /**
+     * 集成方显式配置的纠错词对，形如 `渔船=>拘传`。只在 final 整句正好等于左侧写法时替换，
+     * 且右侧必须同时出现在 [sysGeneralLexicon] 里，见 `HotwordCorrectionMap`。
+     */
+    fun hotwordCorrections(params: CreateEngineParams): List<String> {
+        return stringList(params.extraParams["hotwordCorrections"])
+    }
+
+    /**
      * 会话级覆盖参数：vadEnd 与 speaker VAD 窗口都是运行时阈值，逐会话直接生效，不触发引擎重建。
      * speakerModelPath 为空时不下发 speakerVad（engine 未配置声纹能力）。
      */

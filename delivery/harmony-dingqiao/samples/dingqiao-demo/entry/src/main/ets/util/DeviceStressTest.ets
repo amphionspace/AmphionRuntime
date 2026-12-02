@@ -108,6 +108,7 @@ export class DeviceStressOptions {
   maxSpeakers: number = 0;
   /** 用户热词文件（每行一个词的 UTF-16BE hex，ASCII 传输），非空时作为 sysGeneralLexicon 建引擎。 */
   hotwordsPath: string = '';
+  hotwordCorrectionsPath: string = '';
   captureDiagnostics: boolean = false;
   holdMicCapture: boolean = false;
 }
@@ -1337,6 +1338,8 @@ function createEngine(options: DeviceStressOptions = new DeviceStressOptions()):
   params.extraParams['disablePrepack'] = options.asrDisablePrepack;
   const hotwords = readHotwords(options.hotwordsPath);
   if (hotwords.length > 0) params.extraParams['sysGeneralLexicon'] = hotwords;
+  const corrections = readHotwords(options.hotwordCorrectionsPath);
+  if (corrections.length > 0) params.extraParams['hotwordCorrections'] = corrections;
   params.language = 'zh-CN';
   params.online = 1;
   return SpeechRecognizeSdk.createEngine(params);

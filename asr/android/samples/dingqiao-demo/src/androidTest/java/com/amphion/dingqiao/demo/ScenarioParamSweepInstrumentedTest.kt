@@ -47,6 +47,7 @@ import org.junit.runner.RunWith
  *    会话参数全部可从 instrumentation 参数覆盖，逐条落 JSONL（finals/partials/角色更新/耗时）。
  *    `-e sweepList /data/user/0/<pkg>/files/param-sweep/list.txt -e sweepVadEnd 1200
  *     -e sweepRecognizerMode short -e sweepHotwordsFile <path> -e sweepMaxSpeakers 2
+ *     -e sweepHotwordCorrections <path>   每行一个纠错词对，形如 渔船=>拘传
  *     -e sweepIdentityMode voiceprint -e sweepDiarization true -e sweepTag vad1200`
  *
  * 结果在 `getExternalFilesDir/param-sweep/out/<tag>.jsonl`（正式签名包不可 run-as，用 adb pull 拉取）。
@@ -195,6 +196,8 @@ class ScenarioParamSweepInstrumentedTest {
         val frameSleepMs = args.getString("sweepFrameSleepMs")?.toLongOrNull() ?: 20L
         val tailSilenceMs = args.getString("sweepTailSilenceMs")?.toIntOrNull() ?: 800
         val hotwords = args.getString("sweepHotwordsFile")?.let { File(it).readLines().map(String::trim).filter(String::isNotEmpty) } ?: emptyList()
+        val corrections = args.getString("sweepHotwordCorrections")
+            ?.let { File(it).readLines().map(String::trim).filter(String::isNotEmpty) } ?: emptyList()
         val completeTimeoutS = args.getString("sweepCompleteTimeoutS")?.toLongOrNull() ?: 120L
 
         keepAlive()
@@ -204,6 +207,7 @@ class ScenarioParamSweepInstrumentedTest {
 
         val extra = mutableMapOf<String, Any>("disablePrepack" to true)
         if (hotwords.isNotEmpty()) extra["sysGeneralLexicon"] = hotwords
+        if (corrections.isNotEmpty()) extra["hotwordCorrections"] = corrections
         val engine = SpeechRecognizeSdk.createEngine(CreateEngineParams("zh-CN", DingqiaoOnlineMode.OFFLINE, extra))
         val startExtra = mutableMapOf<String, Any>("enablePartialResult" to true)
         vadEnd?.let { startExtra["vadEnd"] = it }

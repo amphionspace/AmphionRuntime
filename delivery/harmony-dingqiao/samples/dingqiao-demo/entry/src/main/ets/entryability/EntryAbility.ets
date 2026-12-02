@@ -155,6 +155,8 @@ export default class EntryAbility extends UIAbility {
       options.maxSpeakers = this.numberParameter(want, 'stressMaxSpeakers', 0);
       const hotwordsPath = this.stringParameter(want, 'stressHotwordsFile', 'none');
       options.hotwordsPath = hotwordsPath === 'none' ? '' : hotwordsPath;
+      const correctionsPath = this.stringParameter(want, 'stressHotwordCorrections', 'none');
+      options.hotwordCorrectionsPath = correctionsPath === 'none' ? '' : correctionsPath;
       options.captureDiagnostics = this.stringParameter(want, 'stressCaptureDiagnostics', 'false') === 'true';
       options.asrQos = this.stringParameter(want, 'stressAsrQos', 'default');
       options.samplePower = params !== undefined && params['samplePower'] === 'true';

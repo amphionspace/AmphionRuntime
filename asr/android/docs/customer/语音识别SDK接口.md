@@ -124,6 +124,7 @@ Diagnostics 是编译期能力，不能由 App 在运行时开启。普通 debug
 | `locate` | `String` | `CN` | 兼容字段；当前仅支持中国区，不改变模型选择 |
 | `recognizerMode` | `String` | `short` | `short` 保持旧版有最大单句时长的分段识别；`long` 为会议/持续转写，不做周期性 Rule3 硬切 |
 | `sysGeneralLexicon` | `List<String>/String` | 空 | 系统热词；字符串可用换行/中英文逗号分隔；同时作为 LAC 人名纠正候选集 |
+| `hotwordCorrections` | `List<String>/String` | 空 | 纠错词对，每项形如 `渔船=>拘传`（也接受 `->`、`→`）。**只在一条 final 去掉标点与空白后正好等于左侧写法时**才整句替换，且右侧必须同时出现在 `sysGeneralLexicon` 里；两者缺一不生效。用于 PTT 指令这类固定说法、固定错法的场景 |
 | `disablePrepack` | `Boolean/Number/String` | `true` | 默认跳过 ORT INT8 权重 prepack，降低冷加载时间和峰值内存；设为 `false` 可恢复吞吐优先模式 |
 
 SDK 会自动进行保守的 WebRTC AGC2 输入电平归一化，调用方无需配置开关。该处理不会改善低 SNR 或已削波音频，调用方不要再叠加固定软件增益。
