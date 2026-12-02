@@ -382,13 +382,8 @@ internal class EngineImpl(
             //   生效之前活下来」。同音字（如「余明洞」/「余铭栋」）声学概率几乎相同，
             //   AM 给出的 top-1 通常是更常见的「明洞」，「铭栋」要靠 hotwords boost 翻盘；
             //   beam 太窄（4）会让「铭栋」候选还没拿到完整路径 boost 就被 prune 掉。
-            //   8 曾按 sherpa-onnx 的中文推荐值选取，但模型用 byte-level BPE：一个汉字就是
-            //   1~3 个 token，两字热词是 4 个 token，要连续四步都不是局部最优还活着，8 宽留不住。
-            //   主机 40 条真人 PTT（40 个用户热词 3.0）实测整句全对 11→13/20、两字热词命中
-            //   4→6/12 在 beam 16 处饱和，24 与 32 不再提升；删数字与无热词行为逐字不变。
-            //   再往上要到 48 才能翻过「倪凯」这类句首二字名，但那时会凭空插入热词本身
-            //   且删数字不稳定（丢 2 位与丢 6 位之间跳），不取。
-            val maxActivePaths = if (decodingMethod == "modified_beam_search") 16 else 4
+            //   8 是 sherpa-onnx 文档里的中文场景推荐值，多 4 条路径的解码代价约 +20% CPU
+            val maxActivePaths = if (decodingMethod == "modified_beam_search") 8 else 4
 
             return OnlineRecognizerConfig(
                 featConfig = featureConfig,
