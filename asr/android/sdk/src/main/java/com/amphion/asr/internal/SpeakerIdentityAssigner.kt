@@ -32,9 +32,15 @@ public class SpeakerIdentityAssigner(
     private val threshold: Double = MERGE_THRESHOLD,
     minAssignSeconds: Double = MIN_ASSIGN_SECONDS,
     private val distinctFloor: Double = DISTINCT_IDENTITY_FLOOR,
+    floorMinOverlapRatio: Double = DISTINCT_FLOOR_MIN_OVERLAP_RATIO,
+    floorShortSeconds: Double = DISTINCT_FLOOR_SHORT_SECONDS,
 ) {
     private val maximumSpeakers = maxSpeakers.coerceAtLeast(1)
     private val minimumAssignSeconds = max(0.0, minAssignSeconds)
+    private val floorMinimumOverlapRatio = floorMinOverlapRatio
+    private val floorShortMaximumSeconds = max(0.0, floorShortSeconds)
+    /** 每个身份已分配的时间段（秒），下标与 [centroids] 对应。 */
+    private val ranges = mutableListOf<MutableList<Pair<Double, Double>>>()
     private val centroids = mutableListOf<FloatArray>()
     private val counts = mutableListOf<Int>()
 
@@ -43,8 +49,16 @@ public class SpeakerIdentityAssigner(
      *
      * @param embedding 该段的声纹嵌入；内部会再归一化一次，调用方不必保证。
      * @param durationSeconds 该段时长，短于 [MIN_ASSIGN_SECONDS] 则不赋身份。
+     * @param beginSeconds 该段起点（秒），用于算与已有身份的时间重叠，见
+     *   [DISTINCT_FLOOR_MIN_OVERLAP_RATIO]。不传时同人并入带只对短段生效。
+     * @param endSeconds 该段终点（秒）。
      */
-    fun assign(embedding: FloatArray, durationSeconds: Double): SpeakerIdentityDecision {
+    fun assign(
+        embedding: FloatArray,
+        durationSeconds: Double,
+        beginSeconds: Double = Double.NaN,
+        endSeconds: Double = Double.NaN,
+    ): SpeakerIdentityDecision {
         if (durationSeconds < minimumAssignSeconds || embedding.isEmpty()) {
             return SpeakerIdentityDecision(UNASSIGNED, 0.0)
         }
@@ -64,14 +78,20 @@ public class SpeakerIdentityAssigner(
         if (best >= 0 && score >= threshold) {
             slot = best
             confidence = score
-        } else if (best >= 0 && score >= distinctFloor && centroids.size < maximumSpeakers) {
-            // 同一个人被拆成多轨时，其嵌入常落在 [distinctFloor, threshold) 这条带里：
-            // 按 0.50 判会给他连开 2~3 个身份（单人听写于是没有"角色1"）。
+        } else if (best >= 0 && score >= distinctFloor && centroids.size < maximumSpeakers &&
+            (durationSeconds <= floorShortMaximumSeconds ||
+                overlapSeconds(best, beginSeconds, endSeconds) >=
+                floorMinimumOverlapRatio * durationSeconds)
+        ) {
+            // 同一个人被拆成多轨时，两条轨道同时活跃，其嵌入又常落在 [distinctFloor, threshold)
+            // 这条带里（按 0.50 判会给他连开 2~3 个身份，单人听写于是没有"角色1"）；真换人是
+            // 接话、几乎不重叠，必须自己过 threshold 才算同一人。
             slot = best
             confidence = score
         } else if (centroids.size < maximumSpeakers) {
             centroids += e.copyOf()
             counts += 0
+            ranges += mutableListOf<Pair<Double, Double>>()
             slot = centroids.size - 1
             confidence = 0.0                 // 新开身份没有可比的先验
         } else {
@@ -87,7 +107,24 @@ public class SpeakerIdentityAssigner(
         }
         counts[slot] = counts[slot] + 1
         centroids[slot] = normalized(merged)
+        if (endSeconds > beginSeconds) {
+            val list = ranges[slot]
+            list += beginSeconds to endSeconds
+            if (list.size > RANGE_HISTORY) list.removeAt(0)
+        }
         return SpeakerIdentityDecision(slot, confidence)
+    }
+
+    /** 本段与某身份已分配时间段的重叠秒数。没有时间信息时返回 0。 */
+    private fun overlapSeconds(identity: Int, beginSeconds: Double, endSeconds: Double): Double {
+        if (identity < 0 || identity >= ranges.size) return 0.0
+        if (!(endSeconds > beginSeconds)) return 0.0
+        var total = 0.0
+        for ((begin, end) in ranges[identity]) {
+            val overlap = minOf(endSeconds, end) - maxOf(beginSeconds, begin)
+            if (overlap > 0) total += overlap
+        }
+        return total
     }
 
     /** 已开出的身份数。 */
@@ -100,6 +137,7 @@ public class SpeakerIdentityAssigner(
     fun reset() {
         centroids.clear()
         counts.clear()
+        ranges.clear()
     }
 
     private fun dot(a: FloatArray, b: FloatArray): Double {
@@ -134,6 +172,20 @@ public class SpeakerIdentityAssigner(
          * 避免同一说话人被拆成多个身份（缺陷 #77：单人听写没有"角色1"）。
          */
         const val DISTINCT_IDENTITY_FLOOR = 0.40
+
+        /**
+         * 同人并入带要求的时间重叠占比：本段与最相近身份已分配轨道的重叠，占本段时长的比例。
+         * 定参依据见鸿蒙侧同名常量 `IDENTITY_DISTINCT_FLOOR_MIN_OVERLAP_RATIO` 的注释——
+         * 同一个人被分割模型拆进多个槽位时两条轨道同时活跃（#77 实测重叠 100%），真换人是
+         * 接话（自造走访两人实测重叠 16%），分数与时长都分不开这两种情形。
+         */
+        const val DISTINCT_FLOOR_MIN_OVERLAP_RATIO = 0.5
+
+        /** 短于这个时长的段免除重叠要求，仍走并入带：这么短的段嵌入本就不可靠。 */
+        const val DISTINCT_FLOOR_SHORT_SECONDS = 1.0
+
+        /** 每个身份最多记这么多条已分配时间段，用于算重叠。 */
+        private const val RANGE_HISTORY = 16
 
         /**
          * 短于这个时长的发言段不赋身份、也不更新质心。

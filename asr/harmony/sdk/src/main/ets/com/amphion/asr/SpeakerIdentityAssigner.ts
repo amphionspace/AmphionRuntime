@@ -37,6 +37,33 @@ export const IDENTITY_MERGE_THRESHOLD: number = 0.50;
  */
 export const IDENTITY_DISTINCT_FLOOR: number = 0.40;
 /**
+ * 同人并入带要求的时间重叠占比：本段与最相近身份已分配轨道的重叠，占本段时长的比例。
+ *
+ * 并入带本来是为"同一个人被分割模型拆进多个槽位"兜底，而那种拆分的两条轨道是**同时**活跃的；
+ * 真的换人是接话，几乎不重叠。真机 Sortformer 轨道实测（#77 单人录音 vs 自造走访两人）：
+ *
+ * | 场景 | 落在带内的轨道 | 时长 | 分数 | 与已分配轨道重叠 |
+ * | --- | --- | --- | --- | --- |
+ * | #77 同人被拆两槽 | 13.95~19.84 s | 5.89 s | 0.463 | 5.89 s（100%） |
+ * | 自造走访 真两人 | 13.81~18.44 s | 4.63 s | 0.468 | 0.74 s（16%） |
+ *
+ * 分数、时长都分不开这两种情形，重叠占比能分开。不带这个条件时，真实录音里不同人的 CAM++
+ * 余弦也会落进 [0.40, 0.50) 并被并进别人名下（客户 #29「第三人并入第一人」、#36「两人并成
+ * 一个角色」；自造三段剧本 6 场里 4 场复现）。
+ *
+ * 14 场真机轨道重放（自造三剧本 MIC/VR 各 3 场 + #77/#35 单人 + #29/#36 + 客户会议 816 +
+ * AliMeeting 2/3/4 人）：人数判对 5/14 → 8/14，#77、#35 单人仍为 1 个身份。
+ * 与 Android `SpeakerIdentityAssigner.DISTINCT_FLOOR_MIN_OVERLAP_RATIO` 同值。
+ */
+export const IDENTITY_DISTINCT_FLOOR_MIN_OVERLAP_RATIO: number = 0.5;
+/**
+ * 短于这个时长的段免除重叠要求，仍走并入带：这么短的段嵌入本就不可靠，让它独自开一个角色
+ * 的代价高于并错。与 Android `SpeakerIdentityAssigner.DISTINCT_FLOOR_SHORT_SECONDS` 同值。
+ */
+export const IDENTITY_DISTINCT_FLOOR_SHORT_SECONDS: number = 1.0;
+/** 每个身份最多记这么多条已分配时间段，用于算重叠；轨道是块内局部的，远处的段不影响判断。 */
+const IDENTITY_RANGE_HISTORY: number = 16;
+/**
  * 短于这个时长的发言段不赋身份、也不更新质心。
  *
  * 实测 1.0 s 门槛要牺牲 13% 的发言段换**零**准确率收益，故取 0.5 s（损 2%）。
@@ -82,14 +109,35 @@ export class SpeakerIdentityAssigner {
   private threshold: number;
   private minAssignSeconds: number;
   private distinctFloor: number;
+  private floorMinOverlapRatio: number;
+  private floorShortSeconds: number;
+  /** 每个身份已分配的时间段（秒），下标与 centroids 对应。 */
+  private ranges: number[][][] = [];
 
   constructor(maxSpeakers: number, threshold: number = IDENTITY_MERGE_THRESHOLD,
     minAssignSeconds: number = IDENTITY_MIN_ASSIGN_SECONDS,
-    distinctFloor: number = IDENTITY_DISTINCT_FLOOR) {
+    distinctFloor: number = IDENTITY_DISTINCT_FLOOR,
+    floorMinOverlapRatio: number = IDENTITY_DISTINCT_FLOOR_MIN_OVERLAP_RATIO,
+    floorShortSeconds: number = IDENTITY_DISTINCT_FLOOR_SHORT_SECONDS) {
     this.maxSpeakers = Math.max(1, Math.round(maxSpeakers));
     this.threshold = threshold;
     this.minAssignSeconds = Math.max(0, minAssignSeconds);
     this.distinctFloor = distinctFloor;
+    this.floorMinOverlapRatio = floorMinOverlapRatio;
+    this.floorShortSeconds = Math.max(0, floorShortSeconds);
+  }
+
+  /** 本段与某身份已分配时间段的重叠秒数。没有时间信息时返回 0。 */
+  private overlapSeconds(identity: number, beginSeconds: number, endSeconds: number): number {
+    if (identity < 0 || identity >= this.ranges.length) return 0;
+    if (!(endSeconds > beginSeconds)) return 0;
+    let total = 0;
+    const list = this.ranges[identity];
+    for (let i = 0; i < list.length; i++) {
+      const overlap = Math.min(endSeconds, list[i][1]) - Math.max(beginSeconds, list[i][0]);
+      if (overlap > 0) total += overlap;
+    }
+    return total;
   }
 
   /**
@@ -97,8 +145,12 @@ export class SpeakerIdentityAssigner {
    *
    * @param embedding 该段的声纹嵌入；内部会再归一化一次，调用方不必保证。
    * @param durationSeconds 该段时长，短于 [IDENTITY_MIN_ASSIGN_SECONDS] 则不赋身份。
+   * @param beginSeconds 该段起点（秒），用于算与已有身份的时间重叠，见
+   *   [IDENTITY_DISTINCT_FLOOR_MIN_OVERLAP_RATIO]。不传时同人并入带只对短段生效。
+   * @param endSeconds 该段终点（秒）。
    */
-  assign(embedding: Float32Array, durationSeconds: number): SpeakerIdentityDecision {
+  assign(embedding: Float32Array, durationSeconds: number,
+    beginSeconds: number = Number.NaN, endSeconds: number = Number.NaN): SpeakerIdentityDecision {
     if (durationSeconds < this.minAssignSeconds || embedding.length === 0) {
       return new SpeakerIdentityDecision(IDENTITY_UNASSIGNED, 0);
     }
@@ -119,13 +171,19 @@ export class SpeakerIdentityAssigner {
       k = best;
       confidence = score;
     } else if (best >= 0 && score >= this.distinctFloor &&
-      this.centroids.length < this.maxSpeakers) {
-      // 同一个人被拆成多轨时，其嵌入常落在 [distinctFloor, threshold) 这条带里。
+      this.centroids.length < this.maxSpeakers &&
+      (durationSeconds <= this.floorShortSeconds ||
+        this.overlapSeconds(best, beginSeconds, endSeconds) >=
+          this.floorMinOverlapRatio * durationSeconds)) {
+      // 同一个人被拆成多轨时，两条轨道同时活跃，其嵌入又常落在 [distinctFloor, threshold)
+      // 这条带里；真换人是接话、几乎不重叠，必须自己过 threshold 才算同一人。
+      // 见 IDENTITY_DISTINCT_FLOOR_MIN_OVERLAP_RATIO。
       k = best;
       confidence = score;
     } else if (this.centroids.length < this.maxSpeakers) {
       this.centroids.push(e.slice());
       this.counts.push(0);
+      this.ranges.push([]);
       k = this.centroids.length - 1;
       confidence = 0;                     // 新开身份没有可比的先验
     } else {
@@ -141,6 +199,11 @@ export class SpeakerIdentityAssigner {
     }
     this.counts[k] += 1;
     this.centroids[k] = normalized(merged);
+    if (endSeconds > beginSeconds) {
+      const list = this.ranges[k];
+      list.push([beginSeconds, endSeconds]);
+      if (list.length > IDENTITY_RANGE_HISTORY) list.shift();
+    }
     return new SpeakerIdentityDecision(k, confidence);
   }
 
@@ -156,5 +219,6 @@ export class SpeakerIdentityAssigner {
   reset(): void {
     this.centroids = [];
     this.counts = [];
+    this.ranges = [];
   }
 }

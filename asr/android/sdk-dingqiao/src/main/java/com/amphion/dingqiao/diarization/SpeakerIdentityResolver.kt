@@ -86,7 +86,12 @@ internal class SpeakerIdentityResolver(
                 deferredCount += 1
                 continue
             }
-            identities[index] = assigner.assign(embedding, (track.endTime - track.beginTime) / 1000.0).identity
+            identities[index] = assigner.assign(
+                embedding,
+                (track.endTime - track.beginTime) / 1000.0,
+                track.beginTime / 1000.0,
+                track.endTime / 1000.0,
+            ).identity
         }
         return identities
     }
@@ -102,7 +107,12 @@ internal class SpeakerIdentityResolver(
         while (iterator.hasNext()) {
             val (track, embedding) = iterator.next()
             if (!hasSpeechEvidence(track.beginTime, track.endTime)) continue
-            track.identity = assigner.assign(embedding, (track.endTime - track.beginTime) / 1000.0).identity
+            track.identity = assigner.assign(
+                embedding,
+                (track.endTime - track.beginTime) / 1000.0,
+                track.beginTime / 1000.0,
+                track.endTime / 1000.0,
+            ).identity
             iterator.remove()
             assigned += 1
         }
