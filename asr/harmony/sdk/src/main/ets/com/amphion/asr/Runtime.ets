@@ -1054,7 +1054,11 @@ export class AmphionRuntime {
     const rc = new OnlineRecognizerConfig();
     rc.modelConfig = model;
     rc.decodingMethod = 'modified_beam_search';
-    rc.maxActivePaths = 8;
+    // byte-level BPE 下一个汉字是 1~3 个 token，两字热词共 4 个：8 宽的 beam 留不住一条
+    // 连续四步都不是局部最优的路径，热词再加分也来不及。主机 40 条真人 PTT 实测整句全对
+    // 11→13/20、两字热词命中 4→6/12 在 16 处饱和，删数字与无热词行为不变；与安卓
+    // EngineImpl.kt 同一取值。
+    rc.maxActivePaths = 16;
     rc.enableEndpoint = config.endpoint;
     rc.rule1MinTrailingSilence = config.endpointRules.rule1 ? config.endpointRules.rule1MinTrailingSilenceSec : 100000.0;
     rc.rule2MinTrailingSilence = config.endpointRules.rule2 ? config.endpointRules.rule2MinTrailingSilenceSec : 100000.0;
