@@ -144,6 +144,8 @@ SDK 会自动进行保守的 WebRTC AGC2 输入电平归一化，调用方无需
 | `maxSpeakers` | `Int` | `4` | 只接受整数 1 到 4；非法值使本次 `startListening` 失败 |
 | `speakerIdentityMode` | `String` | `"voiceprint"` | 角色身份由谁决定。`"voiceprint"`：按发言段用声纹嵌入判身份，同一人隔多久再发言都得到同一 `speakerIndex`；`"model"`：沿用角色分离模型的到达顺序槽位（旧行为）。只接受这两个值，拼错使本次 `startListening` 失败，不静默回落 |
 
+各参数的取值范围与分场景建议值见[离线参数取值范围与建议值](离线参数取值范围与建议值.md)。
+
 常用 `extraParams`：
 
 | 参数 | 类型 | 默认值 | 说明 |
@@ -161,10 +163,10 @@ SDK 会自动进行保守的 WebRTC AGC2 输入电平归一化，调用方无需
 | `enableVoiceprintVerification` | `Boolean` | `false` | 是否在 final 阶段返回目标声纹相似度 |
 | `enableSpeakerVad` | `Boolean` | `false` | 是否启用目标说话人离场提前 endpoint；仅严格布尔值 `true` 生效，与 HarmonyOS 一致 |
 | `voiceprintIds` | `List<String>/String` | 空 | 声纹 ID 列表；字符串可用换行/中英文逗号分隔 |
-| `speakerVadThreshold` | `Number/String` | `0.35` | 目标说话人 VAD 阈值 |
-| `speakerVadWindowMs` | `Number/String` | `1500` | 目标说话人 VAD 窗长 |
-| `speakerVadHopMs` | `Number/String` | `500` | 目标说话人 VAD 步长 |
-| `speakerVadConsecutiveBelow` | `Number/String` | `2` | 连续低于阈值多少次触发 endpoint |
+| `speakerVadThreshold` | `Number/String` | `0.35` | 目标说话人 VAD 阈值，范围 -1.0 到 1.0 |
+| `speakerVadWindowMs` | `Number/String` | `1500` | 目标说话人 VAD 窗长，范围 500 到 5000 ms |
+| `speakerVadHopMs` | `Number/String` | `500` | 目标说话人 VAD 步长，范围 100 到 2000 ms |
+| `speakerVadConsecutiveBelow` | `Number/String` | `2` | 连续低于阈值多少次触发 endpoint，范围 1 到 5 |
 
 ## 5. 回调
 
