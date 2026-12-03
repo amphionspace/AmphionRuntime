@@ -10,17 +10,6 @@
     "secret_key_env": "COS_SecretKey",
     "prefix": "amphion-runtime/test-data/v1"
   },
-  "storages": {
-    "obs-legacy": {
-      "provider": "huawei-obs",
-      "bucket": "cuhk-anfeiweng-benchmark",
-      "endpoint_env": "OBS_Endpoint",
-      "access_key_env": "OBS_AccesskeyID",
-      "secret_key_env": "OBS_SecretAccesskey",
-      "prefix": "amphion-runtime/test-data/v1",
-      "note": "2026-11-22 前的位置，只读保留以便追溯；对象键与 COS 相同"
-    }
-  },
   "bundles": {
     "aishell3-500": {
       "description": "Shared AISHELL-3 500-sample corpus for lifecycle, hotword and speaker-state tests; not an identity-accuracy benchmark",

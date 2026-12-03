@@ -2,7 +2,8 @@
 
 Test corpora that are too large for Git live in object storage: Tencent COS bucket
 `amphion-assets-1373259071` (`ap-guangzhou`, prefix `amphion-runtime/test-data/v1`) since 2026-11-22;
-the previous Huawei OBS copies in `cuhk-anfeiweng-benchmark` are kept read-only under the same keys.
+the previous Huawei OBS copies in `cuhk-anfeiweng-benchmark` are no longer usable: that account is in
+arrears and downloads return HTTP 403, so COS is the only source.
 The manifest pins every object by byte size and SHA-256 so a test run on another machine uses
 the same input.
 
@@ -12,7 +13,7 @@ with `AMPHION_TEST_DATA_DIR`.
 ## 按测试目的选择
 
 权威索引为 [manifest.json](manifest.json)，下表资产均位于腾讯云 COS 桶
-`amphion-assets-1373259071`（2026-11-22 自华为云 OBS `cuhk-anfeiweng-benchmark` 迁入，对象键不变；OBS 副本只读保留）。`bundles` 是工具可以自动恢复的语料；`catalog` 是需要手动下载的
+`amphion-assets-1373259071`（2026-11-22 自华为云 OBS `cuhk-anfeiweng-benchmark` 迁入，对象键不变；OBS 账号已欠费、下载返回 403，COS 是唯一来源）。`bundles` 是工具可以自动恢复的语料；`catalog` 是需要手动下载的
 外部归档索引，两类都会出现在 `test_data.py list` 和 `tools/assets/sync.py list` 中。
 `catalog-only` 不参与 `fetch all`、`verify all` 或 `publish`。
 

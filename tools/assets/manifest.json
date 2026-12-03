@@ -9,16 +9,6 @@
     "secret_key_env": "COS_SecretKey",
     "prefix": "amphion-runtime/assets/v1"
   },
-  "storages": {
-    "obs-legacy": {
-      "provider": "huawei-obs",
-      "bucket": "cuhk-anfeiweng-benchmark",
-      "endpoint_env": "OBS_Endpoint",
-      "access_key_env": "OBS_AccesskeyID",
-      "secret_key_env": "OBS_SecretAccesskey",
-      "prefix": "amphion-runtime/assets/v1"
-    }
-  },
   "included_manifests": [
     {
       "path": "asr/test-data/manifest.json",

@@ -226,7 +226,12 @@ def storage_from(payload: dict, name: str = "default") -> Storage:
 
 
 def storages_from(payload: dict) -> dict[str, Storage]:
-    """默认 storage 加上 `storages` 里的具名存储（例如只读保留的 obs-legacy）。"""
+    """默认 storage 加上 `storages` 里的具名存储。
+
+    2026-12-03 起清单里没有具名存储：受限 bundle 自 11-24 改走 COS 客户端加密，原先的
+    `obs-legacy`（华为云 OBS 桶 cuhk-anfeiweng-benchmark）已无条目引用，且该账号欠费、
+    下载返回 403，留着只会让人指向一个取不到的地址，已从清单删除。本函数仍支持具名存储。
+    """
     storages = {"default": storage_from(payload)}
     extra = payload.get("storages", {})
     if not isinstance(extra, dict):
