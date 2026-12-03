@@ -312,6 +312,10 @@ class MainActivity : AppCompatActivity() {
         progress.visibility = View.VISIBLE
         btnTalk.isEnabled = false
         setStatus(getString(R.string.status_loading_engine))
+        // 设备标识不等模型加载，进界面就显示：探测与回传都靠它。
+        (application as DingqiaoApp).deviceIdentity.takeIf { it.isNotBlank() }?.let {
+            setStatus("设备标识：" + it)
+        }
         (application as DingqiaoApp).whenRuntimeReady { runtime ->
             runOnUiThread {
                 if (!active) return@runOnUiThread

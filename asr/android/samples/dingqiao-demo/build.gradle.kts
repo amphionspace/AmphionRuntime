@@ -121,6 +121,8 @@ android {
     }
 
     sourceSets {
+        // 与独立探测包 samples/device-id-probe 共用设备标识解析，避免两边走偏
+        getByName("main").kotlin.srcDir("../../shared/device-identity/src/main/kotlin")
         getByName("androidTest").assets.srcDir(
             rootProject.file("../test-fixtures/voiceprint-fallback"),
         )
