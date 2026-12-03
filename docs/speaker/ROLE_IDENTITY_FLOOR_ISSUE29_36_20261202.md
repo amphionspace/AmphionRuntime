@@ -96,10 +96,6 @@ AF-263。客户对 #29、#36 的答复标否。本轮不用客户录音，用我
 
 ## 六、交付状态
 
-客户在用鸿蒙 0.3.29。#29 的角色编号修法（分割轨道开身份前须有 ASR token 证据等）在 0.3.30，按仓库候选记录 0.3.30 组包完成但**尚未发出**（`delivery/candidate-reports/harmony-0.3.30-20261120/harmony.json` status=UNPUBLISHED）。本节这条并入带修法属于下一版。客户 11-24／11-29 的复测结论要按他们实际在用的版本理解，建议先与交付侧核对客户手上的版本号。
+#29 的角色编号修法（分割轨道开身份前须有 ASR token 证据等）在鸿蒙 0.3.30 / 安卓 0.3.12，**这两版已经发出**，客户手上有。本节这条并入带修法属于下一版。
 
-## 七、证据
-
-- 主机轨道重放与阈值扫描：`~/amphion-evidence/20261202-issue87-selftest/`（`role_real.py` 句级重放、`role_variants.py` 变体对照）与 scratchpad 的 `track_sim.py` / `track_overlap.py` / `track_detail.py`（用 `~/amphion-evidence/20261127-harmony-cases/replay/sf/*.npy` 里已存的 Sortformer 概率还原真机轨道）。
-- 真机角色回放：`~/amphion-evidence/20261202-role-floor/`，`baseline/` 与 `fixed/` 各 11 条（自造三剧本 MIC/VR + #77/#35/#29/#36/816），鸿蒙用 `run_roles.sh`（`--mode customer-meeting-minutes`），安卓用 `run_android_roles.sh`（`ScenarioParamSweepInstrumentedTest#replayWavList -e sweepDiarization true`）。
-- 跨人相似度：`cross_sim.py`（三位说话人两两中心相似度，CAM++ 与 ERes2Net 各一份）。
+注意仓库里的候选记录 `delivery/candidate-reports/harmony-0.3.30-20261120/harmony.json` 仍写着 `status=UNPUBLISHED`，那份台账没有随交付更新，不要拿它判断客户在用什么版本。
