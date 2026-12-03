@@ -5,6 +5,7 @@
 ## 来源与体积
 
 - 来源：`obs://cuhk-anfeiweng-benchmark/icefall/amphion/zh_en/checkpoints/candidates/police-179m-v1.4/onnx/chunk32-lc256/1.4.0/dist/edge-transducer-enc-int8-dec-fp32-join-fp32-chunk32-lc256-1.4.0.tar.gz`。
+  - 上面是 2026-09-23 当时的地址，按历史原样保留。该对象已于 2026-12-02 迁到 COS：`cos://icefall-checkpoints-1373259071/icefall/amphion/zh_en/checkpoints/candidate/police-179m-v1.4/onnx/chunk32-lc256/1.4.0/dist/edge-transducer-enc-int8-dec-fp32-join-fp32-chunk32-lc256-1.4.0.tar.gz`（逐字节相同）；OBS 账号欠费，旧地址现在下载返回 403，要复现请用 COS 地址。
 - 原包 SHA-256：`0f46f694ee4858f6959b598bd8eb338750b0f1025e39442313db12eb10af36b7`，MD5 与对象 ETag 均为 `8401ebf7af9e2859783342fcf55f4da7`。包内六项文件均通过上游 manifest 的 SHA-256 校验。
 - encoder INT8 SHA-256：`04b89ee63a7f850b281db67d9a1aa05fd5112a8c748b8edcb398b744490178b0`。decoder / joiner 保持 FP32，与此前 FP32 源包及上一候选逐字节相同；tokens / BBPE 词表也一致。
 - 两端各 9 项资源转换与 manifest 校验通过，模型策略 10 项单测通过。Harmony 签名、四个组件 HAR 的源码/构建身份、自包含 HAR 模型校验及独立客户工程编译通过。

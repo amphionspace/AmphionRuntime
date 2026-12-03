@@ -10,10 +10,13 @@ Android/Harmony 打包默认使用上游原包目录
 [模型策略](../../../delivery/harmony-dingqiao/delivery/dingqiao_zh_en_model_md5.json)。
 按以下命令恢复；`tools/assets/sync.py fetch all` 不包含它。
 
+源包已于 2026-12-02 从华为云 OBS 迁到腾讯云 COS：OBS 桶 `cuhk-anfeiweng-benchmark` 所在账号欠费，
+能列目录但下载返回 HTTP 403（InArrearOrInsufficientBalance），旧地址已经拉不下来。两边对象逐字节相同
+（151,346,484 字节，SHA-256 `0f46f694…`，同目录另有 `.sha256`）。
+
 ```bash
-ab remotes  # 确认 obs-cuhk-anfeiweng-benchmark 对应 cuhk-anfeiweng-benchmark
 mkdir -p .cache/asr-police-v1.4
-ab pull 'obs-cuhk-anfeiweng-benchmark:icefall/amphion/zh_en/checkpoints/candidates/police-179m-v1.4/onnx/chunk32-lc256/1.4.0/dist/edge-transducer-enc-int8-dec-fp32-join-fp32-chunk32-lc256-1.4.0.tar.gz' \
+ab pull 'icefall-checkpoints-1373259071:icefall/amphion/zh_en/checkpoints/candidate/police-179m-v1.4/onnx/chunk32-lc256/1.4.0/dist/edge-transducer-enc-int8-dec-fp32-join-fp32-chunk32-lc256-1.4.0.tar.gz' \
   .cache/asr-police-v1.4/edge-transducer-enc-int8-dec-fp32-join-fp32-chunk32-lc256-1.4.0.tar.gz
 printf '%s  %s\n' \
   0f46f694ee4858f6959b598bd8eb338750b0f1025e39442313db12eb10af36b7 \
