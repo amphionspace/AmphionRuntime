@@ -217,7 +217,9 @@ fun prepareSdkRuntime(targetContext: Context, workPath: File) {
     )
 
     phase("init_start")
-    SpeechRecognizeSdk.init(targetContext)
+    // 与 DingqiaoApp 一致注入设备标识提供器：license 带设备白名单时，不注入会判 device SN
+    // unavailable（6007 INVALID）。测试载体必须与应用走同一条身份。
+    SpeechRecognizeSdk.init(targetContext, DemoDeviceIdProvider)
     phase("init_complete")
     SpeechRecognizeSdk.setWorkPath(workPath.absolutePath)
     phase("work_path_complete")

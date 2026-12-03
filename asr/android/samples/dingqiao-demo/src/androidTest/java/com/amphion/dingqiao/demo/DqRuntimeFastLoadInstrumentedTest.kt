@@ -35,7 +35,7 @@ class DqRuntimeFastLoadInstrumentedTest {
 
     @Test
     fun coldWarmUnloadAndRuntimeReloadUsePublicLifecycle() {
-        SpeechRecognizeSdk.init(targetContext)
+        SpeechRecognizeSdk.init(targetContext, DemoDeviceIdProvider)
         SpeechRecognizeSdk.setWorkPath(
             File(targetContext.getExternalFilesDir(null), "runtime_fast_load").absolutePath,
         )
