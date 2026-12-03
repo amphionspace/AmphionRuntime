@@ -3,7 +3,7 @@
   "mode": "speaker-vad-turn",
   "overall_status": "PASS",
   "failures": [],
-  "device": "7GK0226326015655",
+  "device": "device-9d33cec60055",
   "build_identity": {
     "artifacts": {
       "amphion_asr.har": {
@@ -197,12 +197,12 @@
         "case_id": "issue97-ptt-okok",
         "source": "010_ptt_okok_tail1500ms.wav",
         "status": "PASS",
-        "text": "OK OK\u3002",
+        "text": "已脱敏",
         "required_texts": [
           "OK OK"
         ],
         "forbidden_texts": [
-          "\u90a3\u6211\u4eec\u6309\u987a\u5e8f"
+          "那我们按顺序"
         ],
         "expected_nonempty_public_finals": 1,
         "observed_nonempty_public_finals": 1,
@@ -212,10 +212,10 @@
         "case_id": "issue98-abca",
         "source": "011_issue98_abca.wav",
         "status": "PASS",
-        "text": "\u73b0\u5728\u5f00\u59cb\u4eca\u5929\u7684\u5de5\u4f5c\u5b89\u6392\u3002\u90a3\u6211\u4eec\u6309\u987a\u5e8f\u9010\u9879\u8fc7\u4e00\u904d\u3002",
+        "text": "已脱敏",
         "required_texts": [
-          "\u73b0\u5728\u5f00\u59cb\u4eca\u5929\u7684\u5de5\u4f5c\u5b89\u6392",
-          "\u90a3\u6211\u4eec\u6309\u987a\u5e8f\u9010\u9879\u8fc7\u4e00\u904d"
+          "现在开始今天的工作安排",
+          "那我们按顺序逐项过一遍"
         ],
         "forbidden_texts": [
           "OK OK"
@@ -333,7 +333,7 @@
       "audioStartToFirstNonEmptyResultMs": "2278",
       "audioStartToSpeechBeginMs": "446",
       "speechBeginToFirstNonEmptyResultMs": "1832",
-      "resultHex": "004f004b0020004f004b3002",
+      "resultHex": "",
       "speakerTurnsHex": "",
       "trace": "speaker-vad-turn-0:start>speaker-vad-turn-0:event-1>speaker-vad-turn-0:partial>speaker-vad-turn-0:partial>speaker-vad-turn-0:event-3>speaker-vad-turn-0:final>speaker-vad-turn-0:event-22>speaker-vad-turn-0:final-last>speaker-vad-turn-0:complete",
       "detail": "speaker-vad-turn-clean"
@@ -394,7 +394,7 @@
       "audioStartToFirstNonEmptyResultMs": "4737",
       "audioStartToSpeechBeginMs": "403",
       "speechBeginToFirstNonEmptyResultMs": "4334",
-      "resultHex": "73b057285f0059cb4eca592976845de54f5c5b896392300290a362114eec6309987a5e8f901098798fc74e00904d3002",
+      "resultHex": "",
       "speakerTurnsHex": "",
       "trace": "speaker-vad-turn-1:start>speaker-vad-turn-1:event-1>speaker-vad-turn-1:event-3>speaker-vad-turn-1:event-1>speaker-vad-turn-1:partial>speaker-vad-turn-1:partial>speaker-vad-turn-1:partial>speaker-vad-turn-1:partial>speaker-vad-turn-1:event-3>speaker-vad-turn-1:final>speaker-vad-turn-1:event-1>speaker-vad-turn-1:partial>speaker-vad-turn-1:partial>speaker-vad-turn-1:event-3>speaker-vad-turn-1:event-22>speaker-vad-turn-1:final>speaker-vad-turn-1:event-1>speaker-vad-turn-1:event-3>speaker-vad-turn-1:event-22>speaker-vad-turn-1:final>speaker-vad-turn-1:event-1>speaker-vad-turn-1:partial>speaker-vad-turn-1:partial>speaker-vad-turn-1:event-3>speaker-vad-turn-1:event-22>speaker-vad-turn-1:final>speaker-vad-turn-1:event-1>speaker-vad-turn-1:partial>speaker-vad-turn-1:partial>speaker-vad-turn-1:partial>speaker-vad-turn-1:partial>speaker-vad-turn-1:partial>speaker-vad-turn-1:partial>speaker-vad-turn-1:event-3>speaker-vad-turn-1:final>speaker-vad-turn-1:partial>speaker-vad-turn-1:partial>speaker-vad-turn-1:partial>speaker-vad-turn-1:partial>speaker-vad-turn-1:partial>speaker-vad-turn-1:partial>speaker-vad-turn-1:partial>speaker-vad-turn-1:event-1>speaker-vad-turn-1:event-3>speaker-vad-turn-1:event-22>speaker-vad-turn-1:final>speaker-vad-turn-1:event-1>speaker-vad-turn-1:partial>speaker-vad-turn-1:event-3>speaker-vad-turn-1:event-22>speaker-vad-turn-1:final>speaker-vad-turn-1:event-1>speaker-vad-turn-1:event-22>speaker-vad-turn-1:final-last>speaker-vad-turn-1:complete",
       "detail": "speaker-vad-turn-clean"

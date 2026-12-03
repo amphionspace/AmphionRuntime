@@ -3,7 +3,7 @@
   "mode": "customer-ptt",
   "overall_status": "PASS",
   "failures": [],
-  "device": "7GK0226326015655",
+  "device": "device-9d33cec60055",
   "build_identity": {
     "artifacts": {
       "amphion_asr.har": {
@@ -290,7 +290,7 @@
       "audioStartToFirstNonEmptyResultMs": "1308",
       "audioStartToSpeechBeginMs": "562",
       "speechBeginToFirstNonEmptyResultMs": "746",
-      "resultHex": "6c3865fa3002",
+      "resultHex": "",
       "speakerTurnsHex": "",
       "trace": "customer-ptt-0:start>customer-ptt-0:event-1>customer-ptt-0:final-last>customer-ptt-0:complete",
       "detail": "customer-ptt-contract"
@@ -351,7 +351,7 @@
       "audioStartToFirstNonEmptyResultMs": "1552",
       "audioStartToSpeechBeginMs": "622",
       "speechBeginToFirstNonEmptyResultMs": "930",
-      "resultHex": "540c987a836f5e973002",
+      "resultHex": "",
       "speakerTurnsHex": "",
       "trace": "customer-ptt-1:start>customer-ptt-1:event-1>customer-ptt-1:partial>customer-ptt-1:final-last>customer-ptt-1:complete",
       "detail": "customer-ptt-contract"
@@ -412,7 +412,7 @@
       "audioStartToFirstNonEmptyResultMs": "1653",
       "audioStartToSpeechBeginMs": "1035",
       "speechBeginToFirstNonEmptyResultMs": "618",
-      "resultHex": "8d6458c18d4b3002",
+      "resultHex": "",
       "speakerTurnsHex": "",
       "trace": "customer-ptt-2:start>customer-ptt-2:event-1>customer-ptt-2:partial>customer-ptt-2:final-last>customer-ptt-2:complete",
       "detail": "customer-ptt-contract"
@@ -473,7 +473,7 @@
       "audioStartToFirstNonEmptyResultMs": "1651",
       "audioStartToSpeechBeginMs": "707",
       "speechBeginToFirstNonEmptyResultMs": "944",
-      "resultHex": "8d8a5267620f526767094ec04e48ff1f",
+      "resultHex": "",
       "speakerTurnsHex": "",
       "trace": "customer-ptt-3:start>customer-ptt-3:event-1>customer-ptt-3:partial>customer-ptt-3:partial>customer-ptt-3:final-last>customer-ptt-3:complete",
       "detail": "customer-ptt-contract"
@@ -534,7 +534,7 @@
       "audioStartToFirstNonEmptyResultMs": "1709",
       "audioStartToSpeechBeginMs": "1064",
       "speechBeginToFirstNonEmptyResultMs": "645",
-      "resultHex": "546867704f2676848717725b3002",
+      "resultHex": "",
       "speakerTurnsHex": "",
       "trace": "customer-ptt-4:start>customer-ptt-4:event-1>customer-ptt-4:partial>customer-ptt-4:partial>customer-ptt-4:final-last>customer-ptt-4:complete",
       "detail": "customer-ptt-contract"
@@ -595,7 +595,7 @@
       "audioStartToFirstNonEmptyResultMs": "1751",
       "audioStartToSpeechBeginMs": "664",
       "speechBeginToFirstNonEmptyResultMs": "1087",
-      "resultHex": "767e5ea65c0f82f9679c97f34e503002",
+      "resultHex": "",
       "speakerTurnsHex": "",
       "trace": "customer-ptt-5:start>customer-ptt-5:event-1>customer-ptt-5:partial>customer-ptt-5:partial>customer-ptt-5:final-last>customer-ptt-5:complete",
       "detail": "customer-ptt-contract"
@@ -656,7 +656,7 @@
       "audioStartToFirstNonEmptyResultMs": "1704",
       "audioStartToSpeechBeginMs": "605",
       "speechBeginToFirstNonEmptyResultMs": "1099",
-      "resultHex": "679c5e8451cc4e915bb6753557ce3002",
+      "resultHex": "",
       "speakerTurnsHex": "",
       "trace": "customer-ptt-6:start>customer-ptt-6:event-1>customer-ptt-6:partial>customer-ptt-6:partial>customer-ptt-6:final-last>customer-ptt-6:complete",
       "detail": "customer-ptt-contract"
@@ -717,7 +717,7 @@
       "audioStartToFirstNonEmptyResultMs": "1618",
       "audioStartToSpeechBeginMs": "703",
       "speechBeginToFirstNonEmptyResultMs": "915",
-      "resultHex": "968f5dde7684697c76d867094ec04e48ff1f",
+      "resultHex": "",
       "speakerTurnsHex": "",
       "trace": "customer-ptt-7:start>customer-ptt-7:event-1>customer-ptt-7:partial>customer-ptt-7:partial>customer-ptt-7:final-last>customer-ptt-7:complete",
       "detail": "customer-ptt-contract"
@@ -778,7 +778,7 @@
       "audioStartToFirstNonEmptyResultMs": "1037",
       "audioStartToSpeechBeginMs": "403",
       "speechBeginToFirstNonEmptyResultMs": "634",
-      "resultHex": "621157286d774e0a738b51a07ee77eed536b51953002",
+      "resultHex": "",
       "speakerTurnsHex": "",
       "trace": "customer-ptt-8:start>customer-ptt-8:event-1>customer-ptt-8:partial>customer-ptt-8:partial>customer-ptt-8:partial>customer-ptt-8:partial>customer-ptt-8:final-last>customer-ptt-8:complete",
       "detail": "customer-ptt-contract"
@@ -839,7 +839,7 @@
       "audioStartToFirstNonEmptyResultMs": "1697",
       "audioStartToSpeechBeginMs": "564",
       "speechBeginToFirstNonEmptyResultMs": "1133",
-      "resultHex": "4e5d9633674e6eaa4f9b753584254e1a53853002",
+      "resultHex": "",
       "speakerTurnsHex": "",
       "trace": "customer-ptt-9:start>customer-ptt-9:event-1>customer-ptt-9:partial>customer-ptt-9:partial>customer-ptt-9:partial>customer-ptt-9:final-last>customer-ptt-9:complete",
       "detail": "customer-ptt-contract"
@@ -900,7 +900,7 @@
       "audioStartToFirstNonEmptyResultMs": "1719",
       "audioStartToSpeechBeginMs": "1102",
       "speechBeginToFirstNonEmptyResultMs": "617",
-      "resultHex": "96c44f1f5bb675355bb651775546573a3002",
+      "resultHex": "",
       "speakerTurnsHex": "",
       "trace": "customer-ptt-10:start>customer-ptt-10:event-1>customer-ptt-10:partial>customer-ptt-10:partial>customer-ptt-10:partial>customer-ptt-10:final-last>customer-ptt-10:complete",
       "detail": "customer-ptt-contract"
@@ -961,7 +961,7 @@
       "audioStartToFirstNonEmptyResultMs": "1660",
       "audioStartToSpeechBeginMs": "1026",
       "speechBeginToFirstNonEmptyResultMs": "634",
-      "resultHex": "827e56fd52c76700521d768474065ff5662f3002",
+      "resultHex": "",
       "speakerTurnsHex": "",
       "trace": "customer-ptt-11:start>customer-ptt-11:event-1>customer-ptt-11:partial>customer-ptt-11:partial>customer-ptt-11:partial>customer-ptt-11:final-last>customer-ptt-11:complete",
       "detail": "customer-ptt-contract"
