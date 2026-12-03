@@ -140,7 +140,7 @@ class HarmonySpeakerIdentityAssignerTest(unittest.TestCase):
                                                   fx.minAssignSeconds);
             assert.ok(fx.turns.length >= 30, 'fixture too small');
             fx.turns.forEach((t, i) => {{
-              const d = a.assign(Float32Array.from(t.embedding), t.duration, t.begin, t.end);
+              const d = a.assign(Float32Array.from(t.embedding), t.duration, t.begin, t.end, t.slot);
               assert.equal(d.identity, t.identity, `第 ${{i}} 段身份不一致`);
               assert.ok(Math.abs(d.confidence - t.confidence) < 1e-4,
                         `第 ${{i}} 段 confidence 不一致: ${{d.confidence}} vs ${{t.confidence}}`);
@@ -177,8 +177,29 @@ class HarmonySpeakerIdentityAssignerTest(unittest.TestCase):
             """
             const a = new SpeakerIdentityAssigner(4);
             assert.equal(a.assign(dir(1, 0, 0), 3, 0, 3).identity, 0);
-            assert.equal(a.assign(dir(0.44, 0.898, 0), 0.9, 10, 10.9).identity, 0);
+            assert.equal(a.assign(dir(0.44, 0.898, 0), 1.8, 10, 11.8).identity, 0);
             assert.equal(a.identityCount(), 1);
+            """
+        )
+
+    def test_same_slot_continuation_rejoins_the_previous_chunk_identity(self) -> None:
+        self.run_assigner(
+            """
+            const a = new SpeakerIdentityAssigner(4);
+            assert.equal(a.assign(dir(1, 0, 0), 9.92, 0, 9.92, 0).identity, 0);
+            assert.equal(a.assign(dir(0.44, 0.898, 0), 9.92, 9.92, 19.84, 0).identity, 0,
+                         '同槽位首尾相接应并回前一段的身份');
+            assert.equal(a.identityCount(), 1);
+            """
+        )
+
+    def test_a_different_slot_at_the_same_boundary_opens_a_new_identity(self) -> None:
+        self.run_assigner(
+            """
+            const a = new SpeakerIdentityAssigner(4);
+            assert.equal(a.assign(dir(1, 0, 0), 9.92, 0, 9.92, 0).identity, 0);
+            assert.equal(a.assign(dir(0.44, 0.898, 0), 9.92, 9.92, 19.84, 1).identity, 1);
+            assert.equal(a.identityCount(), 2);
             """
         )
 
@@ -193,7 +214,8 @@ class HarmonySpeakerIdentityAssignerTest(unittest.TestCase):
             ("IDENTITY_DISTINCT_FLOOR", "DISTINCT_IDENTITY_FLOOR", "0.40"),
             ("IDENTITY_DISTINCT_FLOOR_MIN_OVERLAP_RATIO",
              "DISTINCT_FLOOR_MIN_OVERLAP_RATIO", "0.5"),
-            ("IDENTITY_DISTINCT_FLOOR_SHORT_SECONDS", "DISTINCT_FLOOR_SHORT_SECONDS", "1.0"),
+            ("IDENTITY_DISTINCT_FLOOR_SHORT_SECONDS", "DISTINCT_FLOOR_SHORT_SECONDS", "2.0"),
+            ("IDENTITY_SLOT_CONTINUATION_GAP_SECONDS", "SLOT_CONTINUATION_GAP_SECONDS", "0.2"),
         ):
             self.assertIn(f"{name_h}: number = {value}", harmony, name_h)
             self.assertIn(f"const val {name_a} = {value}", android, name_a)

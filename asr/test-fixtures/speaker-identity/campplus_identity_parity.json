@@ -1,6 +1,6 @@
 {
   "recording": "meetingMinutes-20260918-111223-816",
-  "note": "真实 CAM++ 嵌入（已 L2 归一）与 python 参考实现的判定；两端必须逐条一致。开新身份需与最近质心余弦低于 distinctFloor；落在 [distinctFloor, mergeThreshold) 的段只有在与该身份已分配轨道的时间重叠达到 distinctFloorMinOverlapRatio，或时长不超过 distinctFloorShortSeconds 时才并入（同人被拆进多槽位时两轨同时活跃，缺陷 #77；真换人是接话、不重叠，缺陷 #29 / #36）。2026-12-02 随重叠条件重算。",
+  "note": "真实 CAM++ 嵌入（已 L2 归一）与 python 参考实现的判定；两端必须逐条一致。开新身份需与最近质心余弦低于 distinctFloor；落在 [distinctFloor, mergeThreshold) 的段只有在与该身份已分配轨道的时间重叠达到 distinctFloorMinOverlapRatio，或时长不超过 distinctFloorShortSeconds 时才并入（同人被拆进多槽位时两轨同时活跃，缺陷 #77；真换人是接话、不重叠，缺陷 #29 / #36）。落在带内的段还可以凭\"同槽位首尾相接\"（slotContinuationGapSeconds）并回持有前一段的身份——Sortformer 按 9.92 s 块切开时同一个人会被切成这种相邻段。2026-12-03 按重叠 + 短段 2.0 s + 同槽续接重算。",
   "mergeThreshold": 0.5,
   "distinctFloor": 0.4,
   "minAssignSeconds": 0.5,
@@ -2831,8 +2831,8 @@
         0.046814,
         0.033612
       ],
-      "identity": 3,
-      "confidence": 0.0
+      "identity": 1,
+      "confidence": 0.422093
     },
     {
       "begin": 59.94,
@@ -3033,8 +3033,8 @@
         -0.088943,
         0.09847
       ],
-      "identity": 2,
-      "confidence": 0.326665
+      "identity": 3,
+      "confidence": 0.0
     },
     {
       "begin": 63.28,
@@ -3236,7 +3236,7 @@
         -0.126955
       ],
       "identity": 2,
-      "confidence": 0.264982
+      "confidence": 0.247024
     },
     {
       "begin": 68.5,
@@ -3640,7 +3640,7 @@
         0.10972
       ],
       "identity": 1,
-      "confidence": 0.527355
+      "confidence": 0.552838
     },
     {
       "begin": 76.16,
@@ -3842,7 +3842,7 @@
         0.071905
       ],
       "identity": 1,
-      "confidence": 0.629407
+      "confidence": 0.629078
     },
     {
       "begin": 79.36,
@@ -4044,7 +4044,7 @@
         0.101685
       ],
       "identity": 2,
-      "confidence": 0.327217
+      "confidence": 0.322389
     },
     {
       "begin": 82.91,
@@ -4650,7 +4650,7 @@
         -0.012399
       ],
       "identity": 2,
-      "confidence": 0.39721
+      "confidence": 0.435322
     },
     {
       "begin": 99.2,
@@ -5256,7 +5256,7 @@
         0.111773
       ],
       "identity": 1,
-      "confidence": 0.775647
+      "confidence": 0.777689
     },
     {
       "begin": 121.7,
@@ -6468,7 +6468,7 @@
         0.079555
       ],
       "identity": 1,
-      "confidence": 0.697396
+      "confidence": 0.682711
     },
     {
       "begin": 146.59,
@@ -7280,5 +7280,6 @@
     }
   ],
   "distinctFloorMinOverlapRatio": 0.5,
-  "distinctFloorShortSeconds": 1.0
+  "distinctFloorShortSeconds": 2.0,
+  "slotContinuationGapSeconds": 0.2
 }

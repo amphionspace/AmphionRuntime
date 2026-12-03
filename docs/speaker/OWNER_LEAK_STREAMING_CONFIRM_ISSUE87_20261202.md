@@ -84,8 +84,24 @@ Mate 80、`--mode speaker-vad-turn --cycles 5 --speaker-vad-vad-end-ms 1600`，�
 
 五条的 `missingOwnerTexts` 都是 0。安卓改前那轮只取到 h1（跑测中途主机 USB 掉线，两台设备同时离线），h2~h5 的改前基线以鸿蒙同语料那轮为准——两端是同一套判定逻辑且由跨端门禁测试强制一致。
 
-## 六、证据
+## 六、客户 11-30 新语料上的实测：两条泄漏拦下一条
+
+客户《20261130复测报告》的 `98.非机主说的语料被转写/` 给了 44.8 s 录音与三份注册样本，是本轮最新的机主识别证据。Mate 80、改后包、`speaker-vad-turn`：
+
+| final | 整句分 | 门限 | bestWindow | 结果 |
+| --- | ---: | ---: | ---: | --- |
+| 机主第一段 | 0.736 | 0.350 | 0.723 | 发布 |
+| 非机主 | 0.388 | 0.350 | **0.485** | **仍泄漏**——有一个 1.5 s 窗冲到 0.485，越过 0.45 下沿，门限就留在 0.35 |
+| 非机主 | 0.438 | **0.450** | 0.399 | **拦下** |
+| 机主第二段 | 0.772 | 0.350 | 0.746 | 发布 |
+| 非机主尾 | 0.150 | 0.450 | none | 拒绝 |
+
+改前这两条非机主都会按 0.35 放行，改后拦下一条。剩下那条属第四节列的声纹模型边界（非机主的窗分或整句分越过 0.45）。
+
+注意这条用例的 `target_speaker_content` 报了 PASS，但那是因为 forbidden 词写成了「本文档补齐」而识别结果是「分档补齐」——判定没命中，发布文本里确实混进了非机主内容。读这类结果要以 `SPEAKER_FINAL_GATE` 的逐条分数与发布文本为准，不要只看 PASS/FAIL。
+
+## 七、证据
 
 `~/amphion-evidence/20261202-issue87-selftest/`：`build_fixture.py` / `build_hard.py`（两套语料生成，含文本与分数核对）、`probe.py` / `hard_pick.py` / `cross_sim.py`（主机声纹分）、`fixture/` 与 `fixture_hard/`（wav + manifest）、`hm_fixture*/` 与 `hmfix_*/`（鸿蒙 report.json + hilog）、`android/`（安卓 `bug100OwnerReturn` 载体的 jsonl）、`run_hm87.sh` / `run_android87.sh`。
 
-客户 11-30 那份语料的分段分数在 `~/amphion-evidence/20261202-cust-retest-1130/`（scratchpad `probe98.py` 复算）。
+客户 11-30 那份语料：`fixture_cust98/`（注册 3 份 + case）与 `hmfix_cust98/`，分段分数用 scratchpad `probe98.py` 复算，原始材料在 `~/amphion-evidence/20261202-cust-retest-1130/`。

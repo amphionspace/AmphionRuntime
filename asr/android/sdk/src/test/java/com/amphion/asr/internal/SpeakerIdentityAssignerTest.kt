@@ -132,11 +132,32 @@ class SpeakerIdentityAssignerTest {
     }
 
     @Test
+    fun sameSlotContinuationRejoinsTheIdentityHoldingThePreviousChunk() {
+        // Sortformer 轨道按 9.92 s 块切开，一个人连续说话会被切成同槽位、首尾相接、互不重叠的
+        // 相邻段（客户 #36 会议录音实测对前一段只打 0.407、重叠 0），那也是同人被拆。
+        val assigner = SpeakerIdentityAssigner(maxSpeakers = 4)
+        assertEquals(0, assigner.assign(direction(1f, 0f, 0f), 9.92, 0.0, 9.92, 0).identity)
+
+        val next = assigner.assign(direction(0.44f, 0.898f, 0f), 9.92, 9.92, 19.84, 0)
+        assertEquals("同槽位首尾相接应并回前一段的身份", 0, next.identity)
+        assertEquals(1, assigner.identityCount())
+    }
+
+    @Test
+    fun aDifferentSlotAtTheSameBoundaryStillOpensANewIdentity() {
+        // 换槽位意味着分割模型认为换了人，不走续接。
+        val assigner = SpeakerIdentityAssigner(maxSpeakers = 4)
+        assertEquals(0, assigner.assign(direction(1f, 0f, 0f), 9.92, 0.0, 9.92, 0).identity)
+        assertEquals(1, assigner.assign(direction(0.44f, 0.898f, 0f), 9.92, 9.92, 19.84, 1).identity)
+        assertEquals(2, assigner.identityCount())
+    }
+
+    @Test
     fun shortTurnInFloorBandSkipsTheOverlapRequirement() {
         // 不足 1 秒的段嵌入本就不可靠，让它独自开一个角色的代价高于并错。
         val assigner = SpeakerIdentityAssigner(maxSpeakers = 4)
         assertEquals(0, assigner.assign(direction(1f, 0f, 0f), 3.0, 0.0, 3.0).identity)
-        assertEquals(0, assigner.assign(direction(0.44f, 0.898f, 0f), 0.9, 10.0, 10.9).identity)
+        assertEquals(0, assigner.assign(direction(0.44f, 0.898f, 0f), 1.8, 10.0, 11.8).identity)
         assertEquals(1, assigner.identityCount())
     }
 

@@ -60,7 +60,20 @@ export const IDENTITY_DISTINCT_FLOOR_MIN_OVERLAP_RATIO: number = 0.5;
  * 短于这个时长的段免除重叠要求，仍走并入带：这么短的段嵌入本就不可靠，让它独自开一个角色
  * 的代价高于并错。与 Android `SpeakerIdentityAssigner.DISTINCT_FLOOR_SHORT_SECONDS` 同值。
  */
-export const IDENTITY_DISTINCT_FLOOR_SHORT_SECONDS: number = 1.0;
+export const IDENTITY_DISTINCT_FLOOR_SHORT_SECONDS: number = 2.0;
+/**
+ * 同槽位续接允许的最大间隔（秒）。
+ *
+ * Sortformer 的轨道按 9.92 s 块切开，一个人连续说话会被切成**同槽位、首尾相接、互不重叠**的
+ * 相邻段——那也是"同一个人被拆成多段"，但重叠为 0，光靠重叠条件会给它开新身份
+ * （客户 #36 会议录音实测：19.84~29.76 s 这一段对前一段打 0.407，重叠 0，会多开一个角色）。
+ * 所以再加一条：本段与某个身份已分配的**同一槽位**段首尾相接（间隔不超过这个值）时，
+ * 只要对那个身份的余弦不低于 [IDENTITY_DISTINCT_FLOOR]，就并入它。
+ *
+ * 取 0.2 s：块边界切出来的相邻段间隔为 0，真换人时同一槽位上的停顿通常远大于它。
+ * 与 Android `SpeakerIdentityAssigner.SLOT_CONTINUATION_GAP_SECONDS` 同值。
+ */
+export const IDENTITY_SLOT_CONTINUATION_GAP_SECONDS: number = 0.2;
 /** 每个身份最多记这么多条已分配时间段，用于算重叠；轨道是块内局部的，远处的段不影响判断。 */
 const IDENTITY_RANGE_HISTORY: number = 16;
 /**
@@ -111,20 +124,41 @@ export class SpeakerIdentityAssigner {
   private distinctFloor: number;
   private floorMinOverlapRatio: number;
   private floorShortSeconds: number;
-  /** 每个身份已分配的时间段（秒），下标与 centroids 对应。 */
+  private slotContinuationGapSeconds: number;
+  /** 每个身份已分配的段 [起, 止, 槽位]（秒），下标与 centroids 对应。 */
   private ranges: number[][][] = [];
 
   constructor(maxSpeakers: number, threshold: number = IDENTITY_MERGE_THRESHOLD,
     minAssignSeconds: number = IDENTITY_MIN_ASSIGN_SECONDS,
     distinctFloor: number = IDENTITY_DISTINCT_FLOOR,
     floorMinOverlapRatio: number = IDENTITY_DISTINCT_FLOOR_MIN_OVERLAP_RATIO,
-    floorShortSeconds: number = IDENTITY_DISTINCT_FLOOR_SHORT_SECONDS) {
+    floorShortSeconds: number = IDENTITY_DISTINCT_FLOOR_SHORT_SECONDS,
+    slotContinuationGapSeconds: number = IDENTITY_SLOT_CONTINUATION_GAP_SECONDS) {
     this.maxSpeakers = Math.max(1, Math.round(maxSpeakers));
     this.threshold = threshold;
     this.minAssignSeconds = Math.max(0, minAssignSeconds);
     this.distinctFloor = distinctFloor;
     this.floorMinOverlapRatio = floorMinOverlapRatio;
     this.floorShortSeconds = Math.max(0, floorShortSeconds);
+    this.slotContinuationGapSeconds = Math.max(0, slotContinuationGapSeconds);
+  }
+
+  /**
+   * 持有"与本段同槽位、首尾相接"那一段的身份；没有则返回 -1。
+   * 见 [IDENTITY_SLOT_CONTINUATION_GAP_SECONDS]。
+   */
+  private slotContinuationIdentity(beginSeconds: number, slot: number): number {
+    if (!(slot >= 0) || !(beginSeconds >= 0)) return -1;
+    for (let i = 0; i < this.ranges.length; i++) {
+      const list = this.ranges[i];
+      for (let j = 0; j < list.length; j++) {
+        if (list[j][2] === slot &&
+          Math.abs(beginSeconds - list[j][1]) <= this.slotContinuationGapSeconds) {
+          return i;
+        }
+      }
+    }
+    return -1;
   }
 
   /** 本段与某身份已分配时间段的重叠秒数。没有时间信息时返回 0。 */
@@ -148,9 +182,11 @@ export class SpeakerIdentityAssigner {
    * @param beginSeconds 该段起点（秒），用于算与已有身份的时间重叠，见
    *   [IDENTITY_DISTINCT_FLOOR_MIN_OVERLAP_RATIO]。不传时同人并入带只对短段生效。
    * @param endSeconds 该段终点（秒）。
+   * @param slot 该段所在的分割模型槽位，用于识别块边界切出来的同人续接段；负数表示未知。
    */
   assign(embedding: Float32Array, durationSeconds: number,
-    beginSeconds: number = Number.NaN, endSeconds: number = Number.NaN): SpeakerIdentityDecision {
+    beginSeconds: number = Number.NaN, endSeconds: number = Number.NaN,
+    slot: number = -1): SpeakerIdentityDecision {
     if (durationSeconds < this.minAssignSeconds || embedding.length === 0) {
       return new SpeakerIdentityDecision(IDENTITY_UNASSIGNED, 0);
     }
@@ -165,11 +201,20 @@ export class SpeakerIdentityAssigner {
       }
     }
 
+    // 同槽位续接优先：块边界把同一个人切成相邻段时，并回持有前一段的那个身份，
+    // 而不是并到"当前最相似"的身份上。
+    const continuation = (best >= 0 && this.centroids.length < this.maxSpeakers) ?
+      this.slotContinuationIdentity(beginSeconds, slot) : -1;
+    const continuationScore = continuation >= 0 ? dot(this.centroids[continuation], e) : -1;
+
     let k: number;
     let confidence: number;
     if (best >= 0 && score >= this.threshold) {
       k = best;
       confidence = score;
+    } else if (continuation >= 0 && continuationScore >= this.distinctFloor) {
+      k = continuation;
+      confidence = continuationScore;
     } else if (best >= 0 && score >= this.distinctFloor &&
       this.centroids.length < this.maxSpeakers &&
       (durationSeconds <= this.floorShortSeconds ||
@@ -201,7 +246,7 @@ export class SpeakerIdentityAssigner {
     this.centroids[k] = normalized(merged);
     if (endSeconds > beginSeconds) {
       const list = this.ranges[k];
-      list.push([beginSeconds, endSeconds]);
+      list.push([beginSeconds, endSeconds, slot]);
       if (list.length > IDENTITY_RANGE_HISTORY) list.shift();
     }
     return new SpeakerIdentityDecision(k, confidence);

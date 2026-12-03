@@ -91,6 +91,7 @@ internal class SpeakerIdentityResolver(
                 (track.endTime - track.beginTime) / 1000.0,
                 track.beginTime / 1000.0,
                 track.endTime / 1000.0,
+                track.slot,
             ).identity
         }
         return identities
@@ -112,6 +113,7 @@ internal class SpeakerIdentityResolver(
                 (track.endTime - track.beginTime) / 1000.0,
                 track.beginTime / 1000.0,
                 track.endTime / 1000.0,
+                track.slot,
             ).identity
             iterator.remove()
             assigned += 1
