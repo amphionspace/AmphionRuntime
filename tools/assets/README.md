@@ -4,9 +4,12 @@
 整包 SHA-256 和逐文件 SHA-256；干净检出可以恢复出与发布构建机相同的输入。
 
 2026-11-16 起默认存储是腾讯云 COS（`amphion-assets-1373259071`，`ap-guangzhou`，前缀
-`amphion-runtime/assets/v1`）。华为云 OBS 桶 `cuhk-anfeiweng-benchmark` 以具名存储 `obs-legacy`
-只读保留。2026-11-22 起测试语料清单（`asr/test-data/manifest.json`）与 catalog 归档也已迁到 COS；
-2026-11-24 起受限 bundle 改为客户端 AES-256-GCM 加密后放 COS（见下文），清单不再引用 OBS 上的对象。
+`amphion-runtime/assets/v1`）。2026-11-22 起测试语料清单（`asr/test-data/manifest.json`）与 catalog
+归档也已迁到 COS；2026-11-24 起受限 bundle 改为客户端 AES-256-GCM 加密后放 COS（见下文）。
+
+**COS 是唯一来源。** 华为云 OBS 桶 `cuhk-anfeiweng-benchmark` 所在账号已欠费：能列目录，下载返回 HTTP 403（InArrearOrInsufficientBalance）。不要再把它当作可用来源。
+2026-12-03 起清单里不再声明任何具名存储——原先的 `obs-legacy` 已无条目引用，留着只会让人
+指向一个取不到的地址，已删除。`sync.py` 仍支持具名存储，将来要加别的后端照常可用。
 
 ## 首次配置
 
@@ -61,8 +64,8 @@ python3 tools/assets/sync.py verify all
 
 当前 canonical 受限资产是 `team-secure-state-v6`（2026-11-24，内容 = v5 + 扩充后的测试机 SN 清单），
 包含团队授权根、可跨机签名配置、DevEco 解密材料、完整签名材料和设备清单。新机器按需执行
-`.venv/bin/python tools/assets/sync.py fetch team-secure-state-v6`。v2~v5 的 OBS 快照已从清单移除，
-OBS 账号只读、不再作为来源。
+`.venv/bin/python tools/assets/sync.py fetch team-secure-state-v6`。v2~v5 的 OBS 快照已从清单移除；
+OBS 账号欠费、下载 403，不再作为来源。
 
 受限 bundle 的加密方式是 **客户端 AES-256-GCM**（`"encryption": "client-aes256-gcm"`）：
 `publish` 先按清单确定性构造明文 ZIP，再用团队密钥加密成 `<sha256>.zip.enc` 上传，COS 上只有密文，
@@ -142,7 +145,7 @@ python3 tools/assets/sync.py mirror --from obs-legacy all
 `asr-itn-zh-v1`）；测试语料 `aishell3-500`、`dingqiao-meeting-20260918` 与两个 catalog 归档也已复制到 COS。
 受限 bundle 当时仍在 `obs-legacy`（COS 侧 `cos/kms` 上传探测返回 500，账号未开通 KMS）。
 2026-11-24 改为客户端加密后发布到 COS：`team-secure-state-v6`、`harmony-demo-license-v2`；
-`team-secure-state-v2~v5` 不再迁移，条目已从清单删除（OBS 上的对象原样留存但不再被引用）。
+`team-secure-state-v2~v5` 不再迁移，条目已从清单删除（OBS 上的对象原样留存，但账号欠费已取不到）。
 
 `publish` 只接受清单中逐文件身份完全匹配的仓库资产，并使用固定顺序、时间戳和权限构造
 可重复 ZIP。对象键包含整包 SHA-256，工具不会覆盖不同内容。受限 bundle 必须经对象级

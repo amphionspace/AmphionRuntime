@@ -5,7 +5,9 @@
     "name": "edge-transducer-enc-int8-dec-fp32-join-fp32-chunk32-lc256-1.4.0.tar.gz",
     "md5": "8401ebf7af9e2859783342fcf55f4da7",
     "sha256": "0f46f694ee4858f6959b598bd8eb338750b0f1025e39442313db12eb10af36b7",
-    "uri": "obs://cuhk-anfeiweng-benchmark/icefall/amphion/zh_en/checkpoints/candidates/police-179m-v1.4/onnx/chunk32-lc256/1.4.0/dist/edge-transducer-enc-int8-dec-fp32-join-fp32-chunk32-lc256-1.4.0.tar.gz"
+    "uri": "obs://cuhk-anfeiweng-benchmark/icefall/amphion/zh_en/checkpoints/candidates/police-179m-v1.4/onnx/chunk32-lc256/1.4.0/dist/edge-transducer-enc-int8-dec-fp32-join-fp32-chunk32-lc256-1.4.0.tar.gz",
+    "current_uri": "cos://icefall-checkpoints-1373259071/icefall/amphion/zh_en/checkpoints/candidate/police-179m-v1.4/onnx/chunk32-lc256/1.4.0/dist/edge-transducer-enc-int8-dec-fp32-join-fp32-chunk32-lc256-1.4.0.tar.gz",
+    "uri_note": "记录写的是 2026-09-23 当时的 OBS 地址，按历史原样保留。该对象已于 2026-12-02 迁到 COS：cos://icefall-checkpoints-1373259071/icefall/amphion/zh_en/checkpoints/candidate/police-179m-v1.4/onnx/chunk32-lc256/1.4.0/dist/edge-transducer-enc-int8-dec-fp32-join-fp32-chunk32-lc256-1.4.0.tar.gz（逐字节相同，151346484 字节，SHA-256 同上）；OBS 账号欠费，旧地址现在下载返回 403。"
   },
   "onnx_files_md5": {
     "decoder.onnx": "bcf567bbb371b400fd80fef3312fd730",

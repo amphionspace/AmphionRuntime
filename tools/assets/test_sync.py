@@ -278,22 +278,26 @@ class AssetSyncTest(unittest.TestCase):
                      "tts-onnxruntime-harmony-v1", "tts-training-inputs-v1"):
             self.assertIn(name, manifest["bundles"])
 
-    def test_manifest_defaults_to_cos_and_keeps_obs_legacy_for_restricted_bundles(self) -> None:
-        """2026-11-16 起默认存储是腾讯云 COS；受限（SSE-KMS）bundle 留在具名的 obs-legacy 只读存储。"""
+    def test_manifest_uses_cos_only_and_declares_no_named_storage(self) -> None:
+        """2026-11-16 起默认存储是腾讯云 COS；2026-12-03 起清单不再声明任何具名存储。
+
+        受限 bundle 自 11-24 改走 COS 客户端加密，原先的 obs-legacy 已无条目引用，且 OBS
+        账号欠费、下载返回 403，已从清单删除。
+        """
         manifest = json.loads(MODULE.DEFAULT_MANIFEST.read_text(encoding="utf-8"))
         storages = MODULE.storages_from(manifest)
         self.assertEqual("tencent-cos", storages["default"].provider)
         self.assertEqual("ap-guangzhou", storages["default"].region)
         self.assertEqual(("COS_SecretId", "COS_SecretKey"),
                          (storages["default"].access_key_env, storages["default"].secret_key_env))
-        self.assertEqual("huawei-obs", storages["obs-legacy"].provider)
-        self.assertEqual("OBS_Endpoint", storages["obs-legacy"].endpoint_env)
+        self.assertEqual({"default"}, set(storages), "清单不应再声明具名存储")
+        self.assertNotIn("storages", json.loads(MODULE.DEFAULT_MANIFEST.read_text(encoding="utf-8")))
         _, bundles = MODULE.load_registry(MODULE.DEFAULT_MANIFEST, MODULE.DEFAULT_REPO_ROOT)
         for name, bundle in bundles.items():
             if not bundle.owned:
                 continue
-            expected = "obs-legacy" if bundle.definition.get("encryption") == "sse-kms" else "default"
-            self.assertEqual(expected, bundle.storage.name, name)
+            self.assertEqual("default", bundle.storage.name, name)
+            self.assertNotEqual("sse-kms", bundle.definition.get("encryption"), name)
         # 新外置的五个 bundle 全部在默认（COS）存储上。
         for name in ("asr-shared-models-v1", "tts-harmony-icu-v1", "tts-onnxruntime-android-v1",
                      "tts-onnxruntime-harmony-v1", "tts-training-inputs-v1"):

@@ -1,5 +1,7 @@
 # 安卓角色分离同步与 vadEnd 对照（2026-09-16）
 
+> 存储迁移说明：本文记录的 `obs://cuhk-anfeiweng-benchmark/...` 是当时的地址，按历史原样保留。该 OBS 账号已欠费、下载返回 403，对象已迁到腾讯云 COS（对象键不变、内容逐字节相同），见 [对象存储迁移](../../../docs/engineering/STORAGE_MIGRATION_OBS_TO_COS.md)。
+
 ## 结论
 
 会议 Demo 保留 `vadEnd=800ms`。两端公共 SDK 的下限均为 500ms，传入 400ms 实际按 500ms 执行。本次不改 SDK 参数范围、角色容量或声学模型。
