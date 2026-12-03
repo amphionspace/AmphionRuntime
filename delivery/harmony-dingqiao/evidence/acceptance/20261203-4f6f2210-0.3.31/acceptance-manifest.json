@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "delivery_version": "0.3.31",
+  "source_commit": "4f6f2210d16ea6e51ee7684bd802a0616d758b08",
+  "summary_sha256": "cb872e4600bcc481a17b5170fcb56bf5bf7790a861b34fb2625f4b554af98120",
+  "reports": [
+    {
+      "mode": "customer-ptt",
+      "path": "reports/customer-ptt-report.json",
+      "sha256": "1f32c8ffd430f24351f79ab4df29bf223f15a1c8ccd04e3ae48a4088221c86d1"
+    },
+    {
+      "mode": "speaker-vad-turn",
+      "path": "reports/speaker-vad-turn-report.json",
+      "sha256": "49bc7820114c46664666c7d668775b719bd3f7e5ca41a3074b89d47ff9e9d6fe"
+    },
+    {
+      "mode": "diarization-windows",
+      "path": "reports/diarization-windows-report.json",
+      "sha256": "3b39c3fef790d72a04ba5e934c89181062919d76df46f2148f20ddc32e09e5bd"
+    }
+  ]
+}
