@@ -157,7 +157,7 @@ class SpeakerIdentityAssignerTest {
         // 不足 1 秒的段嵌入本就不可靠，让它独自开一个角色的代价高于并错。
         val assigner = SpeakerIdentityAssigner(maxSpeakers = 4)
         assertEquals(0, assigner.assign(direction(1f, 0f, 0f), 3.0, 0.0, 3.0).identity)
-        assertEquals(0, assigner.assign(direction(0.44f, 0.898f, 0f), 1.8, 10.0, 11.8).identity)
+        assertEquals(0, assigner.assign(direction(0.44f, 0.898f, 0f), 0.9, 10.0, 10.9).identity)
         assertEquals(1, assigner.identityCount())
     }
 

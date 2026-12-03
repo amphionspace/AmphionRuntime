@@ -215,8 +215,12 @@ public class SpeakerIdentityAssigner(
          */
         const val DISTINCT_FLOOR_MIN_OVERLAP_RATIO = 0.5
 
-        /** 短于这个时长的段免除重叠要求，仍走并入带：这么短的段嵌入本就不可靠。 */
-        const val DISTINCT_FLOOR_SHORT_SECONDS = 2.0
+        /**
+         * 短于这个时长的段免除重叠要求，仍走并入带：这么短的段嵌入本就不可靠。
+         * 取 1.0 的依据见鸿蒙侧同名常量注释（放到 2.0 时最短发言时长扫描在 1.5/1.8 s 两档
+         * 会把第三个人并掉，曲线非单调）。
+         */
+        const val DISTINCT_FLOOR_SHORT_SECONDS = 1.0
 
         /**
          * 同槽位续接允许的最大间隔（秒）。定参依据见鸿蒙侧同名常量

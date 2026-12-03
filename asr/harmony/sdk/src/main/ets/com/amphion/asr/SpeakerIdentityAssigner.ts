@@ -58,9 +58,16 @@ export const IDENTITY_DISTINCT_FLOOR: number = 0.40;
 export const IDENTITY_DISTINCT_FLOOR_MIN_OVERLAP_RATIO: number = 0.5;
 /**
  * 短于这个时长的段免除重叠要求，仍走并入带：这么短的段嵌入本就不可靠，让它独自开一个角色
- * 的代价高于并错。与 Android `SpeakerIdentityAssigner.DISTINCT_FLOOR_SHORT_SECONDS` 同值。
+ * 的代价高于并错。
+ *
+ * 取 1.0 而不是更大：最短发言时长扫描（自造三人轮流各说 D 秒 × 3 轮）实测，放到 2.0 时
+ * 1.5 s 与 1.8 s 两档会把第三个人并进第一个人（第三人首句对第一人打 0.41，落在带内又短于
+ * 豁免时长），1.2 s 与 2.0 s 两侧却是对的——曲线非单调，属于把豁免开得过大。回到 1.0 后
+ * 0.6 s 以上各档全部正确。
+ *
+ * 与 Android `SpeakerIdentityAssigner.DISTINCT_FLOOR_SHORT_SECONDS` 同值。
  */
-export const IDENTITY_DISTINCT_FLOOR_SHORT_SECONDS: number = 2.0;
+export const IDENTITY_DISTINCT_FLOOR_SHORT_SECONDS: number = 1.0;
 /**
  * 同槽位续接允许的最大间隔（秒）。
  *

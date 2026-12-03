@@ -2831,8 +2831,8 @@
         0.046814,
         0.033612
       ],
-      "identity": 1,
-      "confidence": 0.422093
+      "identity": 3,
+      "confidence": 0.0
     },
     {
       "begin": 59.94,
@@ -3033,8 +3033,8 @@
         -0.088943,
         0.09847
       ],
-      "identity": 3,
-      "confidence": 0.0
+      "identity": 2,
+      "confidence": 0.326665
     },
     {
       "begin": 63.28,
@@ -3236,7 +3236,7 @@
         -0.126955
       ],
       "identity": 2,
-      "confidence": 0.247024
+      "confidence": 0.264982
     },
     {
       "begin": 68.5,
@@ -3640,7 +3640,7 @@
         0.10972
       ],
       "identity": 1,
-      "confidence": 0.552838
+      "confidence": 0.527355
     },
     {
       "begin": 76.16,
@@ -3842,7 +3842,7 @@
         0.071905
       ],
       "identity": 1,
-      "confidence": 0.629078
+      "confidence": 0.629407
     },
     {
       "begin": 79.36,
@@ -4044,7 +4044,7 @@
         0.101685
       ],
       "identity": 2,
-      "confidence": 0.322389
+      "confidence": 0.327217
     },
     {
       "begin": 82.91,
@@ -4650,7 +4650,7 @@
         -0.012399
       ],
       "identity": 2,
-      "confidence": 0.435322
+      "confidence": 0.39721
     },
     {
       "begin": 99.2,
@@ -5256,7 +5256,7 @@
         0.111773
       ],
       "identity": 1,
-      "confidence": 0.777689
+      "confidence": 0.775647
     },
     {
       "begin": 121.7,
@@ -6468,7 +6468,7 @@
         0.079555
       ],
       "identity": 1,
-      "confidence": 0.682711
+      "confidence": 0.697396
     },
     {
       "begin": 146.59,
@@ -7280,6 +7280,6 @@
     }
   ],
   "distinctFloorMinOverlapRatio": 0.5,
-  "distinctFloorShortSeconds": 2.0,
+  "distinctFloorShortSeconds": 1.0,
   "slotContinuationGapSeconds": 0.2
 }
