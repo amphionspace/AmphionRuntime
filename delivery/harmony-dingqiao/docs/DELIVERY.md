@@ -134,6 +134,53 @@ bash delivery/harmony-dingqiao/delivery/pack_dingqiao_harmony_customer_delivery.
 `pyannote-segmentation-3.0.onnx` 已内置在自包含 `amphion_dingqiao.har`，不再作为
 `models/` 下的独立客户产物。HAR 验证会逐字节校验这些资源，缺失或内容不一致时打包失败。
 
+## 五目录完整包的构建顺序（必须按此顺序）
+
+`pack_complete_asr_delivery.sh` 产出 `release-sdk/ diagnostics-sdk/ diagnostics-demo/ demo-source/ docs/`
+五目录外层包，**demo 源码只在这条链路里**（`git archive` 按提交固定 + 包内公开 HAR）。
+它的三个输入（release SDK zip、diagnostics zip、验收报告）之间存在互相覆盖的构建约束，
+顺序错了会在不同环节以不同面目失败。2026-12-03 组 0.3.31 时逐个踩过，顺序与原因如下：
+
+```bash
+export HARMONY_SIGNING_CONFIG=.secure/harmony-signing-<有效证书>.json
+export HARMONY_API23_ES2ABC=$PWD/.cache/harmony-api23-sdk-6.1-release/.../es2abc
+export AMPHION_RUNTIME_VERSION=<版本> AMPHION_BUILD_DATE=<日期>
+SM=delivery/harmony-dingqiao/delivery/build_install_smoke.sh
+PD=delivery/harmony-dingqiao/delivery/pack_diagnostics_sdk.sh
+
+bash $SM --build-only                       # 1 release 签名 HAP：PD 的身份输入
+bash $PD                                    # 2 原地构建 diagnostics HAR + 初版 zip
+bash $SM --build-mode diagnostics --build-only   # 3 隔离工作区产出签名 diagnostics HAP，
+                                            #   并把 build/smoke/build-identity.json 置为 diagnostics
+SKIP_BUILD=true INCLUDE_SIGNED_DEMO=true bash $PD   # 4 只组包，不重新构建
+# 5 三道门禁：必须 --skip-build-install，不能用 --installed-package
+python3 .../run_device_stress.py --mode customer-ptt --cycles 12 --skip-build-install ...
+# 6 写验收摘要 + acceptance-manifest.json（按 sha256 绑定三份报告）
+bash $SM --build-only                       # 7 重建 release 签名 HAP
+bash delivery/harmony-dingqiao/delivery/pack_harmony_asr_customer_delivery.sh   # 8 release SDK zip
+bash delivery/harmony-dingqiao/delivery/pack_complete_asr_delivery.sh <输出目录>  # 9 完整包
+```
+
+约束与报错对应关系：
+
+| 约束 | 违反时的报错 |
+| --- | --- |
+| `pack_diagnostics_sdk.sh` 始终要求产物目录里有签名 HAP 作身份输入（与 `INCLUDE_SIGNED_DEMO` 无关） | `missing build identity input: ...-default-signed.hap` |
+| 它自己的原地 `assembleHap` 只产 unsigned HAP，会覆盖隔离工作区的签名产物；用 `SKIP_BUILD=true` 跳过 | 同上（签名 HAP 被覆盖） |
+| `INCLUDE_SIGNED_DEMO` 默认 false，不设则 diagnostics 包里没有 demo HAP | 组完整包时 `KeyError: ...amphion_asr_demo-diagnostics-signed.hap` |
+| diagnostics 构建会使 release 构建身份失效，release 产物必须在其后重建 | `Harmony HAR/HAP build identity is stale; rerun build_install_smoke.sh` |
+| 验收报告的 `build_identity` 必须逐字段等于 diagnostics 包的 `tools/build-identity.json`；`--installed-package` 记的是**安装包身份**（bundle_name/fingerprint），结构不同，永不相等 | `acceptance report does not match diagnostics SDK: reports/*.json` |
+| 签名只能由 `build_install_smoke.sh` 在隔离工作区注入（仓库 `build-profile.json5` 的 `signingConfigs` 为空；`.secure` 内历史 build-profile 指向他机路径已失效） | 原地构建只得 `-unsigned.hap` |
+| 签名材料的叶证书不能过期 | `signing certificate chain contains an expired certificate` |
+
+`SKIP_BUILD` 与 `INCLUDE_SIGNED_DEMO` 都是环境变量，`--help` 不列出。
+
+真机门禁的语料前提：`customer-ptt` 用默认语料即可；`speaker-vad-turn` 需 `--data-dir` +
+`--target-speaker-manifest`，且 `--speaker-vad-vad-end-ms` 不得超过夹具尾部静音时长（否则
+端点在 finish 前不触发，报 `speaker-vad-turn-missing-endpoint`）；`diarization-windows` 的契约
+要求每轮 `speakerDiarizationResults >= 2`，55 s 级语料只产 1 个窗口，必须用 180 s 级会议段
+（历史口径：AliMeeting 四人段 + AISHELL-4 段 + 客户会议录音）。
+
 ## main 分支复现说明
 
 `main` 合入后可以复现功能一致的鸿蒙应用源码与构建流程；声纹模型随源码入库，但 ASR 大模型、签名、license、HAP/HAR 和 native 构建产物不会入库。干净检出后请先执行：

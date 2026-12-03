@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "delivery_version": "0.3.31",
+  "source_commit": "4f6f2210d16ea6e51ee7684bd802a0616d758b08",
+  "summary_sha256": "cb872e4600bcc481a17b5170fcb56bf5bf7790a861b34fb2625f4b554af98120",
+  "reports": [
+    {
+      "mode": "customer-ptt",
+      "path": "reports/customer-ptt-report.json",
+      "sha256": "2cba0d2cd741e8696a00400fdfa12630f8fa4c4101ca001cea3c79e3e2f4af0e"
+    },
+    {
+      "mode": "speaker-vad-turn",
+      "path": "reports/speaker-vad-turn-report.json",
+      "sha256": "fbfa359f446241d3324af0b77eec57ecf8fef43bcb6ab4d81505689085898fb6"
+    },
+    {
+      "mode": "diarization-windows",
+      "path": "reports/diarization-windows-report.json",
+      "sha256": "8e3fb0e90bbbd8ff19a3433d238198dddfea3a9234c774ce9cca100193ef351c"
+    }
+  ],
+  "redaction_note": "归档副本的 device 标识、resultHex 与识别文本已按仓库可观测性门禁脱敏；组包时绑定的原始报告未脱敏，留在交付暂存目录。"
+}

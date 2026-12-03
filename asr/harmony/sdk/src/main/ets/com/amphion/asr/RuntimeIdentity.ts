@@ -1,6 +1,6 @@
-export const HARMONY_SDK_VERSION: string = '0.3.30';
+export const HARMONY_SDK_VERSION: string = '0.3.31';
 export const HARMONY_SDK_MAJOR: number = 1;
-export const HARMONY_SDK_RELEASE_DATE: string = '2026-10-07';
+export const HARMONY_SDK_RELEASE_DATE: string = '2026-12-03';
 
 export class LicenseIdentityFailure {
   static readonly NONE: string = 'NONE';
