@@ -738,7 +738,7 @@ class DingqiaoCustomerBugEvidenceInstrumentedTest {
             ),
         )
         writer.append("prepare-stage", mapOf("stage" to "before-init"))
-        SpeechRecognizeSdk.init(targetContext)
+        SpeechRecognizeSdk.init(targetContext, DemoDeviceIdProvider)
         writer.append("prepare-stage", mapOf("stage" to "after-init"))
         SpeechRecognizeSdk.setWorkPath(
             File(targetContext.getExternalFilesDir(null), "customer_bug_work").absolutePath,

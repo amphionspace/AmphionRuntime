@@ -318,10 +318,22 @@ class MainActivity : AppCompatActivity() {
                 progress.visibility = View.GONE
                 if (runtime.isReady) {
                     runtimeReady = true
-                    setStatus(getString(R.string.status_engine_ready))
+                    // 设备标识始终显示：授权通过时用于核对绑定的是哪台机器，未通过时用于回传换包。
+                    val identity = (application as DingqiaoApp).deviceIdentity
+                    setStatus(
+                        if (identity.isBlank()) getString(R.string.status_engine_ready)
+                        else getString(R.string.status_engine_ready) + "\n设备标识：" + identity,
+                    )
                 } else {
                     runtimeReady = false
-                    setStatus(getString(R.string.status_engine_failed, "${runtime.errorCode} ${runtime.errorMessage}"))
+                    val identity = (application as DingqiaoApp).deviceIdentity
+                    val detail = if (identity.isBlank()) {
+                        "${runtime.errorCode} ${runtime.errorMessage}"
+                    } else {
+                        // 授权不通过时把设备标识显示出来：使用方把这一行回传给签发方即可换到可用的包。
+                        "${runtime.errorCode} ${runtime.errorMessage}\n设备标识：$identity"
+                    }
+                    setStatus(getString(R.string.status_engine_failed, detail))
                 }
                 updateOperationControls()
             }

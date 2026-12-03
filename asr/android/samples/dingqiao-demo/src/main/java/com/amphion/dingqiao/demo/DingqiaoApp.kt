@@ -16,6 +16,10 @@ class DingqiaoApp : Application() {
     lateinit var workDir: File
         private set
 
+    /** 本机用于匹配 license 设备白名单的标识，授权失败时显示给使用方回传。 */
+    var deviceIdentity: String = ""
+        private set
+
     private val runtimeLock = Any()
     private val runtimeCallbacks = mutableListOf<(RuntimeInitResult) -> Unit>()
     private var runtimeResult: RuntimeInitResult? = null
@@ -24,7 +28,13 @@ class DingqiaoApp : Application() {
         super.onCreate()
         instance = this
         workDir = File(getExternalFilesDir(null), "dingqiao_work").apply { mkdirs() }
-        SpeechRecognizeSdk.init(this)
+        // 注入设备标识：特权宿主用真 SN，普通安装回落 ANDROID_ID。license 的设备白名单按这个
+        // 标识匹配，见 DemoDeviceIdProvider。
+        SpeechRecognizeSdk.init(this, DemoDeviceIdProvider)
+        deviceIdentity = DemoDeviceIdProvider.describe(this)
+        Log.i(TAG, "device identity for license: $deviceIdentity")
+        // 也落一份文件：没有 adb 的使用方从界面读，有 adb 的可以直接取这个文件。
+        runCatching { File(filesDir, "device-identity.txt").writeText(deviceIdentity) }
         SpeechRecognizeSdk.setWorkPath(workDir.absolutePath)
         val speakerModelInstalled = SpeechRecognizeSdk.preloadVoiceprintModel()
 
