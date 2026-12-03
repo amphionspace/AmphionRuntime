@@ -10,6 +10,20 @@ import kotlin.math.sin
 class EffectiveSpeechBufferTest {
     private val sampleRate = 16_000
 
+    /** 客户 #92 关麦期那种输入：整条数字静音里零星 ±1 LSB 脉冲（密度 0.24%）。 */
+    private fun sparseLsbDither(count: Int): FloatArray {
+        val out = FloatArray(count)
+        val step = (1.0 / 0.0024).toInt()
+        var index = 0
+        var sign = 1
+        while (index < count) {
+            out[index] = sign * (1f / 32768f)
+            sign = -sign
+            index += step
+        }
+        return out
+    }
+
     @Test
     fun vadEvidenceRetainsLowVolumeSpeechWithoutLeadingContext() {
         val buffer = EffectiveSpeechBuffer(sampleRate, 25 * sampleRate)
@@ -276,6 +290,44 @@ class EffectiveSpeechBufferTest {
         assertFalse(buffer.resolveFinal(publicText = "嗯", asrSpeechConfirmed = true, isLast = false).publish)
         assertEquals(0, buffer.take().size)
         assertFalse(buffer.hasIndependentSpeechEvidence())
+    }
+
+    @Test
+    fun vadEvidenceBelowTheQuantizationFloorIsNotEvidence() {
+        // 客户 #92 第三轮：关麦后宿主仍喂音频，54 万样本里 1295 个非零、全是 ±1 LSB
+        // （−116.5 dBFS）。主机复跑 silero 把这段 994/1056 个窗判成语音，于是两道门禁的前提
+        // 都不成立，静音里的「嗯。」照常上屏。整个 run 都在量化噪声底以下时不认 VAD 证据。
+        val buffer = EffectiveSpeechBuffer(sampleRate, 25 * sampleRate)
+        buffer.observe(sparseLsbDither(3 * sampleRate))
+        buffer.confirmSpeech()
+
+        val filler = buffer.resolveFinal(publicText = "嗯。", asrSpeechConfirmed = true, isLast = false)
+        assertFalse(filler.publish)
+        assertEquals(SUPPRESS_REASON_NO_INDEPENDENT_EVIDENCE, filler.reason)
+    }
+
+    @Test
+    fun realWordsOnDitherOnlyInputAreAlsoSuppressed() {
+        // 同一条输入上识别器也会吐出实词（客户前两轮反馈过「帮我记录一下」这种形态）。
+        val buffer = EffectiveSpeechBuffer(sampleRate, 25 * sampleRate)
+        buffer.observe(sparseLsbDither(3 * sampleRate))
+        buffer.confirmSpeech()
+
+        val decision = buffer.resolveFinal(publicText = "帮我记录一下。", asrSpeechConfirmed = true, isLast = false)
+        assertFalse(decision.publish)
+        assertEquals(SUPPRESS_REASON_NO_INDEPENDENT_EVIDENCE, decision.reason)
+    }
+
+    @Test
+    fun vadEvidenceJustAboveTheQuantizationFloorStillCounts() {
+        // 门只拦量化噪声底以下的输入：1e-5 之上的低音量真实语音照常算 VAD 证据。
+        val buffer = EffectiveSpeechBuffer(sampleRate, 25 * sampleRate)
+        buffer.observe(constantEnvelope((1.5 * sampleRate).toInt(), 0.0002f))
+        buffer.confirmSpeech()
+
+        val decision = buffer.resolveFinal(publicText = "嗯。", asrSpeechConfirmed = true, isLast = false)
+        assertTrue(decision.publish)
+        assertEquals("", decision.reason)
     }
 
     @Test

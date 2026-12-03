@@ -73,7 +73,8 @@ import {
   SpeakerTurnSegment,
   SpeakerTurnSplit,
   shouldRejectSpeakerVadFinal,
-  speakerFinalGateScore
+  speakerFinalGateScore,
+  speakerStreamingConfirmCounts
 } from './SpeakerTurnFinalizer';
 import { selectSpeakerScoreSamples, speakerScoreSelectionDiagnostic } from './SpeakerScoreFallback';
 import { SessionCallbackGate } from './SessionCallbackGate';
@@ -1434,6 +1435,9 @@ export class AsrSession {
   private svBelowCount: number = 0;
   private svRejectCurrentUtterance: boolean = false;
   private svAwaitingTargetAfterDeparture: boolean = false;
+  /** 本会话是否已经发布过一条机主 final，见 speakerStreamingConfirmCounts（缺陷 #87）。 */
+  private svTargetPublishedInSession: boolean = false;
+  private svBestTargetScore?: number;
   private svTurnFinalizer?: SpeakerTurnFinalizer;
   private svPendingSplit?: SpeakerTurnSplit;
   private svCleanPrefixSpeakerScore?: number;
@@ -2313,6 +2317,7 @@ export class AsrSession {
       this.effectiveSpeakerVad()?.threshold ?? Number.POSITIVE_INFINITY,
       this.svRejectCurrentUtterance,
       this.svTargetConfirmed,
+      this.svBestTargetScore,
       this.lastSpeakerVadScore,
       hasEvidence);
     this.utteranceStartMs = Date.now();
@@ -2334,6 +2339,13 @@ export class AsrSession {
     return hasEvidence;
   }
 
+  /** 这一句的流式"已确认"能不能把 final 门限降回调用方阈值，见 speakerStreamingConfirmCounts。 */
+  private speakerVadGateConfirmed(pending: PendingSpeakerFinal): boolean {
+    if (this.svAwaitingTargetAfterDeparture) return false;
+    return speakerStreamingConfirmCounts(pending.speakerVadTargetConfirmed,
+      this.svTargetPublishedInSession, pending.speakerVadBestTargetScore);
+  }
+
   private deliverSpeakerFinal(pending: PendingSpeakerFinal): void {
     if (!pending.speakerScorePrepared && pending.result.isTargetSpeaker !== false &&
       pending.result.speakerScore === undefined) {
@@ -2347,7 +2359,7 @@ export class AsrSession {
       // 离场后重放的句子还没重新确认目标，即使流式状态仍是"已确认"也要用收紧后的门限。
       pending.result.isTargetSpeaker = pending.result.speakerScore >=
         speakerFinalGateScore(pending.speakerVadThreshold,
-          pending.speakerVadTargetConfirmed && !this.svAwaitingTargetAfterDeparture);
+          this.speakerVadGateConfirmed(pending));
     }
     const speakerVadReject = shouldRejectSpeakerVadFinal(
       pending.speakerVadEnabled, pending.speakerVadRejectCurrent,
@@ -2356,10 +2368,12 @@ export class AsrSession {
       // 分数与门限一起落日志：精度评测要看机主最低分和非机主最高分离门限各有多远，
       // 只有 reject 结果看不出余量。
       const gateScore = speakerFinalGateScore(pending.speakerVadThreshold,
-        pending.speakerVadTargetConfirmed && !this.svAwaitingTargetAfterDeparture);
+        this.speakerVadGateConfirmed(pending));
       Logger.metric(`kind=SPEAKER_FINAL_GATE sessionId=${this.sessionId} ` +
         `isLast=${pending.result.isLast} reject=${speakerVadReject} ` +
         `targetConfirmed=${pending.speakerVadTargetConfirmed} ` +
+        `bestWindow=${pending.speakerVadBestTargetScore === undefined ? 'none' :
+          pending.speakerVadBestTargetScore.toFixed(3)} ` +
         `rejectCurrent=${pending.speakerVadRejectCurrent} hasEvidence=${pending.hasEvidence} ` +
         `score=${pending.result.speakerScore === undefined ? 'none' :
           pending.result.speakerScore.toFixed(3)} gateScore=${gateScore.toFixed(3)} ` +
@@ -2389,6 +2403,7 @@ export class AsrSession {
     } else {
       // 真正发布了一条机主 final，才认为换人后的重放段重新确认了目标。
       this.svAwaitingTargetAfterDeparture = false;
+      this.svTargetPublishedInSession = true;
       if (!this.callbackGate.invoke((): void => {
         this.callback.onFinal?.(pending.result.text, pending.result.confidence);
       })) return;
@@ -3602,6 +3617,7 @@ export class AsrSession {
     this.svEndpointReady = false;
     this.svSilentDeparturePending = false;
     this.svTargetConfirmed = false;
+    this.svBestTargetScore = undefined;
     this.svBelowCount = 0;
     this.svRejectCurrentUtterance = this.svAwaitingTargetAfterDeparture;
     this.lastSpeakerVadScore = undefined;
@@ -3792,6 +3808,7 @@ export class AsrSession {
 
   private syncSpeakerTurnState(finalizer: SpeakerTurnFinalizer): void {
     this.svTargetConfirmed = finalizer.isTargetConfirmed();
+    this.svBestTargetScore = finalizer.bestTargetScore();
     // 不在这里清 svAwaitingTargetAfterDeparture：finalizer 的 targetSeen 是粘性的，
     // 切分后第一窗若含机主尾巴就会立刻"重新确认"，把待确认状态冲掉，重放段又按宽松门限放行。
     this.svBelowCount = finalizer.consecutiveLowScores();

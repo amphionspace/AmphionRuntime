@@ -71,6 +71,8 @@ export class PendingSpeakerFinal {
   speakerVadThreshold: number;
   speakerVadRejectCurrent: boolean;
   speakerVadTargetConfirmed: boolean;
+  /** 本句里达到门限的窗里的最高分，见 speakerStreamingConfirmCounts（缺陷 #87）。 */
+  speakerVadBestTargetScore?: number;
   speakerVadLastScore?: number;
   hasEvidence: boolean;
 
@@ -79,7 +81,8 @@ export class PendingSpeakerFinal {
     utteranceDurationMs: number, firstPartialLatencyMs: number,
     utteranceStartedMs: number, pcmBytesAccepted: number, speakerScorePrepared: boolean,
     speakerVadEnabled: boolean, speakerVadThreshold: number, speakerVadRejectCurrent: boolean,
-    speakerVadTargetConfirmed: boolean, speakerVadLastScore: number | undefined,
+    speakerVadTargetConfirmed: boolean, speakerVadBestTargetScore: number | undefined,
+    speakerVadLastScore: number | undefined,
     hasEvidence: boolean) {
     this.result = result;
     this.samples = samples;
@@ -96,6 +99,7 @@ export class PendingSpeakerFinal {
     this.speakerVadThreshold = speakerVadThreshold;
     this.speakerVadRejectCurrent = speakerVadRejectCurrent;
     this.speakerVadTargetConfirmed = speakerVadTargetConfirmed;
+    this.speakerVadBestTargetScore = speakerVadBestTargetScore;
     this.speakerVadLastScore = speakerVadLastScore;
     this.hasEvidence = hasEvidence;
   }

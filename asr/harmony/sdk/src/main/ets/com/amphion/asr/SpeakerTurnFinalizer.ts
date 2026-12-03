@@ -37,6 +37,33 @@ export function speakerFinalGateScore(threshold: number, targetConfirmed: boolea
     Math.max(threshold, UNCONFIRMED_SPEAKER_FINAL_MIN_SCORE);
 }
 
+/**
+ * 这一句的流式"已确认"能不能把 final 门限降回调用方阈值（缺陷 #87）。
+ *
+ * 旁人接话时只要**一个** 1.5 s 窗擦过 0.35，流式机就判 target-confirmed，final 门限随之从
+ * 实测下沿 0.45 掉回 0.35，于是 0.37~0.41 的整句分被当成机主发布。自造难样本真机实测
+ * （机主注册用说话人 B，非机主是民警 A）：
+ *
+ * | 用例 | 非机主窗（1.5 s） | 窗 max | 整句分 | 现行 | 本规则 |
+ * | --- | --- | ---: | ---: | --- | --- |
+ * | 机主 → 2.5 s → 非机主 1.57 s | 0.43 0.32 0.42 0.32 0.26 | 0.43 | 0.394 | 发布 | 拒绝 |
+ * | 机主 → 2.5 s → 非机主 5.04 s | 0.37 0.41 0.34 0.17 … | 0.41 | 0.366 | 发布 | 拒绝 |
+ * | 机主自己各句 | 0.43~0.78 | 0.71~0.78 | 0.745~0.819 | 发布 | 发布 |
+ *
+ * 所以：**本会话已经发布过机主 final 之后**，流式确认必须有窗达到
+ * [UNCONFIRMED_SPEAKER_FINAL_MIN_SCORE] 才算数；只靠擦线窗确认的句子仍按未确认门限判。
+ *
+ * 为什么限定"已发布过机主 final 之后"：会话开头的机主短指令（约 1 秒的"OKOK"）窗分与整句分
+ * 都压在 0.44 附近（缺陷 #97），那一条必须保留 0.35 这条路，否则按住说话又会无输出。代价是
+ * "整场只有旁人说话"这一种会话仍可能漏出（自造 h5：窗 max 0.44、整句 0.408 发布），已记录。
+ */
+export function speakerStreamingConfirmCounts(targetConfirmed: boolean,
+  targetPublishedInSession: boolean, bestTargetScore: number | undefined): boolean {
+  if (!targetConfirmed) return false;
+  if (!targetPublishedInSession) return true;
+  return bestTargetScore !== undefined && bestTargetScore >= UNCONFIRMED_SPEAKER_FINAL_MIN_SCORE;
+}
+
 export class SpeakerTurnSegment {
   startSample: number;
   endSample: number;
@@ -94,6 +121,7 @@ export class SpeakerTurnFinalizer {
   private rejectBeforeTarget: boolean = false;
   private latestScore?: number;
   private lastTargetScore?: number;
+  private maxTargetScore?: number;
   private resolutionReason: string = 'not-resolved';
   private pendingCandidatePrefixEndSample: number = -1;
 
@@ -143,6 +171,9 @@ export class SpeakerTurnFinalizer {
       this.belowCount = 0;
       this.lastTargetEndSample = end;
       this.lastTargetScore = score;
+      if (this.maxTargetScore === undefined || score > this.maxTargetScore) {
+        this.maxTargetScore = score;
+      }
       this.firstBelowEndSample = -1;
       this.departureSeen = false;
       this.speechBearingLowScore = false;
@@ -168,6 +199,8 @@ export class SpeakerTurnFinalizer {
   }
 
   isTargetConfirmed(): boolean { return this.targetSeen; }
+  /** 本句里达到门限的窗里的最高分；从未确认过时为 undefined。见 speakerStreamingConfirmCounts。 */
+  bestTargetScore(): number | undefined { return this.maxTargetScore; }
   shouldRejectCurrent(): boolean { return this.rejectBeforeTarget; }
   lastScore(): number | undefined { return this.latestScore; }
   consecutiveLowScores(): number { return this.belowCount; }
@@ -545,6 +578,7 @@ export class SpeakerTurnFinalizer {
     this.rejectBeforeTarget = false;
     this.latestScore = undefined;
     this.lastTargetScore = undefined;
+    this.maxTargetScore = undefined;
     this.resolutionReason = 'not-resolved';
     this.pendingCandidatePrefixEndSample = -1;
   }

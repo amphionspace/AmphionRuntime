@@ -29,6 +29,25 @@ internal fun speakerFinalGateScore(threshold: Float, targetConfirmed: Boolean): 
     if (targetConfirmed) threshold else max(threshold, UNCONFIRMED_SPEAKER_FINAL_MIN_SCORE)
 
 /**
+ * 这一句的流式"已确认"能不能把 final 门限降回调用方阈值（缺陷 #87）。
+ *
+ * 定参与实测依据见鸿蒙 `speakerStreamingConfirmCounts` 的注释：旁人接话时只要一个 1.5 s 窗擦过
+ * 0.35，流式机就判已确认，final 门限随之从实测下沿 0.45 掉回 0.35，0.37~0.41 的整句分就被当成
+ * 机主发布（自造难样本真机实测非机主窗 max 0.41~0.44、整句 0.366~0.408，机主窗 max 0.71~0.78）。
+ * 限定"本会话已发布过机主 final 之后"才收紧，是为了保住会话开头约 1 秒的机主短指令（缺陷 #97，
+ * 窗分与整句分都压在 0.44 附近）。
+ */
+internal fun speakerStreamingConfirmCounts(
+    targetConfirmed: Boolean,
+    targetPublishedInSession: Boolean,
+    bestTargetScore: Float?,
+): Boolean {
+    if (!targetConfirmed) return false
+    if (!targetPublishedInSession) return true
+    return bestTargetScore != null && bestTargetScore >= UNCONFIRMED_SPEAKER_FINAL_MIN_SCORE
+}
+
+/**
  * 收尾切片门：切片只有一两秒，落在实测空带那一段，所以一律按实测下沿判离场。
  *
  * 判错（把机主自己的尾巴当成换人）的代价是机主尾部被保守切点截掉几个字；判漏的代价是把别人的话
@@ -102,6 +121,7 @@ internal class SpeakerTurnFinalizer(
     private var rejectBeforeTarget = false
     private var latestScore: Float? = null
     private var lastTargetScore: Float? = null
+    private var maxTargetScore: Float? = null
     private var resolutionReason = "not-resolved"
     private var pendingCandidatePrefixEndSample = -1
     // 到达侧（非机主 → 机主）证据：目标确认之前带语音的低分窗口数，以及确认窗口的起点。
@@ -147,6 +167,8 @@ internal class SpeakerTurnFinalizer(
             belowCount = 0
             lastTargetEndSample = end
             lastTargetScore = score
+            val best = maxTargetScore
+            if (best == null || score > best) maxTargetScore = score
             firstBelowEndSample = -1
             departureSeen = false
             speechBearingLowScore = false
@@ -172,6 +194,9 @@ internal class SpeakerTurnFinalizer(
     }
 
     fun isTargetConfirmed(): Boolean = targetSeen
+
+    /** 本句里达到门限的窗里的最高分；从未确认过时为 null。见 [speakerStreamingConfirmCounts]。 */
+    fun bestTargetScore(): Float? = maxTargetScore
     fun shouldRejectCurrent(): Boolean = rejectBeforeTarget
     fun lastScore(): Float? = latestScore
     fun consecutiveLowScores(): Int = belowCount
@@ -520,6 +545,7 @@ internal class SpeakerTurnFinalizer(
         rejectBeforeTarget = false
         latestScore = null
         lastTargetScore = null
+        maxTargetScore = null
         resolutionReason = "not-resolved"
         pendingCandidatePrefixEndSample = -1
         preTargetSpeechLowHops = 0

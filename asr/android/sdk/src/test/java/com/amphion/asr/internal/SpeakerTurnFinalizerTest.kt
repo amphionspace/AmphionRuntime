@@ -265,6 +265,36 @@ class SpeakerTurnFinalizerTest {
     }
 
     @Test
+    fun streamingConfirmNeedsTheFloorOnceTheTargetWasPublished() {
+        // 缺陷 #87：旁人接话时一个擦线窗就让流式机判已确认，final 门限从 0.45 掉回 0.35，
+        // 真机实测非机主整句 0.366~0.408 被当机主发布（窗 max 0.41~0.44）。
+        assertEquals(false, speakerStreamingConfirmCounts(false, true, 0.9f))
+        // 会话还没发布过机主 final：保持原行为，保住约 1 秒的机主短指令（缺陷 #97）。
+        assertEquals(true, speakerStreamingConfirmCounts(true, false, 0.38f))
+        assertEquals(true, speakerStreamingConfirmCounts(true, false, null))
+        // 已发布过机主 final：擦线窗不算确认。
+        assertEquals(false, speakerStreamingConfirmCounts(true, true, 0.43f))
+        assertEquals(false, speakerStreamingConfirmCounts(true, true, 0.44f))
+        // 机主自己的句子窗 max 0.71~0.78，照常算确认。
+        assertEquals(true, speakerStreamingConfirmCounts(true, true, 0.45f))
+        assertEquals(true, speakerStreamingConfirmCounts(true, true, 0.71f))
+    }
+
+    @Test
+    fun finalizerReportsTheBestConfirmingWindow() {
+        val finalizer = SpeakerTurnFinalizer(24_000, 8_000, 3_200, 2, 480_000)
+        assertEquals(null, finalizer.bestTargetScore())
+        finalizer.observeScore(8_000, 0.36f, 0.35f, true)
+        assertEquals(0.36f, finalizer.bestTargetScore())
+        finalizer.observeScore(16_000, 0.44f, 0.35f, true)
+        assertEquals(0.44f, finalizer.bestTargetScore())
+        finalizer.observeScore(24_000, 0.31f, 0.35f, true)
+        assertEquals(0.44f, finalizer.bestTargetScore())
+        finalizer.reset()
+        assertEquals(null, finalizer.bestTargetScore())
+    }
+
+    @Test
     fun confirmedUtteranceKeepsTheCallerThreshold() {
         assertEquals(0.35f, speakerFinalGateScore(0.35f, true))
         assertTrue(0.362f >= speakerFinalGateScore(0.35f, true))

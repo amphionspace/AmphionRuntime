@@ -105,6 +105,63 @@ class SpeakerIdentityAssignerTest {
     }
 
     @Test
+    fun longTurnInFloorBandWithoutOverlapOpensNewIdentity() {
+        // 真实录音里不同人的 CAM++ 余弦也会落进 [0.40, 0.50)（自造剧本实测新说话人首句
+        // 0.43~0.47）。换人是接话、与已有身份几乎不重叠，必须开新身份，否则两个人并成一个
+        // 角色（缺陷 #29 / #36）。
+        val assigner = SpeakerIdentityAssigner(maxSpeakers = 4)
+        assertEquals(0, assigner.assign(direction(1f, 0f, 0f), 3.0, 0.0, 3.0).identity)
+
+        val other = assigner.assign(direction(0.44f, 0.898f, 0f), 3.0, 3.5, 6.5)
+        assertEquals("不重叠的长段落在带里应开新身份", 1, other.identity)
+        assertEquals(0.0, other.confidence, 0.0)
+        assertEquals(2, assigner.identityCount())
+    }
+
+    @Test
+    fun overlappingTurnInFloorBandRejoinsNearestIdentity() {
+        // 同一个人被分割模型拆进两个槽位时两条轨道同时活跃（#77 实测重叠 100%）：这才是
+        // 并入带要救的情形，去掉它单人听写会没有"角色1"。
+        val assigner = SpeakerIdentityAssigner(maxSpeakers = 4)
+        assertEquals(0, assigner.assign(direction(1f, 0f, 0f), 3.0, 0.0, 3.0).identity)
+
+        val split = assigner.assign(direction(0.44f, 0.898f, 0f), 3.0, 0.5, 3.5)
+        assertEquals("重叠超过一半的段应并入最相近身份", 0, split.identity)
+        assertTrue("并入时报余弦相似度", split.confidence > 0.4 && split.confidence < 0.5)
+        assertEquals(1, assigner.identityCount())
+    }
+
+    @Test
+    fun sameSlotContinuationRejoinsTheIdentityHoldingThePreviousChunk() {
+        // Sortformer 轨道按 9.92 s 块切开，一个人连续说话会被切成同槽位、首尾相接、互不重叠的
+        // 相邻段（客户 #36 会议录音实测对前一段只打 0.407、重叠 0），那也是同人被拆。
+        val assigner = SpeakerIdentityAssigner(maxSpeakers = 4)
+        assertEquals(0, assigner.assign(direction(1f, 0f, 0f), 9.92, 0.0, 9.92, 0).identity)
+
+        val next = assigner.assign(direction(0.44f, 0.898f, 0f), 9.92, 9.92, 19.84, 0)
+        assertEquals("同槽位首尾相接应并回前一段的身份", 0, next.identity)
+        assertEquals(1, assigner.identityCount())
+    }
+
+    @Test
+    fun aDifferentSlotAtTheSameBoundaryStillOpensANewIdentity() {
+        // 换槽位意味着分割模型认为换了人，不走续接。
+        val assigner = SpeakerIdentityAssigner(maxSpeakers = 4)
+        assertEquals(0, assigner.assign(direction(1f, 0f, 0f), 9.92, 0.0, 9.92, 0).identity)
+        assertEquals(1, assigner.assign(direction(0.44f, 0.898f, 0f), 9.92, 9.92, 19.84, 1).identity)
+        assertEquals(2, assigner.identityCount())
+    }
+
+    @Test
+    fun shortTurnInFloorBandSkipsTheOverlapRequirement() {
+        // 不足 1 秒的段嵌入本就不可靠，让它独自开一个角色的代价高于并错。
+        val assigner = SpeakerIdentityAssigner(maxSpeakers = 4)
+        assertEquals(0, assigner.assign(direction(1f, 0f, 0f), 3.0, 0.0, 3.0).identity)
+        assertEquals(0, assigner.assign(direction(0.44f, 0.898f, 0f), 0.9, 10.0, 10.9).identity)
+        assertEquals(1, assigner.identityCount())
+    }
+
+    @Test
     fun zeroVectorIsLeftUnassignedWithoutCrashing() {
         val assigner = SpeakerIdentityAssigner(maxSpeakers = 4)
         val zero = assigner.assign(FloatArray(192), 3.0)

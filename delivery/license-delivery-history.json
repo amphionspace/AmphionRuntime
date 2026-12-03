@@ -581,6 +581,95 @@
       "operator": "momo",
       "deliveredAt": "2026-11-27",
       "status": "delivered"
+    },
+    {
+      "requestId": "REQ-TEST-OFFLINE-20261201-001",
+      "licenseId": "LIC-TEST-OFFLINE-20261201-001",
+      "deliveryId": "DEL-TEST-OFFLINE-20261201-001",
+      "customerId": "test",
+      "projectId": "offline-test",
+      "previousLicenseId": "LIC-TEST-OFFLINE-20261109-001",
+      "snSetId": "SNSET-9D58CEF4C4B54BF6890D22001778160D",
+      "uniqueSnCount": 89,
+      "policy": {
+        "features": [
+          "ASR",
+          "TTS"
+        ],
+        "sdkMajor": 1,
+        "installTier": "",
+        "applicationRecord": {
+          "mode": "none"
+        },
+        "certificateBinding": {
+          "mode": "none"
+        },
+        "runtimeExpiry": {
+          "mode": "perpetual"
+        },
+        "maintenance": {
+          "mode": "unlimited"
+        },
+        "deviceBinding": "required"
+      },
+      "artifact": "DEL-TEST-OFFLINE-20261201-001.zip",
+      "artifactSha256": "bdf6fd72a912e377add8a1cb19df7e19bc036b3893253dcbfba04ce7a09a1a66",
+      "artifactSizeBytes": 7839,
+      "licenseSha256": "3cf19789739cfeba939bf6c359cf6a48e352e2b9fc11926ed43b42556bb5783e",
+      "planSha256": "818350c09ad96154d4842740fcc29138b786b99ef74abc1a1ef16d843d0cd7c0",
+      "planReceiptSha256": "0437547062cdec73725dc56a43dcbd45f5cfed80a9a7dd0130d893aed2ad2c52",
+      "issuanceReceiptSha256": "dd45f10a394277c46b108483cc33044412f5ba90de5ba441eef34e3f328f3f0d",
+      "verificationReceiptSha256": "3f8be7c4431ee4d270353a453a58a46afa9f4c07e9168fde3fe40ebf806c6131",
+      "toolCommit": "f51e9955719a197aa264f8a996b486a407f2d34a",
+      "issueOperator": "momo",
+      "verifyOperator": "momo",
+      "operator": "momo",
+      "deliveredAt": "2026-12-01",
+      "status": "delivered"
+    },
+    {
+      "requestId": "REQ-TEST-OFFLINE-20261201-ASR-ONLY-001",
+      "licenseId": "LIC-TEST-OFFLINE-20261201-ASR-ONLY-001",
+      "deliveryId": "DEL-TEST-OFFLINE-20261201-ASR-ONLY-001",
+      "customerId": "test",
+      "projectId": "offline-test",
+      "previousLicenseId": null,
+      "snSetId": "SNSET-7AF4A21FE2F14982A556A3EE2BCFCD2C",
+      "uniqueSnCount": 8,
+      "policy": {
+        "features": [
+          "ASR"
+        ],
+        "sdkMajor": 1,
+        "installTier": "",
+        "applicationRecord": {
+          "mode": "none"
+        },
+        "certificateBinding": {
+          "mode": "none"
+        },
+        "runtimeExpiry": {
+          "mode": "perpetual"
+        },
+        "maintenance": {
+          "mode": "unlimited"
+        },
+        "deviceBinding": "required"
+      },
+      "artifact": "DEL-TEST-OFFLINE-20261201-ASR-ONLY-001.zip",
+      "artifactSha256": "78d22448bf17b28393837ac941d419874466fabf338154b407e57e8bb4ac799f",
+      "artifactSizeBytes": 3753,
+      "licenseSha256": "045ed4d1c274c36e2b8103dd24196e36a80baa977e05b3963da8de12333166b0",
+      "planSha256": "ab42c4774ff05265176bfe9d3a1e70f57e65dcae199639575759e6cd3c22a701",
+      "planReceiptSha256": "18a85fd49509c2900ea13508fd9095bcab8f8e6ea6a65ee50f181e5842e5badd",
+      "issuanceReceiptSha256": "ad54af50d056cdc06f10aa7143f287da44cbf65aeea694a7b4a9b7baee6a561f",
+      "verificationReceiptSha256": "697741bcdb1dc560ac7a5529b17ebba7ee2d31f5be1405cd1deaf72e137b86eb",
+      "toolCommit": "edbed6377e67f07da08b80e64d19ca488e18391f",
+      "issueOperator": "momo",
+      "verifyOperator": "momo",
+      "operator": "momo",
+      "deliveredAt": "2026-12-01",
+      "status": "delivered"
     }
   ]
 }

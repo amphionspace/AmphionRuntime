@@ -114,6 +114,8 @@ internal class SessionImpl(
 
     /** speaker vad 状态：当前 speech 段内是否已经确认目标人出现。 */
     private var svTargetConfirmed = false
+    /** 本句里达到门限的窗里的最高分，见 [speakerStreamingConfirmCounts]（缺陷 #87）。 */
+    private var svBestTargetScore: Float? = null
 
     /** speaker vad 状态：目标人确认后，连续低于阈值的窗口数量。 */
     private var svBelowCount = 0
@@ -1308,7 +1310,9 @@ internal class SessionImpl(
                     // 收紧后的未确认门限；否则 0.352 这种非机主分数会擦着调用方阈值 0.35 过线。
                     val gate = speakerFinalGateScore(
                         threshold,
-                        svTargetConfirmed && !svAwaitingTargetAfterDeparture,
+                        !svAwaitingTargetAfterDeparture && speakerStreamingConfirmCounts(
+                            svTargetConfirmed, svTargetPublishedInSession, svBestTargetScore,
+                        ),
                     )
                     prepared = terminal.copy(speakerScore = score, isTargetSpeaker = score >= gate)
                 }
@@ -1648,6 +1652,7 @@ internal class SessionImpl(
 
     private fun syncSpeakerTurnState(finalizer: SpeakerTurnFinalizer) {
         svTargetConfirmed = finalizer.isTargetConfirmed()
+        svBestTargetScore = finalizer.bestTargetScore()
         // 不在这里清 svAwaitingTargetAfterDeparture：finalizer 的 targetSeen 是粘性的，
         // 切分后第一窗若含机主尾巴就会立刻"重新确认"，把待确认状态冲掉，重放段又按 0.35 放行。
         svBelowCount = finalizer.consecutiveLowScores()
@@ -1960,6 +1965,7 @@ internal class SessionImpl(
         svContextWaitStartedSample = -1
         svTurnBufferStartSample = publicSamplesFed
         svTargetConfirmed = false
+        svBestTargetScore = null
         svBelowCount = 0
         svRejectCurrentUtterance = svAwaitingTargetAfterDeparture
         svLastScore = null

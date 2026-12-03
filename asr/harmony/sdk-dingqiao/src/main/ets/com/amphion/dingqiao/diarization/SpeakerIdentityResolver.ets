@@ -115,7 +115,8 @@ export class SpeakerIdentityResolver {
         this.deferred += 1;
         continue;
       }
-      const decision = this.assigner.assign(embedding, (track[1] - track[0]) / 1000);
+      const decision = this.assigner.assign(embedding, (track[1] - track[0]) / 1000,
+        track[0] / 1000, track[1] / 1000, track[2]);
       identities[index] = decision.identity;
     }
     return identities;
@@ -134,7 +135,8 @@ export class SpeakerIdentityResolver {
         remaining.push(item);
         continue;
       }
-      const decision = this.assigner.assign(item.embedding, (item.track[1] - item.track[0]) / 1000);
+      const decision = this.assigner.assign(item.embedding, (item.track[1] - item.track[0]) / 1000,
+        item.track[0] / 1000, item.track[1] / 1000, item.track[2]);
       item.track[3] = decision.identity;
       assigned += 1;
     }

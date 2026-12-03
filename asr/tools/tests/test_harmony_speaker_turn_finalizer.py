@@ -54,7 +54,7 @@ class HarmonySpeakerTurnFinalizerTest(unittest.TestCase):
             f"""
             import assert from 'node:assert/strict';
             import {{ SpeakerTurnFinalizer, SpeakerTurnSegment, shouldRejectSpeakerVadFinal,
-              speakerFinalGateScore }} from {FINALIZER.as_uri()!r};
+              speakerFinalGateScore, speakerStreamingConfirmCounts }} from {FINALIZER.as_uri()!r};
             {body}
             """
         )
@@ -281,9 +281,50 @@ class HarmonySpeakerTurnFinalizerTest(unittest.TestCase):
             "speakerFinalGateScore(pending.speakerVadThreshold,",
             delivery,
         )
-        self.assertIn(
-            "pending.speakerVadTargetConfirmed && !this.svAwaitingTargetAfterDeparture",
-            delivery,
+        self.assertIn("this.speakerVadGateConfirmed(pending)", delivery)
+        gate = source.split("private speakerVadGateConfirmed", 1)[1].split("\n  }", 1)[0]
+        self.assertIn("this.svAwaitingTargetAfterDeparture", gate)
+        self.assertIn("speakerStreamingConfirmCounts", gate)
+        self.assertIn("this.svTargetPublishedInSession", gate)
+
+    def test_streaming_confirm_needs_the_floor_once_the_target_was_published(self) -> None:
+        """旁人接话时一个擦线窗就把 final 门限拉回 0.35（缺陷 #87）。
+
+        自造难样本真机实测：非机主窗 max 0.41~0.44、整句 0.366~0.408 被当机主发布；
+        机主自己各句窗 max 0.71~0.78。所以本会话已发布过机主 final 之后，流式确认必须有窗
+        达到 0.45 才算数。会话开头不收紧，保住约 1 秒的机主短指令（缺陷 #97）。
+        """
+        self.run_finalizer(
+            """
+            // 从未确认：与原来一样，走未确认门限。
+            assert.equal(speakerStreamingConfirmCounts(false, true, 0.9), false);
+            // 会话还没发布过机主 final：保持 0.35 这条路（缺陷 #97 的短指令）。
+            assert.equal(speakerStreamingConfirmCounts(true, false, 0.38), true);
+            assert.equal(speakerStreamingConfirmCounts(true, false, undefined), true);
+            // 已发布过机主 final：擦线窗不算确认，真机泄漏的 0.43 / 0.41 / 0.44 都在这一档。
+            assert.equal(speakerStreamingConfirmCounts(true, true, 0.43), false);
+            assert.equal(speakerStreamingConfirmCounts(true, true, 0.41), false);
+            assert.equal(speakerStreamingConfirmCounts(true, true, 0.44), false);
+            // 机主自己的句子窗 max 0.71~0.78，照常算确认。
+            assert.equal(speakerStreamingConfirmCounts(true, true, 0.45), true);
+            assert.equal(speakerStreamingConfirmCounts(true, true, 0.71), true);
+            """
+        )
+
+    def test_finalizer_reports_the_best_confirming_window(self) -> None:
+        self.run_finalizer(
+            """
+            const f = new SpeakerTurnFinalizer(24000, 8000, 3200, 2, 480000);
+            assert.equal(f.bestTargetScore(), undefined);
+            f.observeScore(8000, 0.36, 0.35, true);
+            assert.ok(Math.abs(f.bestTargetScore() - 0.36) < 1e-6);
+            f.observeScore(16000, 0.44, 0.35, true);
+            assert.ok(Math.abs(f.bestTargetScore() - 0.44) < 1e-6);
+            f.observeScore(24000, 0.31, 0.35, true);   // 低分窗不降低最高分
+            assert.ok(Math.abs(f.bestTargetScore() - 0.44) < 1e-6);
+            f.reset();
+            assert.equal(f.bestTargetScore(), undefined);
+            """
         )
 
     def test_runtime_scores_short_speech_before_the_speaker_vad_final_gate(self) -> None:
@@ -321,10 +362,11 @@ class HarmonySpeakerTurnFinalizerTest(unittest.TestCase):
             "speakerFinalGateScore(pending.speakerVadThreshold,",
             delivery,
         )
-        self.assertIn(
-            "pending.speakerVadTargetConfirmed && !this.svAwaitingTargetAfterDeparture",
-            delivery,
-        )
+        self.assertIn("this.speakerVadGateConfirmed(pending)", delivery)
+        gate = source.split("private speakerVadGateConfirmed", 1)[1].split("\n  }", 1)[0]
+        self.assertIn("this.svAwaitingTargetAfterDeparture", gate)
+        self.assertIn("speakerStreamingConfirmCounts", gate)
+        self.assertIn("this.svTargetPublishedInSession", gate)
         self.assertLess(
             delivery.index("this.applyTargetSpeaker"),
             delivery.index("shouldRejectSpeakerVadFinal"),

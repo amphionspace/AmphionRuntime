@@ -71,6 +71,9 @@ class SpeakerIdentityParityTest {
         val assigner = SpeakerIdentityAssigner(cap, threshold, minAssign, distinctFloor)
         var checked = 0
         for (block in blocks) {
+            val begin = block.substringBefore(',').trim().toDouble()
+            val end = scalar(block, "end")
+            val trackSlot = scalar(block, "slot").toInt()
             val duration = scalar(block, "duration")
             val embedding = numbers(block, "embedding")
             val expectedIdentity = scalar(block, "identity").toInt()
@@ -80,6 +83,9 @@ class SpeakerIdentityParityTest {
             val decision = assigner.assign(
                 FloatArray(embedding.size) { embedding[it].toFloat() },
                 duration,
+                begin,
+                end,
+                trackSlot,
             )
             assertEquals("第 $checked 段身份不一致", expectedIdentity, decision.identity)
             assertEquals("第 $checked 段 confidence 不一致", expectedConfidence, decision.confidence, 1e-4)
