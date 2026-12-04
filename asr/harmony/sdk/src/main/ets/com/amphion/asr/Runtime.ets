@@ -1791,21 +1791,45 @@ export class AsrSession {
     if (!this.speakerVadEnabled || finalizer === undefined) return false;
     const finishRecovery = finalizer.hasPendingFinishDeparture();
     const finishDiarization = finalizer.hasFinishDiarizationCandidate();
-    if (!finalizer.hasPendingDeparture() && !finishRecovery && !finishDiarization) return false;
-    return this.commitCleanSpeakerTurn(true, false, finishRecovery || finishDiarization);
+    if (!finalizer.hasPendingDeparture() && !finishRecovery && !finishDiarization) {
+      this.discardPreparedSpeakerTurnPrefix();
+      return false;
+    }
+    const committed = this.commitCleanSpeakerTurn(true, false, finishRecovery || finishDiarization);
+    if (!committed) this.discardPreparedSpeakerTurnPrefix();
+    return committed;
+  }
+
+  /**
+   * 收尾时把预解码前缀流上还在飞的任务等完。机主最后一个窗掉到 below 会异步起一条前缀预解码
+   * （72000 样本约 1.2 s），紧接着 finish：若不等它落定就发 complete，调用方在 complete 时会数到
+   * 这条流，而主流也因 svPrefixPreparationPending>0 暂不能释放（Mate 80 实测 M5 收尾 liveStreams=2，
+   * 3/3 轮）。等完后由调用方决定用掉（切分）或丢弃（fail-open / 无离场）。
+   */
+  private async settlePreparedSpeakerTurnPrefixAsync(): Promise<void> {
+    this.svPrefixExtensionFrozen = true;
+    while (this.svPreparedPrefixTask !== undefined) await this.svPreparedPrefixTask;
   }
 
   private async commitSpeakerTurnAtFinishAsync(): Promise<boolean> {
     if (!this.speakerVadEnabled) return false;
     if (!await this.drainSpeakerInferenceAsync()) return true;
+    await this.settlePreparedSpeakerTurnPrefixAsync();
+    if (this.callbackGate.isClosed()) return true;
     if (!this.speakerVadEnabled) return false;
     const finalizer = this.svTurnFinalizer;
     if (finalizer === undefined) return false;
     const finishRecovery = finalizer.hasPendingFinishDeparture();
     const finishDiarization = finalizer.hasFinishDiarizationCandidate();
-    if (!finalizer.hasPendingDeparture() && !finishRecovery && !finishDiarization) return false;
-    return await this.commitCleanSpeakerTurnAsync(
+    if (!finalizer.hasPendingDeparture() && !finishRecovery && !finishDiarization) {
+      this.discardPreparedSpeakerTurnPrefix();
+      return false;
+    }
+    const committed = await this.commitCleanSpeakerTurnAsync(
       true, false, finishRecovery || finishDiarization);
+    // 没切分（fail-open / fail-closed / 配置已重置）就不会再用这条前缀流：收尾前关掉，别留到 close()。
+    if (!committed && !this.callbackGate.isClosed()) this.discardPreparedSpeakerTurnPrefix();
+    return committed;
   }
 
   setTargetSpeaker(embedding: Float32Array): void {

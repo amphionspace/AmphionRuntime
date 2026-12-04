@@ -49,6 +49,18 @@ class HarmonySpeakerTurnPrefixFreezeTest(unittest.TestCase):
         self.assertIn("!this.svPrefixExtensionFrozen", deferred.split("this.extendSpeakerTurnPrefixPreparationAsync(finalizer)")[0],
                       "the deferred continuation must re-check the freeze before extending")
 
+    def test_finish_settles_and_discards_an_unused_prepared_prefix(self) -> None:
+        # Mate 80 M5 收尾实测 liveStreams=2：最后一个 below 窗起的预解码仍在飞，fail-open 没丢弃它。
+        finish = method_body(self.source, "commitSpeakerTurnAtFinishAsync")
+        self.assertIn("await this.settlePreparedSpeakerTurnPrefixAsync();", finish)
+        self.assertLess(finish.index("settlePreparedSpeakerTurnPrefixAsync"), finish.index("commitCleanSpeakerTurnAsync"))
+        self.assertIn("if (!committed && !this.callbackGate.isClosed()) this.discardPreparedSpeakerTurnPrefix();", finish)
+        settle = method_body(self.source, "settlePreparedSpeakerTurnPrefixAsync")
+        self.assertIn("this.svPrefixExtensionFrozen = true;", settle)
+        self.assertRegex(settle, r"while \(this\.svPreparedPrefixTask !== undefined\) await this\.svPreparedPrefixTask;")
+        sync_finish = method_body(self.source, "commitSpeakerTurnAtFinish")
+        self.assertIn("if (!committed) this.discardPreparedSpeakerTurnPrefix();", sync_finish)
+
     def test_freeze_is_released_for_the_next_preparation_cycle(self) -> None:
         start = method_body(self.source, "startSpeakerTurnPrefixPreparationAsync")
         discard = method_body(self.source, "discardPreparedSpeakerTurnPrefix")

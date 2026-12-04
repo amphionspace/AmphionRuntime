@@ -10,6 +10,13 @@
   0.3.30/0.3.31 同受影响。建议用客户 `M1~M5-鸿蒙VR-机主极简` 五条按 tap-vad / vadBegin 5000 / vadEnd 1600 / short /
   speakerVad 0.35 连跑 ≥3 轮验收，并观察 `liveStreams=0`（11-13 记录的"5 次 rejected 重启残留 2 条原生流"疑为同根）。
   公开接口与回调顺序不变；安卓为同步单线程解码，无此路径。
+  **真机验收（Mate 80 VYG-AL30，客户 M1~M5 + 1201 注册，speaker-vad-turn 载体，short/vadEnd 1600/阈值 0.35/verification）**：
+  修前 0.3.31 三轮 M5 收尾 `liveStreams=2`（3/3），修后三轮 `liveStreams=0`（3/3），六轮均无崩溃（headless 载体
+  没有复现出客户 BatchTest 页的 SIGSEGV，时序型竞争以代码路径与原生流计数为验收依据）；五条识别文本修前修后逐字相同。
+- **机主识别：收尾前等预解码前缀流落定并丢弃未用到的前缀流**（同一问题的第二处）：机主最后一个窗掉到 below 会异步起一条
+  前缀预解码（约 1.2 s），紧接着 finish 时收尾解析 fail-open 却不丢弃它，预解码仍在飞、主流因 `svPrefixPreparationPending>0`
+  暂不释放，调用方在 complete 时数到 2 条原生流（11-13 记录的"5 次 rejected 重启后残留 2 条原生流"即此）。现在
+  `commitSpeakerTurnAtFinishAsync` 先冻结扩展并等前缀任务落定，未切分则立即丢弃；同步路径同样丢弃。
 
 ## 0.3.31 - 2026-12-03（角色归属并入带、机主句末旁人内容、静音期 VAD 证据下沿）
 
