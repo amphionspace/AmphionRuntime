@@ -308,6 +308,45 @@ class SpeakerTurnFinalizerTest {
     }
 
     @Test
+    fun finishSliceGateFollowsTheOwnersOwnLowestWindowWhenItIsBelowTheFloor() {
+        // 2026-12-04 客户安卓 VR 语料：机主确认窗最低 0.412 / 0.418 / 0.408，收尾切片 0.450 / 0.419 / 0.426。
+        assertEquals(0.362f, speakerFinishSliceGateScore(0.35f, 0.412f), 1e-6f)
+        assertEquals(0.368f, speakerFinishSliceGateScore(0.35f, 0.418f), 1e-6f)
+        assertEquals(0.358f, speakerFinishSliceGateScore(0.35f, 0.408f), 1e-6f)
+        assertTrue(0.450f >= speakerFinishSliceGateScore(0.35f, 0.412f))
+        assertTrue(0.419f >= speakerFinishSliceGateScore(0.35f, 0.418f))
+        assertTrue(0.426f >= speakerFinishSliceGateScore(0.35f, 0.408f))
+    }
+
+    @Test
+    fun finishSliceGateKeepsTheMeasuredFloorWhileTheOwnerScoresAboveIt() {
+        // 标定场景（机主窗 ≥ 0.525）原样保留：非机主首句 0.445 仍被收尾切片拦住。
+        assertEquals(0.45f, speakerFinishSliceGateScore(0.35f, 0.525f))
+        assertEquals(0.45f, speakerFinishSliceGateScore(0.35f, 0.45f))
+        assertEquals(0.45f, speakerFinishSliceGateScore(0.35f, null))
+        // 下移后仍不低于调用方阈值。
+        assertEquals(0.40f, speakerFinishSliceGateScore(0.40f, 0.41f))
+        assertEquals(0.60f, speakerFinishSliceGateScore(0.60f, 0.41f))
+    }
+
+    @Test
+    fun finalizerTracksTheLowestConfirmedTargetWindow() {
+        val finalizer = SpeakerTurnFinalizer(1_000, 1_000, 200, 2, 10_000)
+        finalizer.accept(squareWave(3_600, 2_000, 2_200))
+        assertNull(finalizer.lowestTargetScore())
+        finalizer.observeScore(1_000, 0.412f, 0.35f)
+        finalizer.observeScore(1_500, 0.563f, 0.35f)
+        finalizer.observeScore(2_000, 0.30f, 0.35f) // 低于门限的窗不算机主窗
+        assertEquals(0.412f, finalizer.lowestTargetScore())
+        assertEquals(0.563f, finalizer.bestTargetScore())
+        // 客户 0011：切片 0.450 对门 0.362 → 不是离场，整句照常发布。
+        val gate = speakerFinishSliceGateScore(0.35f, finalizer.lowestTargetScore())
+        assertEquals(false, finalizer.observeFinishSlice(0.450f, gate))
+        finalizer.reset()
+        assertNull(finalizer.lowestTargetScore())
+    }
+
+    @Test
     fun finishSliceUsesTheMeasuredFloorEvenAfterConfirmation() {
         // 真机 turn-05：收尾那 1.2 s 切片打 0.445，高于默认阈值 0.35，离场没被认定。
         assertEquals(0.45f, speakerFinishSliceGateScore(0.35f))

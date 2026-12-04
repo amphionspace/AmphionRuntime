@@ -54,7 +54,28 @@ internal fun speakerStreamingConfirmCounts(
  * 录成机主的。实测机主短句最低 0.525，离这条线还有余量。
  */
 internal fun speakerFinishSliceGateScore(threshold: Float): Float =
-    max(threshold, UNCONFIRMED_SPEAKER_FINAL_MIN_SCORE)
+    speakerFinishSliceGateScore(threshold, null)
+
+/**
+ * 收尾切片门按本会话机主自己的确认窗下移（2026-12-04 客户安卓 VR 语料）。
+ *
+ * 0.45 下沿是在"注册音与测试音同一会话"上标定的（机主短句最低 0.525）。客户跨采集路径注册
+ * （VR 采集、隔日注册）时机主整句只有 0.41~0.58，确认窗最低 0.408~0.418，句尾 1.2 s 切片 0.42~0.45
+ * 必然落在 0.45 之下，被当成换人：保守前缀切在语音中间，后缀整段被拒，"选择第一条"只剩"选"甚至
+ * 全丢。鸿蒙没有这条收尾切片检查，同一音频走 0.35 整句门直接放行。
+ *
+ * 规则：机主确认窗从未低于 0.45 时门限不变（标定场景原样保留 fdc524ed 拦非机主首句的能力）；
+ * 一旦本会话机主自己的确认窗已低于 0.45，"机主最低分"就比固定下沿更可信，门限改为
+ * 该最低分再留 [FINISH_SLICE_OWNER_MARGIN] 余量，仍不低于调用方阈值。
+ */
+internal fun speakerFinishSliceGateScore(threshold: Float, lowestTargetScore: Float?): Float {
+    val floor = UNCONFIRMED_SPEAKER_FINAL_MIN_SCORE
+    if (lowestTargetScore == null || lowestTargetScore >= floor) return max(threshold, floor)
+    return max(threshold, lowestTargetScore - FINISH_SLICE_OWNER_MARGIN)
+}
+
+/** 收尾切片门相对本会话机主最低确认窗的余量；客户三条语料切片比最低确认窗高 0.001~0.04。 */
+internal const val FINISH_SLICE_OWNER_MARGIN = 0.05f
 
 /**
  * Speaker VAD score state after one trailing-window score. Mirrors the Harmony
@@ -122,6 +143,7 @@ internal class SpeakerTurnFinalizer(
     private var latestScore: Float? = null
     private var lastTargetScore: Float? = null
     private var maxTargetScore: Float? = null
+    private var minTargetScore: Float? = null
     private var resolutionReason = "not-resolved"
     private var pendingCandidatePrefixEndSample = -1
     // 到达侧（非机主 → 机主）证据：目标确认之前带语音的低分窗口数，以及确认窗口的起点。
@@ -169,6 +191,8 @@ internal class SpeakerTurnFinalizer(
             lastTargetScore = score
             val best = maxTargetScore
             if (best == null || score > best) maxTargetScore = score
+            val lowest = minTargetScore
+            if (lowest == null || score < lowest) minTargetScore = score
             firstBelowEndSample = -1
             departureSeen = false
             speechBearingLowScore = false
@@ -197,6 +221,9 @@ internal class SpeakerTurnFinalizer(
 
     /** 本句里达到门限的窗里的最高分；从未确认过时为 null。见 [speakerStreamingConfirmCounts]。 */
     fun bestTargetScore(): Float? = maxTargetScore
+
+    /** 本句里达到门限的窗里的最低分；从未确认过时为 null。见 [speakerFinishSliceGateScore]。 */
+    fun lowestTargetScore(): Float? = minTargetScore
     fun shouldRejectCurrent(): Boolean = rejectBeforeTarget
     fun lastScore(): Float? = latestScore
     fun consecutiveLowScores(): Int = belowCount
@@ -546,6 +573,7 @@ internal class SpeakerTurnFinalizer(
         latestScore = null
         lastTargetScore = null
         maxTargetScore = null
+        minTargetScore = null
         resolutionReason = "not-resolved"
         pendingCandidatePrefixEndSample = -1
         preTargetSpeechLowHops = 0

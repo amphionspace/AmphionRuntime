@@ -1574,7 +1574,9 @@ internal class SessionImpl(
         // 收尾切片只有 1.2 s，正落在实测空带那一段：机主自己的短句最低 0.525，非机主最高 0.459。
         // 所以这里按实测下沿判离场，而不是只按配置阈值；判错的代价是机主尾部被保守切点截掉，
         // 判漏的代价是把别人的话录成机主的。
-        val gate = speakerFinishSliceGateScore(config.threshold)
+        // 门限随本会话机主自己的最低确认窗下移：跨采集路径注册时机主整句只有 0.41~0.58，
+        // 句尾切片 0.42~0.45 不是换人证据（2026-12-04 客户安卓 VR 语料三条全部截尾）。
+        val gate = speakerFinishSliceGateScore(config.threshold, finalizer.lowestTargetScore())
         if (!finalizer.observeFinishSlice(score, gate)) {
             postSpeakerVadDebug("finish_target", score, gate, elapsedMs, rtf)
             return
@@ -1590,12 +1592,29 @@ internal class SessionImpl(
      * 只走保守前缀会把机主整句截短（客户录音只剩前 6~7 字）；`resolve` 已有双窗声纹校验，
      * 这里在收尾时也给它一次机会，能把切点放到真正的换人处。
      */
-    /** 前缀里是否有语音能量；静音前缀不能当作"机主干净前缀"去重解码。 */
-    private fun hasSpeechEnergy(samples: FloatArray, floor: Float = 0.005f): Boolean {
+    /**
+     * 前缀里是否有足够时长的语音能量；静音前缀不能当作"机主干净前缀"去重解码。
+     *
+     * 按 20 ms 帧统计超过底线的帧数，而不是整段 RMS：客户 VR 语料开头有 0.1 s 的 −20 dBFS 按键声，
+     * 整段 RMS 轻松越过 0.005，0.5 s 的"按键声 + 静音"前缀就被当成有语音拿去重解码，整句丢空。
+     */
+    private fun hasSpeechEnergy(
+        samples: FloatArray,
+        floor: Float = 0.005f,
+        minSpeechMs: Int = MIN_PREFIX_SPEECH_MS,
+    ): Boolean {
         if (samples.isEmpty()) return false
-        var sum = 0.0
-        for (sample in samples) sum += sample.toDouble() * sample
-        return kotlin.math.sqrt(sum / samples.size) >= floor
+        val frame = (sampleRate / 50).coerceAtLeast(1)
+        var voicedFrames = 0
+        var offset = 0
+        while (offset < samples.size) {
+            val end = minOf(samples.size, offset + frame)
+            var sum = 0.0
+            for (i in offset until end) sum += samples[i].toDouble() * samples[i]
+            if (kotlin.math.sqrt(sum / (end - offset)) >= floor) voicedFrames += 1
+            offset = end
+        }
+        return voicedFrames * 1000L >= minSpeechMs.toLong() * 50L
     }
 
     private fun containFinishDeparture(
@@ -2116,6 +2135,8 @@ internal class SessionImpl(
 
         /** Trailing audio scored at finish to catch a departure the streaming rule diluted. */
         const val FINISH_DEPARTURE_SLICE_MS = 1_200L
+        /** 保守前缀至少要有这么多 20 ms 语音帧才算"有语音"，按键声一类 0.1 s 瞬态不算。 */
+        const val MIN_PREFIX_SPEECH_MS = 300
 
         /**
          * silero VAD 强约束：必须按窗口对齐喂入 [Vad.acceptWaveform]。
