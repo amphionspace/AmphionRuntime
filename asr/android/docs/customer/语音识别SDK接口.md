@@ -261,9 +261,12 @@ revision 修订。约每 120 秒在句末发布一批 `onSpeakerDiarizationResul
 `degradedMessage` 写明覆盖到的音频时间点；之后的文字为 `speakerIndex=-1`，不做补全。
 SDK 最多再等 3,000 ms 取得该结果，超出则返回不含角色的降级尾批。
 
-定稿 `utterances` 的每项完整保留一条原 ASR final，`utteranceId` 与 `sourceUtteranceId` 相同；
-不再按 token 角色拆开文字。同句出现多位已知角色、重叠或未解决的未知时，返回
+定稿 `utterances` 与鸿蒙 0.3.26 起的契约相同：一条原 ASR final 先按句内标点（，。！？；）切成单元、逐单元归属，
+同一 final 内相邻同人单元合回；相邻 final 的同一已确认角色、中间无其他已确认角色发言时合并为一项，
+`utteranceId` / `sourceUtteranceId` 取首句，`sourceUtteranceIds` 按时间列出全部来源 final（按标点切开的混合句片段
+可出现在多项里），`speakerIndex=-1` 的单元不参与合并。单元内出现多位已知角色、重叠或未解决的未知时，返回
 `speakerIndex=-1`、`confidence=0`，`secondarySpeakerIndexes` 汇总句内观察到的角色，可含 `-1`。
+对不回 token 的改写句（ITN）不切分，整句按声学归属。
 调用方显示“多人／不确定”或“不确定”，不得用多数角色覆盖全文。
 `overlap` 仅表示实际观察到同时说话，精确区间以原始 `speakerTurns` 为准。
 `speakerTurns` 中的每个 `SpeakerTurn` 另带 `modelSpeakerIndex`：角色分离模型自己的到达顺序槽位
@@ -379,7 +382,7 @@ Demo APK 内置 license 仅用于体验：记录包名 com.amphion.dingqiao.demo
 
 `SpeakerDiarizationResult` 增加 `windowIndex`（从 0 递增）、`windowBeginTime`、`windowEndTime`
 （全场毫秒）和 `isSessionFinal`。每批只含本窗 utterances／speakerTurns；
-`DiarizedUtterance.sourceUtteranceId` 指向原 ASR final，允许安全拆句后的多个片段替换同一原句。
+`DiarizedUtterance.sourceUtteranceIds`（首句另见 `sourceUtteranceId`）列出被合并／拆分涉及的原 ASR final，调用方据此替换临时句子。
 业务按窗口去重、替换对应临时句子并累积结果，不再清空全文。speakerCount 为截至本批的整场确认人数，
 inferenceMs／rtf 为累计统计。120 秒不是硬性延迟保证，长句和积压会顺延。
 

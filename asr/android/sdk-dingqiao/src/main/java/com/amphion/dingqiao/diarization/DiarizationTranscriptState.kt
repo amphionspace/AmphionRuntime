@@ -44,7 +44,12 @@ internal data class DiarizedTranscriptUtterance(
     val overlap: Boolean,
     val sourceUtteranceId: String = utteranceId,
     val speakerInferred: Boolean = false,
+    /** 被聚合进本项的全部原 ASR final（按时间）；句子单元上等于 [sourceUtteranceId] 自身。 */
+    val sourceUtteranceIds: List<String> = listOf(sourceUtteranceId),
 )
+
+/** 句内标点：定稿文本在这些标点后切成显示单元，逐单元归属（与鸿蒙 punctuationUnits 同一正则）。 */
+private val PUNCTUATION_CUT = Regex("[，。！？；]\\s*$")
 
 private data class StoredUtterance(
     val audioEndTime: Int,
@@ -208,41 +213,166 @@ internal class DiarizationTranscriptState {
         turn.speakerId.takeIf { it != "UNKNOWN" && it != "UNKNOWN_SECONDARY" }
     }.toSet()
 
-    fun sentenceUtterances(throughTime: Int = Int.MAX_VALUE): List<DiarizedTranscriptUtterance> {
-        val aligned = finalUtterances(throughTime)
-        return utterances.filter { it.audioEndTime <= throughTime }.map { utterance ->
-            val parts = aligned.filter { it.sourceUtteranceId == utterance.utteranceId }
-            val resolution = resolveTurns(utterance.beginTime, utterance.endTime)
-            val participants = resolution.participants.toSortedSet()
-            // Secondary voices only, kept apart from primaries: a retained primary
-            // still has to publish the other voice this sentence observed.
-            val observedSecondaries = resolution.secondaries.toSortedSet()
-            val known = resolution.known
-            val overlap = resolution.overlap
-            val unknown = resolution.unknown
-            val bounded = resolution.bounded
-            // An unidentified secondary voice does not establish a different primary,
-            // so it must not strip a display sentence whose own acoustic turns and
-            // tokens already name one speaker. A known secondary or an overlap with
-            // no named source still blocks, and the marker itself stays in `overlap`.
-            // 同一个人被 Sortformer 同时放进两个槽位时，次说话人会标成与主说话人同一个身份；
-            // 那不是"这句还有别人"，不能因此阻断整句归属（缺陷 #77：单人听写落到"其他角色"）。
-            val blocked = resolution.blocked
-            val single = known.size == 1 && !blocked && bounded && parts.isNotEmpty() &&
-                parts.all { it.speakerId == known.single() }
-            val inferred = parts.any { it.speakerInferred } || (single && unknown.isNotEmpty())
-            DiarizedTranscriptUtterance(
-                utteranceId = utterance.utteranceId, sourceUtteranceId = utterance.utteranceId,
-                rawText = utterance.rawText, text = utterance.text,
-                beginTime = utterance.beginTime, endTime = utterance.endTime,
-                speakerId = if (single) known.single() else "UNKNOWN",
-                // Keep the unidentified secondary even when the primary is kept: the
-                // sentence observed another voice, and that must not be swallowed.
-                secondarySpeakerIds = if (single) observedSecondaries.filter { it != known.single() }
-                    else participants.toList(),
-                confidence = if (single && !inferred) parts.minOf { it.confidence } else 0f,
-                overlap = overlap, speakerInferred = inferred,
+    /** 本句的 token 能否与定稿文本逐字对齐（只允许插入标点/空白）；对不齐就既不切分也不按标点切单元。 */
+    private fun exactAlignment(utterance: StoredUtterance): List<Int>? {
+        if (utterance.tokens.isEmpty() || utterance.tokens.size != utterance.tokenTimesMs.size ||
+            utterance.tokens.joinToString("") != utterance.rawText) return null
+        return tokenTextBoundaries(utterance.tokens, utterance.text)
+    }
+
+    private fun tokenOffsets(tokens: List<String>): List<Int> {
+        val offsets = ArrayList<Int>(tokens.size + 1)
+        offsets += 0
+        for (token in tokens) offsets += offsets.last() + token.length
+        return offsets
+    }
+
+    /** 与鸿蒙 sourceAssignments 同义：按 token 说话人在 rawText 上切分，不合并同人相邻片段。 */
+    private fun sourceAssignments(utterance: StoredUtterance): List<DiarizedTranscriptUtterance> {
+        if (utterance.tokens.isEmpty() || utterance.tokens.size != utterance.tokenTimesMs.size ||
+            utterance.tokens.joinToString("") != utterance.rawText) return listOf(unsplit(utterance))
+        return splitByTokenSpeaker(utterance.copy(text = utterance.rawText), tokenOffsets(utterance.tokens), merge = false)
+    }
+
+    /**
+     * 鸿蒙 `punctuationUnits` 的移植：一条 ASR final 按句内标点（，。！？；）切成显示单元。
+     *
+     * 会议里问答衔接没有 ≥vadEnd 的停顿时，一条 final 会同时装下"主持人问 + 受访者答"（客户 12-02
+     * 会议室双人语料一句 10～40 s）；整句跨两个人按契约只能给 -1。鸿蒙自 3f6c2189 起先按标点切单元再逐单元
+     * 归属，安卓此前一条 final 只出一条 utterance，于是 16 句 15 句未分配。切点只落在 token 边界、只用
+     * 已有归属，不重跑邻接推断；对不回 token 的改写句（ITN）不切。
+     */
+    private fun punctuationUnits(utterance: StoredUtterance, textOffsets: List<Int>?): List<StoredUtterance> {
+        if (textOffsets == null || textOffsets.size != utterance.tokens.size + 1) return listOf(utterance)
+        val cuts = mutableListOf(0 to 0)
+        for (index in 1 until textOffsets.size - 1) {
+            val clause = utterance.text.substring(textOffsets[index - 1], textOffsets[index])
+            if (PUNCTUATION_CUT.containsMatchIn(clause) && textOffsets[index] < utterance.text.length) {
+                cuts += index to textOffsets[index]
+            }
+        }
+        cuts += utterance.tokens.size to utterance.text.length
+        if (cuts.size == 2) return listOf(utterance)
+        return cuts.zipWithNext().mapIndexed { index, (cut, next) ->
+            val start = cut.first
+            val end = next.first
+            utterance.copy(
+                utteranceId = if (index == 0) utterance.utteranceId else "${utterance.utteranceId}.${index + 1}",
+                text = utterance.text.substring(cut.second, next.second),
+                rawText = utterance.tokens.subList(start, end).joinToString(""),
+                tokens = utterance.tokens.subList(start, end),
+                tokenTimesMs = utterance.tokenTimesMs.subList(start, end),
+                beginTime = if (start == 0) utterance.beginTime else utterance.tokenTimesMs[start],
+                endTime = if (end == utterance.tokens.size) utterance.endTime else utterance.tokenTimesMs[end],
             )
+        }
+    }
+
+    fun sentenceUtterances(throughTime: Int = Int.MAX_VALUE): List<DiarizedTranscriptUtterance> {
+        val result = mutableListOf<DiarizedTranscriptUtterance>()
+        for (original in utterances.filter { it.audioEndTime <= throughTime }) {
+            // 对齐与邻接推断在原生 utterance 内只做一次；标点切分只选用已有归属，绝不重跑推断。
+            val alignment = exactAlignment(original)
+            val aligned = if (alignment == null) listOf(unsplit(original)) else sourceAssignments(original)
+            var sourceOffset = 0
+            val units = punctuationUnits(original, alignment).map { unit ->
+                val sourceBegin = sourceOffset
+                sourceOffset += unit.rawText.length
+                var partOffset = 0
+                val parts = aligned.filter { part ->
+                    val partBegin = partOffset
+                    partOffset += part.rawText.length
+                    partBegin < sourceOffset && partOffset > sourceBegin
+                }
+                // 单元区间与鸿蒙契约一致：从首 token 到下一单元首 token（末尾单元到句末）。换人点落在
+                // 两个 token 的发射间隔里时，本单元会同时碰到两人的轨道而给 UNKNOWN，两端相同
+                // （见 test_harmony_speaker_diarization_session 的 punctuation 契约），不在本端单独放宽。
+                val resolution = resolveTurns(unit.beginTime, unit.endTime, original.beginTime, original.endTime)
+                // 推断出来的句尾可能在本单元里没有声学轨道，它的归属来自原句的有界推断。
+                val partOwners = parts.map { it.speakerId }.filter { it != "UNKNOWN" && it != "UNKNOWN_SECONDARY" }
+                val participants = (resolution.participants + partOwners).toSortedSet()
+                // Secondary voices only, kept apart from primaries: a retained primary
+                // still has to publish the other voice this sentence observed.
+                val observedSecondaries = resolution.secondaries.toSortedSet()
+                val known = participants.filter { it != "UNKNOWN" && it != "UNKNOWN_SECONDARY" }
+                // An unidentified secondary voice does not establish a different primary,
+                // so it must not strip a display sentence whose own acoustic turns and
+                // tokens already name one speaker. A known secondary or an overlap with
+                // no named source still blocks, and the marker itself stays in `overlap`.
+                // 同一个人被 Sortformer 同时放进两个槽位时，次说话人会标成与主说话人同一个身份；
+                // 那不是"这句还有别人"，不能因此阻断整句归属（缺陷 #77：单人听写落到"其他角色"）。
+                val single = known.size == 1 && !resolution.blocked && resolution.bounded && parts.isNotEmpty() &&
+                    parts.all { it.speakerId == known.single() }
+                val inferred = parts.any { it.speakerInferred } || (single && resolution.unknown.isNotEmpty())
+                DiarizedTranscriptUtterance(
+                    utteranceId = unit.utteranceId, sourceUtteranceId = original.utteranceId,
+                    rawText = unit.rawText, text = unit.text,
+                    beginTime = unit.beginTime, endTime = unit.endTime,
+                    speakerId = if (single) known.single() else "UNKNOWN",
+                    // Keep the unidentified secondary even when the primary is kept: the
+                    // sentence observed another voice, and that must not be swallowed.
+                    secondarySpeakerIds = if (single) observedSecondaries.filter { it != known.single() }
+                        else participants.toList(),
+                    confidence = if (single && !inferred) parts.minOf { it.confidence } else 0f,
+                    overlap = resolution.overlap, speakerInferred = inferred,
+                )
+            }
+            // 同一原句里相邻、同人、同重叠标记、时间相接的单元合回一条，标点不制造多余的句子。
+            for (part in units) {
+                val previous = result.lastOrNull()
+                if (previous != null && previous.sourceUtteranceId == part.sourceUtteranceId &&
+                    previous.endTime == part.beginTime && previous.speakerId == part.speakerId &&
+                    previous.overlap == part.overlap && previous.secondarySpeakerIds == part.secondarySpeakerIds
+                ) {
+                    result[result.lastIndex] = previous.copy(
+                        text = previous.text + part.text, rawText = previous.rawText + part.rawText,
+                        endTime = part.endTime, confidence = min(previous.confidence, part.confidence),
+                        speakerInferred = previous.speakerInferred || part.speakerInferred,
+                    )
+                } else {
+                    result += part
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * 公开窗口项（鸿蒙 `aggregatedUtterances` 的移植）：相邻 ASR final 的句子单元，在同一已确认角色
+     * 连续发言、中间没有其他已确认角色插话时合为一项；UNKNOWN 单元不参与合并。`sourceUtteranceIds`
+     * 列出全部来源 final，调用方据此替换临时句子。
+     */
+    fun aggregatedUtterances(throughTime: Int = Int.MAX_VALUE): List<DiarizedTranscriptUtterance> {
+        val result = mutableListOf<DiarizedTranscriptUtterance>()
+        for (unit in sentenceUtterances(throughTime)) {
+            val part = unit.copy(sourceUtteranceIds = listOf(unit.sourceUtteranceId))
+            val previous = result.lastOrNull()
+            if (previous == null || !continuesSpeaker(previous, part)) {
+                result += part
+                continue
+            }
+            result[result.lastIndex] = previous.copy(
+                rawText = previous.rawText + part.rawText, text = previous.text + part.text,
+                endTime = part.endTime, confidence = min(previous.confidence, part.confidence),
+                overlap = previous.overlap || part.overlap,
+                speakerInferred = previous.speakerInferred || part.speakerInferred,
+                secondarySpeakerIds = (previous.secondarySpeakerIds + part.secondarySpeakerIds).distinct().sorted(),
+                sourceUtteranceIds = if (part.sourceUtteranceId in previous.sourceUtteranceIds) previous.sourceUtteranceIds
+                    else previous.sourceUtteranceIds + part.sourceUtteranceId,
+            )
+        }
+        return result
+    }
+
+    private fun continuesSpeaker(previous: DiarizedTranscriptUtterance, part: DiarizedTranscriptUtterance): Boolean {
+        if (previous.speakerId == "UNKNOWN" || part.speakerId != previous.speakerId) return false
+        if (part.beginTime < previous.endTime) return false
+        // Another confirmed voice between the two sentences ends the paragraph even
+        // when it produced no recognised text of its own. UNKNOWN does not.
+        return turns.none { turn ->
+            overlapMs(previous.endTime, part.beginTime, turn.beginTime, turn.endTime) > 0 &&
+                ((turn.speakerId != previous.speakerId && turn.speakerId != "UNKNOWN") ||
+                    turn.secondarySpeakerIds.any { it != previous.speakerId && it != "UNKNOWN" && it != "UNKNOWN_SECONDARY" })
         }
     }
 
@@ -282,21 +412,30 @@ internal class DiarizationTranscriptState {
         val confidence: Float,
     )
 
-    private fun resolveTurns(beginTime: Int, endTime: Int): TurnResolution {
+    private fun resolveTurns(
+        beginTime: Int,
+        endTime: Int,
+        originalBegin: Int = beginTime,
+        originalEnd: Int = endTime,
+    ): TurnResolution {
         val covered = turns.filter { overlapMs(beginTime, endTime, it.beginTime, it.endTime) > 0 }
         val participants = covered.flatMap { listOf(it.speakerId) + it.secondarySpeakerIds }.toSortedSet()
         val known = participants.filter { it != "UNKNOWN" && it != "UNKNOWN_SECONDARY" }
         val overlap = covered.any { it.overlap || it.secondarySpeakerIds.isNotEmpty() }
         val unknown = covered.filter { it.speakerId == "UNKNOWN" }.sortedBy { it.beginTime }
+        // 无界 UNKNOWN 按原生 utterance 整句统计（标点不能把一段 5.5 s 的 UNKNOWN 切成几段"有界"），
+        // 但只有与本显示单元相交的那一段才阻断本单元（与鸿蒙相同）。
+        val originalUnknown = turns.filter { it.speakerId == "UNKNOWN" &&
+            overlapMs(originalBegin, originalEnd, it.beginTime, it.endTime) > 0 }.sortedBy { it.beginTime }
         var unknownBegin = -1
         var unknownEnd = -1
         var bounded = true
-        for (turn in unknown) {
-            val begin = maxOf(beginTime, turn.beginTime)
-            val end = minOf(endTime, turn.endTime)
+        for (turn in originalUnknown) {
+            val begin = maxOf(originalBegin, turn.beginTime)
+            val end = minOf(originalEnd, turn.endTime)
             if (begin > unknownEnd) unknownBegin = begin
             unknownEnd = maxOf(unknownEnd, end)
-            if (unknownEnd - unknownBegin > 2_500) bounded = false
+            if (unknownEnd - unknownBegin > 2_500 && overlapMs(beginTime, endTime, unknownBegin, unknownEnd) > 0) bounded = false
         }
         val sessionSpeakers = knownSpeakerIds()
         val singleSpeakerSession = sessionSpeakers.size <= 1
@@ -456,7 +595,11 @@ internal class DiarizationTranscriptState {
         return boundaries
     }
 
-    private fun splitByTokenSpeaker(utterance: StoredUtterance, textBoundaries: List<Int>): List<DiarizedTranscriptUtterance> {
+    private fun splitByTokenSpeaker(
+        utterance: StoredUtterance,
+        textBoundaries: List<Int>,
+        merge: Boolean = true,
+    ): List<DiarizedTranscriptUtterance> {
         val result = mutableListOf<DiarizedTranscriptUtterance>()
         var groupStart = 0
         var active = turnAt(utterance.tokenTimesMs[0])
@@ -494,10 +637,10 @@ internal class DiarizationTranscriptState {
             groupStart = index
             active = next
         }
-        return backfillUnknown(result)
+        return backfillUnknown(result, merge)
     }
 
-    private fun backfillUnknown(parts: List<DiarizedTranscriptUtterance>): List<DiarizedTranscriptUtterance> {
+    private fun backfillUnknown(parts: List<DiarizedTranscriptUtterance>, merge: Boolean = true): List<DiarizedTranscriptUtterance> {
         // Fixed authorized backfill bound, independent of the inference hop; see
         // delivery/harmony-dingqiao/docs/UNKNOWN_SPEAKER_BACKFILL.md.
         val resolved = parts.mapIndexed { index, part ->
@@ -526,6 +669,7 @@ internal class DiarizationTranscriptState {
                     blocksBackfill(it.secondarySpeakerIds, it.overlap)) }) return@mapIndexed part
             part.copy(speakerId = speakerId, confidence = 0f, speakerInferred = true)
         }
+        if (!merge) return resolved
         val merged = mutableListOf<DiarizedTranscriptUtterance>()
         for (part in resolved) {
             val previous = merged.lastOrNull()
