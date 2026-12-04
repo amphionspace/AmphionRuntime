@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **机主识别：换人切分提交与前缀预解码扩展并发解码同一条原生流导致 SIGSEGV（客户 12-03 Mate 80 批量回放第 5 条 M5，三次必现）**：
+  声学解析器每轮打分前把"扩展预解码前缀"挂在仍 pending 的预解码任务之后；切分一旦决定，提交路径只 `await` 一次就取走前缀流
+  去解码，同一 tick 里延迟扩展先续行并对同一条流再起一个 `decodeAsync`，两个 NAPI AsyncWorker 在两个 FFRT 线程并发
+  `DecodeOnlineStream` 同一条 OnlineStream（hilog：`prepare-prefix-async` 完成 25 ms 后另一线程崩，fault addr −16）。现在切分
+  决定后先冻结扩展，再循环等到前缀流上没有任何挂起任务才接手；新一轮预解码或丢弃时解冻。该结构 8 月 24d547fc 引入，
+  0.3.30/0.3.31 同受影响。建议用客户 `M1~M5-鸿蒙VR-机主极简` 五条按 tap-vad / vadBegin 5000 / vadEnd 1600 / short /
+  speakerVad 0.35 连跑 ≥3 轮验收，并观察 `liveStreams=0`（11-13 记录的"5 次 rejected 重启残留 2 条原生流"疑为同根）。
+  公开接口与回调顺序不变；安卓为同步单线程解码，无此路径。
+
 ## 0.3.31 - 2026-12-03（角色归属并入带、机主句末旁人内容、静音期 VAD 证据下沿）
 
 - 基于 0.3.30（客户已收到的版本）。识别模型、热词、公共接口与回调顺序不变。

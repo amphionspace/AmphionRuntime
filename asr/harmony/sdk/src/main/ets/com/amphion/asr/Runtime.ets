@@ -1446,6 +1446,12 @@ export class AsrSession {
   private svPreparedPrefixSamples: number = 0;
   private svPreparedPrefixDecodeMs: number = 0;
   private svPreparedPrefixTask?: Promise<void>;
+  /**
+   * 切分已决定后禁止再给预解码前缀流挂扩展任务。M5 崩溃（2026-12-03 Mate 80 三次复现）：声学解析器每轮打分前
+   * 把扩展挂在 pending 的预解码任务后面，commitCleanSpeakerTurnAsync 只 await 一次就拿流去解码，同一 tick 里
+   * 延迟扩展先续行再起一个 decodeAsync，两个 NAPI AsyncWorker 并发 DecodeOnlineStream 同一条流 → SIGSEGV。
+   */
+  private svPrefixExtensionFrozen: boolean = false;
   private svPreparedPrefixGeneration: number = 0;
   private svPrefixPreparationPending: number = 0;
   // 整句 final 分数的投机预算。VAD 一判出语音结束，就对"截到语音结束"的回退 PCM 起一次嵌入，
@@ -3675,6 +3681,7 @@ export class AsrSession {
     stream.acceptWaveform(wave);
     const generation = this.svPreparedPrefixGeneration + 1;
     this.svPreparedPrefixGeneration = generation;
+    this.svPrefixExtensionFrozen = false;
     this.svPreparedPrefixStream = stream;
     this.svPreparedPrefixSamples = safeEnd;
     this.svPreparedPrefixDecodeMs = 0;
@@ -3707,13 +3714,16 @@ export class AsrSession {
 
   /** Extend the prepared stream only to the prefix shared by every boundary being scored. */
   private extendSpeakerTurnPrefixPreparationAsync(finalizer: SpeakerTurnFinalizer): void {
+    // 切分已决定：提交路径正在等预解码流归它独占，不能再往同一条流上挂 decodeAsync。
+    if (this.svPrefixExtensionFrozen) return;
     const safeEnd = finalizer.candidatePrefixEndSample();
     if (safeEnd <= this.svPreparedPrefixSamples) return;
     const pending = this.svPreparedPrefixTask;
     if (pending !== undefined) {
       const generation = this.svPreparedPrefixGeneration;
       pending.then((): void => {
-        if (generation === this.svPreparedPrefixGeneration && !this.callbackGate.isClosed()) {
+        if (generation === this.svPreparedPrefixGeneration && !this.callbackGate.isClosed() &&
+          !this.svPrefixExtensionFrozen) {
           this.extendSpeakerTurnPrefixPreparationAsync(finalizer);
         }
       }).catch((_e: Object): void => {});
@@ -3759,6 +3769,7 @@ export class AsrSession {
 
   private discardPreparedSpeakerTurnPrefix(): void {
     this.svPreparedPrefixGeneration += 1;
+    this.svPrefixExtensionFrozen = false;
     const stream = this.svPreparedPrefixStream;
     const task = this.svPreparedPrefixTask;
     this.svPreparedPrefixStream = undefined;
@@ -4032,7 +4043,11 @@ export class AsrSession {
     const speculativeStreamStartSample = this.streamStartSample;
     let prefixStream: OnlineStream | undefined;
     try {
-      if (this.svPreparedPrefixTask !== undefined) await this.svPreparedPrefixTask;
+      // 冻结扩展，再把挂在预解码流上的每一个任务（预解码、以及它 resolve 时才续行的延迟扩展）都等完：
+      // 只 await 一次时，延迟扩展会在同一 tick 先续行并对同一条流再起一个 decodeAsync，下面的
+      // flushAdaptiveFinalTailAsync/decodeAsync 与之并发 → 原生 DecodeOnlineStream 同流并发崩溃（M5）。
+      this.svPrefixExtensionFrozen = true;
+      while (this.svPreparedPrefixTask !== undefined) await this.svPreparedPrefixTask;
       const preparedSamples = this.svPreparedPrefixSamples <= split.cutSample ?
         this.svPreparedPrefixSamples : 0;
       const preparedDecodeMs = preparedSamples > 0 ? this.svPreparedPrefixDecodeMs : 0;
