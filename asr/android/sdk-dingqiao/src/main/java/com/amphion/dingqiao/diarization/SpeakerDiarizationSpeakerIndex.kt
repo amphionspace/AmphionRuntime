@@ -6,10 +6,22 @@ internal fun speakerIndexFromInternalId(speakerId: String, maxSpeakers: Int): In
     return if (oneBased in 1..maxSpeakers) oneBased - 1 else -1
 }
 
+/**
+ * 与鸿蒙 `speakerIndexesFromInternalIds(ids, maxSpeakers, preserveUnassigned)` 同义：已知角色去重按出现顺序，
+ * `preserveUnassigned=true` 时未归属/超出上限的身份保留一个 `-1`（"这句还观察到一位未识别的声音"），
+ * 而不是悄悄丢掉。此前安卓把第三个参数当 `excludeUnknown` 用，同样传 `true` 却把 -1 全部过滤，
+ * 两端对同一句给出不同的 `secondarySpeakerIndexes`。
+ */
 internal fun speakerIndexesFromInternalIds(
     speakerIds: List<String>,
     maxSpeakers: Int,
-    excludeUnknown: Boolean,
-): List<Int> = speakerIds.map { speakerIndexFromInternalId(it, maxSpeakers) }
-    .filter { !excludeUnknown || it >= 0 }
-    .distinct()
+    preserveUnassigned: Boolean,
+): List<Int> {
+    val indexes = mutableListOf<Int>()
+    for (speakerId in speakerIds) {
+        val value = speakerIndexFromInternalId(speakerId, maxSpeakers)
+        if (value >= 0 && value !in indexes) indexes += value
+        else if (value < 0 && preserveUnassigned && -1 !in indexes) indexes += -1
+    }
+    return indexes
+}

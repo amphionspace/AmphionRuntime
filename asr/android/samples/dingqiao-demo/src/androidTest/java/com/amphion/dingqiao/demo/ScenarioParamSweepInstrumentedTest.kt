@@ -169,7 +169,16 @@ class ScenarioParamSweepInstrumentedTest {
             windows += JSONObject().put("t", now()).put("windowIndex", result.windowIndex).put("windowBeginTime", result.windowBeginTime)
                 .put("speakerCount", result.speakerCount).put("degraded", result.degraded).put("utterances", result.utterances.size)
                 .put("turns", result.speakerTurns.size).put("inferenceMs", result.inferenceMs).put("rtf", result.rtf.toDouble())
+            // 逐条记录定稿窗口项（标点切单元 + 同人合并后的公开句子），用于核对每句角色与来源 final。
+            result.utterances.forEach { u ->
+                windowItems += JSONObject().put("windowIndex", result.windowIndex).put("utteranceId", u.utteranceId)
+                    .put("sourceUtteranceIds", JSONArray(u.sourceUtteranceIds)).put("text", u.text)
+                    .put("beginTime", u.beginTime).put("endTime", u.endTime).put("speakerIndex", u.speakerIndex)
+                    .put("secondary", JSONArray(u.secondarySpeakerIndexes)).put("confidence", u.confidence.toDouble())
+                    .put("overlap", u.overlap).put("speakerInferred", u.speakerInferred)
+            }
         }
+        val windowItems: MutableList<JSONObject> = Collections.synchronizedList(mutableListOf())
         override fun onComplete(sessionId: String, eventMessage: String) { complete.countDown() }
         override fun onError(sessionId: String, errorCode: Int, errorMessage: String) {
             errors += JSONObject().put("t", now()).put("code", errorCode).put("msg", errorMessage); complete.countDown()
@@ -244,6 +253,7 @@ class ScenarioParamSweepInstrumentedTest {
                         .put("finals", JSONArray(listener.finals)).put("partialCount", listener.partials.size)
                         .put("lastPartial", listener.partials.lastOrNull()?.optString("text") ?: "")
                         .put("diarizationUpdates", JSONArray(listener.updates)).put("diarizationTurns", JSONArray(listener.turns)).put("diarizationWindows", JSONArray(listener.windows))
+                        .put("diarizationWindowItems", JSONArray(listener.windowItems))
                         .put("speakerCount", listener.speakerCount).put("events", JSONArray(listener.events)).put("errors", JSONArray(listener.errors)))
                 } else {
                     runCatching { engine.cancel(sessionId) }

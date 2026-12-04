@@ -147,6 +147,161 @@ class DiarizationSentenceOutputTest {
         assertTrue(leading.finalUtterances().all { it.speakerId != "S1" || it.speakerInferred })
     }
 
+    // ---- 以下为鸿蒙 punctuationUnits / aggregatedUtterances 的移植契约（asr/tools/tests/test_harmony_diarization_sentence_output.py）----
+
+    @Test fun punctuatedEndpointKeepsSupportedSentenceOwners() {
+        val text = "先讨论方案。张三说明结论。嗯。"
+        val raw = "先讨论方案张三说明结论嗯"
+        fun sample(turns: List<SpeakerTimelineTurn>) = DiarizationTranscriptState().apply {
+            addUtterance(raw, text, raw.map { it.toString() }, raw.indices.map { it * 100 }, 0, 1200)
+            applySpeakerTurns(turns)
+        }
+        val state = sample(listOf(turn(0, 500, "S1"), turn(500, 1100, "S2"), turn(1100, 1200, "S1")))
+        val before = state.allTurns()
+        val result = state.sentenceUtterances()
+        assertEquals(listOf("先讨论方案。" to "S1", "张三说明结论。" to "S2", "嗯。" to "S1"), result.map { it.text to it.speakerId })
+        assertEquals(raw, result.joinToString("") { it.rawText })
+        assertEquals(text, result.joinToString("") { it.text })
+        assertTrue(result.all { it.sourceUtteranceId == "u1" && !it.speakerInferred })
+        assertEquals(3, result.map { it.utteranceId }.toSet().size)
+        assertEquals(before, state.allTurns())
+        assertEquals(1, sample(listOf(turn(0, 1200, "S1"))).sentenceUtterances().size)
+        val mixed = sample(listOf(turn(0, 600, "S1"), turn(600, 1100, "S2"), turn(1100, 1200, "S1")))
+        assertTrue(mixed.sentenceUtterances().any { it.text == "张三说明结论。" && it.speakerId == "UNKNOWN" })
+        val frozen = state.commitThrough(1200)
+        state.applySpeakerRemap(mapOf("S1" to "S3"))
+        assertEquals(result, frozen)
+        assertTrue(state.sentenceUtterances().isEmpty())
+    }
+
+    @Test fun customerMeetingQuestionAndAnswerInOneFinalSplitIntoTwoSpeakers() {
+        // 客户 12-02 会议室双人：主持人问 + 受访者答没有 ≥vadEnd 的停顿，落在同一条 final 里。
+        val raw = "好先简单介绍一下你的岗位吧我是城东派出所的民警"
+        val text = "好，先简单介绍一下你的岗位吧。我是城东派出所的民警。"
+        val state = DiarizationTranscriptState()
+        // 问句 13 个字落在 3350～5150 ms（S1 轨道），答句 10 个字从 6000 ms 起（S2 轨道）。按两端共同契约，
+        // 问句单元的区间延伸到答句首 token 6000 ms，所以换人点必须不晚于 6000 ms 才能分开（实测 Sortformer
+        // 换人 5890 ms 落在 token 间隔里时两端都给 UNKNOWN，这是契约层的已知边界，不在本端单独放宽）。
+        val times = raw.indices.map { if (it < 13) 3350 + it * 150 else 6000 + (it - 13) * 150 }
+        state.addUtterance(raw, text, raw.map { it.toString() }, times, 3350, 8200)
+        state.applySpeakerTurns(listOf(turn(1570, 6000, "S1"), turn(6000, 14990, "S2")))
+        val result = state.sentenceUtterances()
+        assertEquals(listOf("好，先简单介绍一下你的岗位吧。" to "S1", "我是城东派出所的民警。" to "S2"), result.map { it.text to it.speakerId })
+        // 单元编号按标点切点给出（"好，"是 u1，合回 u1 后答句仍是 u1.3），与鸿蒙相同，不重新编号。
+        assertEquals(listOf("u1", "u1.3"), result.map { it.utteranceId })
+        assertTrue(result.all { it.sourceUtteranceId == "u1" })
+        // 整句归属（临时 final 的 speakerIndex）仍按契约是 UNKNOWN：两人同句。
+        assertEquals("UNKNOWN", state.currentAssignment("u1")!!.speakerId)
+    }
+
+    @Test fun punctuationCannotShortenUnknownOrPropagateInference() {
+        val state = DiarizationTranscriptState()
+        state.addUtterance("甲乙丙丁戊己庚", "甲乙，丙丁，戊己，庚。", "甲乙丙丁戊己庚".map { it.toString() },
+            listOf(0, 500, 2000, 3000, 4000, 6000, 6500), 0, 7000)
+        state.applySpeakerTurns(listOf(turn(0, 500, "S1"), turn(500, 6000, "UNKNOWN"), turn(6000, 7000, "S1")))
+        val result = state.sentenceUtterances()
+        assertTrue("punctuation must not turn a 5500 ms UNKNOWN into separate eligible gaps",
+            result.filter { it.beginTime < 6000 }.all { it.speakerId == "UNKNOWN" })
+        val known = result.single { it.text == "庚。" }
+        assertEquals("S1", known.speakerId)
+        assertFalse(known.speakerInferred)
+        val separate = DiarizationTranscriptState()
+        separate.addUtterance("甲乙", "甲。乙。", listOf("甲", "乙"), listOf(0, 500), 0, 1000)
+        separate.applySpeakerTurns(listOf(turn(0, 500, "S1"), turn(500, 1000, "UNKNOWN")))
+        assertEquals(listOf("S1"), separate.sentenceUtterances().map { it.speakerId })
+        assertTrue("presentation punctuation is not a native utterance boundary", separate.sentenceUtterances()[0].speakerInferred)
+    }
+
+    @Test fun lexicalRewriteWithoutProvenanceCannotGuessClauseOwners() {
+        val raw = "先讨论方案这这个我理解然后继续嗯"
+        val text = "先讨论方案。这J个我理解。然后继续。嗯。"
+        val state = DiarizationTranscriptState()
+        state.addUtterance(raw, text, raw.map { it.toString() }, raw.indices.map { it * 100 }, 0, raw.length * 100)
+        state.applySpeakerTurns(listOf(turn(0, 500, "S1"), turn(500, 1100, "S2"), turn(1100, 1500, "S1"), turn(1500, 1600, "S2")))
+        val before = state.allTurns()
+        val result = state.sentenceUtterances()
+        assertEquals(listOf(text to "UNKNOWN"), result.map { it.text to it.speakerId })
+        assertEquals(raw, result.joinToString("") { it.rawText })
+        assertEquals(before, state.allTurns())
+        assertTrue(result.all { it.sourceUtteranceId == "u1" })
+    }
+
+    @Test fun adjacentSameSpeakerFinalsJoinIntoOnePublicItem() {
+        val state = DiarizationTranscriptState()
+        fun add(raw: String, begin: Int, end: Int) =
+            state.addUtterance(raw, "$raw。", raw.map { it.toString() }, raw.indices.map { begin + it * 100 }, begin, end)
+        add("你好", 0, 1000); add("大家", 1000, 2000); add("再见", 2000, 3000)
+        state.applySpeakerTurns(listOf(turn(0, 2000, "S1"), turn(2000, 3000, "S2")))
+        val units = state.sentenceUtterances()
+        assertEquals("sentence units stay per final", 3, units.size)
+        assertTrue(units.all { it.sourceUtteranceIds == listOf(it.sourceUtteranceId) })
+        val out = state.aggregatedUtterances()
+        assertEquals(
+            listOf(
+                listOf("u1", "u1", listOf("u1", "u2"), "你好大家", "你好。大家。", 0, 2000, "S1"),
+                listOf("u3", "u3", listOf("u3"), "再见", "再见。", 2000, 3000, "S2"),
+            ),
+            out.map { listOf(it.utteranceId, it.sourceUtteranceId, it.sourceUtteranceIds, it.rawText, it.text, it.beginTime, it.endTime, it.speakerId) },
+        )
+        assertEquals(minOf(units[0].confidence, units[1].confidence), out[0].confidence)
+        assertEquals("aggregation does not mutate sentence units", listOf("你好。", "大家。", "再见。"), units.map { it.text })
+        assertEquals(3, state.commitThrough(3000).size)
+        assertTrue(state.aggregatedUtterances().isEmpty())
+    }
+
+    @Test fun otherVoiceOrUnknownSummaryBlocksJoining() {
+        fun sample(turns: List<SpeakerTimelineTurn>) = DiarizationTranscriptState().apply {
+            for ((raw, b, e) in listOf(Triple("你好", 0, 1000), Triple("大家", 1500, 2500))) {
+                addUtterance(raw, "$raw。", raw.map { it.toString() }, listOf(b, b + 100), b, e)
+            }
+            applySpeakerTurns(turns)
+        }
+        // A confirmed second voice in the silent gap ends the paragraph.
+        assertEquals(listOf(listOf("u1"), listOf("u2")),
+            sample(listOf(turn(0, 1000, "S1"), turn(1000, 1500, "S2"), turn(1500, 2500, "S1"))).aggregatedUtterances().map { it.sourceUtteranceIds })
+        // A known secondary voice in the gap also ends it.
+        assertEquals(listOf(listOf("u1"), listOf("u2")),
+            sample(listOf(turn(0, 1000, "S1"), turn(1000, 1500, "S1", listOf("S2")), turn(1500, 2500, "S1"))).aggregatedUtterances().map { it.sourceUtteranceIds })
+        // Unattributed speech in the gap does not.
+        assertEquals(listOf(listOf("u1", "u2")),
+            sample(listOf(turn(0, 1000, "S1"), turn(1000, 1500, "UNKNOWN"), turn(1500, 2500, "S1"))).aggregatedUtterances().map { it.sourceUtteranceIds })
+        // Silence in the gap does not.
+        assertEquals(listOf(listOf("u1", "u2")),
+            sample(listOf(turn(0, 1000, "S1"), turn(1500, 2500, "S1"))).aggregatedUtterances().map { it.sourceUtteranceIds })
+        // Two UNKNOWN sentences never join, even back to back.
+        val unknown = sample(listOf(turn(0, 500, "S1"), turn(500, 1000, "S2"), turn(1500, 2000, "S1"), turn(2000, 2500, "S2"))).aggregatedUtterances()
+        assertEquals(listOf("UNKNOWN" to listOf("u1"), "UNKNOWN" to listOf("u2")), unknown.map { it.speakerId to it.sourceUtteranceIds })
+        // A different speaker never joins.
+        assertEquals(listOf("S1", "S2"), sample(listOf(turn(0, 1000, "S1"), turn(1500, 2500, "S2"))).aggregatedUtterances().map { it.speakerId })
+    }
+
+    @Test fun splitMixedFinalTailJoinsTheNextFinalOfItsSpeaker() {
+        val state = DiarizationTranscriptState()
+        val raw = "先说这件事我来回答"
+        state.addUtterance(raw, "先说这件事。我来回答。", raw.map { it.toString() },
+            listOf(100, 220, 300, 500, 700, 1500, 1600, 1700, 1800), 100, 1900)
+        state.addUtterance("好的", "好的。", listOf("好", "的"), listOf(1900, 2000), 1900, 2100)
+        state.applySpeakerTurns(listOf(turn(0, 1500, "S1"), turn(1500, 2100, "S2")))
+        val units = state.sentenceUtterances()
+        assertEquals(listOf(Triple("u1", "u1", "S1"), Triple("u1.2", "u1", "S2"), Triple("u2", "u2", "S2")),
+            units.map { Triple(it.utteranceId, it.sourceUtteranceId, it.speakerId) })
+        val out = state.aggregatedUtterances()
+        assertEquals(
+            listOf(
+                listOf("u1", "u1", listOf("u1"), "先说这件事。", "S1", 100, 1500),
+                listOf("u1.2", "u1", listOf("u1", "u2"), "我来回答。好的。", "S2", 1500, 2100),
+            ),
+            out.map { listOf(it.utteranceId, it.sourceUtteranceId, it.sourceUtteranceIds, it.text, it.speakerId, it.beginTime, it.endTime) },
+        )
+    }
+
+    @Test fun secondaryIndexesPreserveOneUnassignedMarkerLikeHarmony() {
+        assertEquals(listOf(0, 1), speakerIndexesFromInternalIds(listOf("S1", "S2", "S1"), 2, true))
+        assertEquals(listOf(0, -1), speakerIndexesFromInternalIds(listOf("S1", "UNKNOWN", "S3"), 2, true))
+        assertEquals(listOf(0), speakerIndexesFromInternalIds(listOf("S1", "UNKNOWN", "S3"), 2, false))
+        assertEquals(listOf(-1), speakerIndexesFromInternalIds(listOf("UNKNOWN_SECONDARY"), 4, true))
+    }
+
     private fun turn(begin: Int, end: Int, id: String, secondary: List<String> = emptyList()) =
         SpeakerTimelineTurn(begin, end, id, secondary, .8f, overlap = secondary.isNotEmpty())
 

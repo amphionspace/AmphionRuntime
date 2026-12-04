@@ -75,7 +75,8 @@ data class SpeakerDiarizationUpdate(
     val confidence: Float = 0f,
 )
 
-/** One intact ASR final, potentially with multiple speakers. When speakerIndex is -1,
+/** One public window item: an ASR final cut at sentence punctuation into per-speaker units and joined
+ * with adjacent finals of the same confirmed speaker (see sourceUtteranceIds). When speakerIndex is -1,
  * secondarySpeakerIndexes lists observed participants, not a confirmed text owner.
  * Multiple speakers or overlap keep confidence 0; speakerTurns retains acoustic intervals. */
 data class DiarizedUtterance(
@@ -92,6 +93,10 @@ data class DiarizedUtterance(
     val sourceUtteranceId: String = utteranceId,
     /** Includes bounded UNKNOWN backfill; confidence is 0 and speakerTurns remains unchanged. */
     val speakerInferred: Boolean = false,
+    /** Every original ASR final this item covers, in time order（与鸿蒙 0.3.26 起同义）。相邻、同一已确认角色、
+     * 中间无其他已确认角色发言的原 final 合并为一项，`utteranceId` / `sourceUtteranceId` 取首句；按标点切开的
+     * 混合句片段可出现在多项里。调用方按此列表替换临时句子。 */
+    val sourceUtteranceIds: List<String> = listOf(sourceUtteranceId),
 )
 
 data class SpeakerTurn(

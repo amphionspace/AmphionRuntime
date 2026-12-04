@@ -429,7 +429,8 @@ internal class SpeakerDiarizationSession(
         endTime: Int = (totalSamples * 1000 / SAMPLE_RATE).toInt(),
         beginTime: Int = publishedThrough,
     ): SpeakerDiarizationResult {
-        val utterances = transcript.sentenceUtterances(endTime).map {
+        // 与鸿蒙相同：按标点切单元、逐单元归属，再把相邻同人句子合成一项（见 aggregatedUtterances）。
+        val utterances = transcript.aggregatedUtterances(endTime).map {
             DiarizedUtterance(
                 it.utteranceId,
                 it.rawText,
@@ -442,6 +443,7 @@ internal class SpeakerDiarizationSession(
                 it.overlap,
                 it.sourceUtteranceId,
                 it.speakerInferred,
+                sourceUtteranceIds = it.sourceUtteranceIds,
             )
         }
         val turns = transcript.allTurns().filter { it.endTime > beginTime && it.beginTime < endTime }.map {
