@@ -82,3 +82,13 @@ batch,issue,origin,path,duration_s,sha256
 内部实录,机主识别自造,内部,20261203-端侧测试语料/4-机主识别-自造难样本/12_h3_机主+25s+非机主504s.wav,16.7,3ec77482fcb9714619c4021b93644b87ea6a313876d0c75a7186cdc86226de81
 内部实录,机主识别自造,内部,20261203-端侧测试语料/4-机主识别-自造难样本/13_h4_只有机主两句.wav,23.0,7f199d2f95381889e79f0e6f683838ca044af0f891984688acc786fce9c32f08
 内部实录,机主识别自造,内部,20261203-端侧测试语料/4-机主识别-自造难样本/14_h5_整场只有非机主.wav,4.1,b7d6eda35adc1b053ca73237297243faf85f5068a9424c11189116fdf3caf578
+1202 问题单69/99,#69 安卓,客户,20261206-issue69-issue99/audio69/Iflytek_SmartQuiz_20261202_150211_069.wav,36.4,8118994cc82d4cbff964bbe02ee10b6c8b94bd985ecd7d80833229e30666f44f
+1202 问题单69/99,#69 鸿蒙,客户,20261206-issue69-issue99/audio69/smartChatVoiceTrans-20261202-150213-203.wav,37.6,de84ac7918bacfcef1fc27671f6849194dc57dd88b28a2eecdb2c329beafc31a
+1202 问题单69/99,#69 安卓注册,客户,20261206-issue69-issue99/audio69/enroll_android/enrollment_near.wav,6.1,722d0dd88f55859e84231cf4c9a059cec8cd70bec96b4d5e039544cd2c9bb551
+1202 问题单69/99,#69 安卓注册,客户,20261206-issue69-issue99/audio69/enroll_android/enrollment_mid.wav,7.0,4236013c6f1e74c7cab960532bc6467640263329ba35642fddda7eb01928d3ad
+1202 问题单69/99,#69 安卓注册,客户,20261206-issue69-issue99/audio69/enroll_android/enrollment_far.wav,8.0,8ab909e1c52213f20865425c80383f7a707312a3dca55f71b1826d621335ca89
+1202 问题单69/99,#69 鸿蒙注册,客户,20261206-issue69-issue99/audio69/enroll_harmony/enrollment_near.wav,6.0,4495f794893e0ccdade2af65ccfebd6bd99905b672389bd38d26c8fbe4ae6b82
+1202 问题单69/99,#69 鸿蒙注册,客户,20261206-issue69-issue99/audio69/enroll_harmony/enrollment_mid.wav,6.0,68d9cd46bfc940cec06eec2eff84121c09fbbdb8d5fc87a57e565a1530c0f137
+1202 问题单69/99,#69 鸿蒙注册,客户,20261206-issue69-issue99/audio69/enroll_harmony/enrollment_far.wav,8.0,f49ab79665d6628769c6fca07d56e66851fc98274cdb4b4d4855c974bec38ce6
+1202 问题单69/99,#99 安卓,客户,20261206-issue69-issue99/audio99/Amphion_SmartQuiz_20261202_151251_485.wav,62.6,c7524805776e624a8803ebf30e005a5020754d262d112897fd0fd43f50cf3503
+1202 问题单69/99,#99 鸿蒙,客户,20261206-issue69-issue99/audio99/smartChatVoiceTrans-20261202-151252-704.wav,68.8,46881a574a657e96dbaa9554576e07a2a4ebdf1cc0d15acc3643ac7fcb5cc27c
