@@ -217,10 +217,13 @@ gh api repos/amphionspace/AmphionRuntime/issues/<n>/comments --jq '.[-1].body'
 
 五个可用的都支持 function calling、都只输出 JSON（全量审查要读被改函数上下文与对端文件，不支持工具的只能做轻量档）。
 
-**暂定取值**：`llm.models.full = gpt-6.2-sol`（最深，耗时 21 s 可接受，因为全量审查本来就分钟级）、
-`light = codex-auto-review`（最快且是评审向微调）。**这只是暂定**：`gpt-6.2-sol` 在玩具 diff 上多出的两条
-究竟是更敏锐还是噪声，必须用真实 PR 的 A/B 判定，按第七节既有口径记处置表、用 `metrics.py` 统计误报率，
-再决定终选与是否设 required。
+**取值（12-07 定）**：两档都用 `gpt-6.2-astra` —— 6.6 s、输出最简洁（57 token），支持工具且只输出 JSON。
+全量与轻量的差别在提示深度（工具轮数、检查范围），不在模型；要再分档只改 `llm.models` 即可。
+没有选 `gpt-6.2-sol`：它在玩具 diff 上多出的两条无法判断是更敏锐还是噪声，而 21 s 的单次耗时放到
+真实 PR 的工具循环里会放大。
+
+**设 required 之前仍要做的**：用真实 PR 跑几轮，逐条核对阻断项是否成立、填处置表、`metrics.py` 统计误报率
+（第五节第 4 条）。换模型后以前几轮的误报率不能直接沿用。
 
 
 ### 2026-12-01 PR #319（review agent 自身，全量，deepseek-chat）
