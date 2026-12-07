@@ -1,5 +1,5 @@
 {
-  "_note": "这是打包进镜像的默认配置，只放对任何仓库都成立的项。被审仓库可以在自己根目录放 .review-agent/config.json 覆盖任意顶层键（整键替换），误报沉淀放 .review-agent/repo_facts.md。分级 tiers 按文件后缀给通用默认：源码走全量、图片与锁文件跳过、其余轻量；按路径分级、对端同名文件映射、要给模型的仓库规则文档都属于仓库特有，默认留空。",
+  "_note": "这是打包进镜像的默认配置，只放对任何仓库都成立的项。被审仓库可以在自己根目录放 .review-agent/config.json 覆盖任意顶层键（整键替换），误报沉淀放 .review-agent/repo_facts.md。分级 tiers 按文件后缀给通用默认：源码走全量、图片与锁文件跳过、其余轻量；按路径分级、对端同名文件映射、要给模型的仓库规则文档、多端同步检查 platform_sync 都属于仓库特有，默认留空。",
   "tiers": [
     {
       "name": "skip",
@@ -201,5 +201,12 @@
   "max_tokens": 8000,
   "diff_char_limit": 120000,
   "per_file_char_limit": 24000,
-  "comment_marker": "<!-- amphion-review-agent -->"
+  "comment_marker": "<!-- amphion-review-agent -->",
+  "platform_sync": {
+    "paths": [],
+    "keywords": "",
+    "title": "",
+    "rule": "",
+    "evidence": ""
+  }
 }

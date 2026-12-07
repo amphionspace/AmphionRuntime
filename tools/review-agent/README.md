@@ -25,13 +25,20 @@ agent 本体与**通用**规则（密钥模式、提交规范、预算、模型�
 白名单和误报清单。两个薄层都已经这么做（`git archive` / `sparse-checkout` 把 `.review-agent/` 与 `context_docs`
 一起从目标分支取出来）。本地试跑不给就读被审仓库本身，方便。
 
-**别的项目接入**：不要复制本仓库的 `.gitlab-ci.yml`（它从仓库里取 agent 源码），用镜像版模板：
+**别的项目接入**：不要复制本仓库的 `.gitlab-ci.yml`（它从仓库里取 agent 源码），用镜像版模板
+`tools/review-agent/ci/review.gitlab-ci.yml`——把那份文件复制到你的项目再 `include: local:`：
 
 ```yaml
 include:
-  - project: amphion/AmphionRuntime
-    file: /tools/review-agent/ci/review.gitlab-ci.yml
+  - local: ci/review.gitlab-ci.yml
 ```
+
+复制的只是几十行作业定义，agent 本体在镜像里（`REVIEW_AGENT_IMAGE`），所以升级规则不需要各项目再同步这份文件。
+
+> 为什么不是跨项目 `include: project:`：GitLab 的 `include: project` 只能引用**同一实例**上的项目，
+> 而 agent 仓库在 GitHub；`git.amphiondev.com/amphion/AmphionRuntime` 是 2026-10-26 的旧镜像、不含这些文件。
+> 要省掉复制，得先在本 GitLab 上有一份权威副本（新建一个 agent 项目，或把本仓库的镜像恢复同步），那之后改成
+> 模板注释里的接法 B。
 
 镜像用 `tools/review-agent/Dockerfile`，`TAG=20261207 bash tools/review-agent/publish.sh` 推到公司 TCR。
 **镜像 tag 就是审查规则的版本**：各项目固定一个 tag，升级规则＝推新 tag + 各项目改一行 `REVIEW_AGENT_IMAGE`，

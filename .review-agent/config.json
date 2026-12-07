@@ -1,5 +1,5 @@
 {
-  "_note": "AmphionRuntime 自己的审查配置：覆盖 tools/review-agent/config.json 里的同名顶层键。分级路径、对端同名文件映射（安卓 ↔ 鸿蒙）、禁入文件白名单和要给模型的仓库规则文档都只对本仓库成立，所以不放在打包的默认配置里。误报沉淀写在 .review-agent/repo_facts.md。",
+  "_note": "AmphionRuntime 自己的审查配置：覆盖 tools/review-agent/config.json 里的同名顶层键。分级路径、对端同名文件映射（安卓 ↔ 鸿蒙）、禁入文件白名单和要给模型的仓库规则文档都只对本仓库成立，所以不放在打包的默认配置里。多端同步检查 platform_sync 也在这里（原来写死在 checks.py 的 check_pr_metadata 里，现在配置化）。误报沉淀写在 .review-agent/repo_facts.md。",
   "tiers": [
     {
       "name": "skip",
@@ -96,5 +96,16 @@
   "context_docs": [
     "AGENTS.md",
     "docs/engineering/ASR_CONTRACTS.md"
-  ]
+  ],
+  "platform_sync": {
+    "paths": [
+      "asr/android/",
+      "asr/harmony/",
+      "tts/"
+    ],
+    "keywords": "鸿蒙|harmony|安卓|android|两端|双端|ohos",
+    "title": "PR 说明未写受影响平台",
+    "rule": "双端同名逻辑需说明是否同步；只改一端要写原因",
+    "evidence": "正文未出现鸿蒙/安卓/两端"
+  }
 }

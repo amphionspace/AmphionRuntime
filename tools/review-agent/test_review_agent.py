@@ -286,6 +286,42 @@ class VerdictLineTest(unittest.TestCase):
         self.assertIn("<!-- amphion-review-verdict sha=%s verdict=block blocking=1 -->" % ("f" * 40), md)
 
 
+class GenericRulesTest(unittest.TestCase):
+    """第一层检查不能带仓库私货：规则出处与多端同步检查都走配置。"""
+
+    def test_rules_doc_follows_context_docs(self):
+        self.assertEqual(checks.rules_doc({"context_docs": ["CONTRIBUTING.md"]}), "CONTRIBUTING.md")
+        self.assertEqual(checks.rules_doc({"context_docs": []}), "仓库规则")
+        self.assertEqual(checks.rules_doc({}), "仓库规则")
+
+    def test_branch_rule_cites_the_repo_doc(self):
+        cfg = dict(PACKAGED, context_docs=["CONTRIBUTING.md"])
+        out = checks.check_branch_and_commits("WIP-something", "b", "h", cfg, REPO)
+        self.assertTrue(any("CONTRIBUTING.md" in f["why"] for f in out), out)
+
+    def test_platform_sync_off_by_default(self):
+        """没配 platform_sync 的仓库不该收到「未写受影响平台」。"""
+        out = checks.check_pr_metadata("feat: x", "改了点东西，已跑单测", "full", PACKAGED,
+                                       ["src/a.kt", "ios/b.swift"])
+        self.assertFalse([f for f in out if "受影响平台" in f["title"]], out)
+
+    def test_platform_sync_on_when_configured(self):
+        out = checks.check_pr_metadata("feat: x", "改了点东西，已跑单测", "full", CFG,
+                                       ["asr/android/sdk/src/main/java/A.kt"])
+        hit = [f for f in out if f["title"] == "PR 说明未写受影响平台"]
+        self.assertEqual(len(hit), 1, out)
+        self.assertIn("双端同名逻辑", hit[0]["why"])
+        # 正文写了平台就不该再报
+        ok = checks.check_pr_metadata("feat: x", "改了安卓侧，鸿蒙同名逻辑不变，已跑单测", "full", CFG,
+                                      ["asr/android/sdk/src/main/java/A.kt"])
+        self.assertFalse([f for f in ok if "受影响平台" in f["title"]], ok)
+
+    def test_prompt_does_not_hardcode_this_repos_docs(self):
+        text = open(os.path.join(HERE, "prompts", "review_system.md"), encoding="utf-8").read()
+        self.assertNotIn("ASR_CONTRACTS", text)
+        self.assertNotIn("AGENTS.md 与", text)
+
+
 class ProbeTest(unittest.TestCase):
     """选型探针：网关上的型号没有先验知识，靠实测表格选，所以这几种结果都要分清。"""
 
