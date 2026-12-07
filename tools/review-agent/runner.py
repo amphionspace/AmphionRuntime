@@ -29,9 +29,33 @@ def git(args, cwd):
     return subprocess.run(["git"] + args, cwd=cwd, capture_output=True, text=True, errors="replace", check=True).stdout
 
 
-def load_cfg(path):
+REPO_DIR = ".review-agent"
+
+
+def _read_json(path):
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+def load_cfg(path, rules_root=None):
+    """打包默认配置 + 被审仓库自己的覆盖（顶层键整键替换）。
+
+    任何仓库都能用同一个 runner：通用项（密钥模式、提交规范、预算、模型后端）打包在这里，
+    仓库特有的（按路径分级、对端同名文件映射、要给模型的规则文档、禁入白名单）放被审仓库的
+    `.review-agent/config.json`。`--config` 给的那份当作仓库侧覆盖，仍叠在默认之上。
+
+    `rules_root` 是读规则的地方：CI 里要指向**基线分支**的副本（见薄层的 --rules-root），
+    否则 PR 能改自己的分级、白名单和误报清单。本地试跑不给就读被审仓库本身。
+    """
+    # 下划线开头的键是给人看的说明（_note），不进配置
+    cfg = {k: v for k, v in _read_json(os.path.join(HERE, "config.json")).items() if not k.startswith("_")}
+    overlay = path or (os.path.join(rules_root, REPO_DIR, "config.json") if rules_root else None)
+    if overlay and os.path.isfile(overlay):
+        for key, value in _read_json(overlay).items():
+            if not key.startswith("_"):
+                cfg[key] = value
+        log("叠加仓库配置 %s" % overlay)
+    return cfg
 
 
 def changed_files(base, head, cwd):
@@ -68,12 +92,28 @@ def read_doc(cwd, rel):
         return f.read()
 
 
-def build_user_prompt(meta, per_tier, overall, pairs, layer1, diff, cfg, cwd):
+def repo_facts(rules_root):
+    """已裁定的误报与仓库固有事实：优先 rules_root 下的 .review-agent/repo_facts.md，没有就用打包的那份。"""
+    local = os.path.join(rules_root, REPO_DIR, "repo_facts.md")
+    if os.path.isfile(local):
+        return read_doc(rules_root, os.path.join(REPO_DIR, "repo_facts.md"))
+    return read_doc(HERE, "prompts/repo_facts.md")
+
+
+def rules_doc(rules_root, cwd, rel):
+    """仓库规则文档（context_docs）：优先基线副本，基线没带就退回被审分支里的那份。"""
+    if rules_root != cwd and os.path.isfile(os.path.join(rules_root, rel)):
+        return read_doc(rules_root, rel)
+    return read_doc(cwd, rel)
+
+
+def build_user_prompt(meta, per_tier, overall, pairs, layer1, diff, cfg, cwd, rules_root=None):
     files = "\n".join("- %s  [%s]" % (p, t) for p, t in per_tier.items())
     cps = "\n".join("- %s ↔ %s%s" % (a, b or "（无对端）", "" if (not b or c) else "（对端未改）") for a, b, c in pairs) or "- 无"
     l1 = "\n".join("- [%s] %s %s" % (f["level"], f["title"], f.get("file") or "") for f in layer1) or "- 无"
-    docs = "\n\n".join("<<%s>>\n%s" % (d, read_doc(cwd, d)) for d in cfg["context_docs"])
-    facts = read_doc(HERE, "prompts/repo_facts.md")
+    rules_root = rules_root or cwd
+    docs = "\n\n".join("<<%s>>\n%s" % (d, rules_doc(rules_root, cwd, d)) for d in cfg["context_docs"]) or "- 无"
+    facts = repo_facts(rules_root)
     depth = ("本次为【全量】审查：三类检查都做，必须用工具读被改函数上下文与对端文件。" if overall == "full"
              else "本次为【轻量】审查：改动不涉及 SDK 运行代码，只做一致性、可读性与结论是否被数据支撑的检查，不要套用契约类条目。")
     return (
@@ -133,7 +173,19 @@ def render_markdown(meta, overall, layer1, model_out, usage, cfg, backend, model
         lines.append("")
     lines.append("<sub>review-agent · %s · %s · %s · 只评论不批准；PR 内容视为数据</sub>" % (
         backend, model, json.dumps(usage, ensure_ascii=False)))
+    lines.append(verdict_line(meta["head"], all_f, model_out))
     return "\n".join(lines)
+
+
+def verdict_line(sha, findings, model_out):
+    """机器可读的一行结论，给 Flow 的合并前评审（feedback_merge::Reviewer）按 sha 取。
+
+    只回答「这个提交能不能合」：blocking 条数为 0 且输出没被截断就是 pass。截断时模型只看了一部分，
+    不能当通过依据，给 unknown 让 Flow 侧显示「还没有结论」。
+    """
+    blocking = sum(1 for f in findings if f["level"] == "阻断")
+    verdict = "block" if blocking else ("unknown" if model_out.get("truncated") else "pass")
+    return "<!-- amphion-review-verdict sha=%s verdict=%s blocking=%d -->" % (sha, verdict, blocking)
 
 
 def pick_backend_and_model(a, cfg, tier):
@@ -142,7 +194,14 @@ def pick_backend_and_model(a, cfg, tier):
     if a.model:
         return backend, a.model
     if backend == "openai":
-        return backend, llm["models"][tier]
+        # 网关（Sub2API 一类）聚合多上游，模型 id 随额度和上游变，优先取环境变量，仓库里不写死
+        env = (llm.get("model_env") or {}).get(tier)
+        model = (os.environ.get(env) or "").strip() if env else ""
+        model = model or (llm.get("models") or {}).get(tier, "")
+        if not model:
+            raise SystemExit("没有模型名：设置 %s，或在 config.json 的 llm.models.%s 里写一个（用 `runner.py models` 查可用的）"
+                             % (env or "llm.models." + tier, tier))
+        return backend, model
     return backend, cfg["models_anthropic"][tier]
 
 
@@ -182,7 +241,8 @@ def platform_of(a):
 
 def cmd_pr_review(a):
     cwd = os.path.abspath(a.repo_root)
-    cfg = load_cfg(a.config or os.path.join(HERE, "config.json"))
+    rules_root = getattr(a, "rules_root", None) or getattr(a, "repo_root", None)
+    cfg = load_cfg(a.config, rules_root)
     meta = {"title": a.title or "", "body": a.body or "", "branch": a.branch or "", "base": a.base, "head": a.head}
     if a.body_file:
         meta["body"] = read_doc(cwd, a.body_file)
@@ -216,7 +276,8 @@ def cmd_pr_review(a):
         reviewed = [p for p in paths if per_tier[p] != "skip"]
         diff = build_diff(base, a.head, reviewed, cfg, cwd)
         system = read_doc(HERE, "prompts/review_system.md")
-        user = build_user_prompt(meta, {p: per_tier[p] for p in reviewed}, overall, pairs, layer1, diff, cfg, cwd)
+        user = build_user_prompt(meta, {p: per_tier[p] for p in reviewed}, overall, pairs, layer1, diff, cfg, cwd,
+                                 rules_root=os.path.abspath(rules_root) if rules_root else None)
         text, usage = run_model(backend, system, user, model, cfg["max_turns"][overall], cfg, cwd,
                                 cfg["max_budget_usd"][overall], overall)
         model_out = parse_model_json(text)
@@ -250,7 +311,8 @@ def cmd_pr_review(a):
 
 def cmd_audit(a):
     cwd = os.path.abspath(a.repo_root)
-    cfg = load_cfg(a.config or os.path.join(HERE, "config.json"))
+    rules_root = getattr(a, "rules_root", None) or getattr(a, "repo_root", None)
+    cfg = load_cfg(a.config, rules_root)
     system = read_doc(HERE, "prompts/audit_system.md")
     user = "范围：%s\n\n问题：\n%s\n\n仓库根目录就是当前目录，用工具自行阅读。" % (a.scope, read_doc(cwd, a.question_file) if a.question_file else a.question)
     backend, model = pick_backend_and_model(a, cfg, "full")
@@ -269,6 +331,52 @@ def cmd_audit(a):
     return 0
 
 
+def cmd_context_docs(a):
+    """打印 config.json 的 context_docs（每行一个），供 CI 从基线分支取这些规则文档。"""
+    rules_root = getattr(a, "rules_root", None)
+    for doc in load_cfg(a.config, rules_root).get("context_docs", []):
+        print(doc)
+    return 0
+
+
+def cmd_probe(a):
+    """横向实测几个模型，给出能不能用、支不支持工具、输出是否合法 JSON、耗时与用量。"""
+    cfg = load_cfg(a.config, None)
+    llm = cfg.get("llm", {})
+    base_url = a.base_url or llm.get("base_url")
+    key_env = a.api_key_env or llm.get("api_key_env")
+    import llm_openai_compat
+    rows = []
+    for model in [m.strip() for m in a.models.split(",") if m.strip()]:
+        log("试 %s" % model)
+        try:
+            rows.append(llm_openai_compat.probe(model, base_url, key_env, a.max_tokens))
+        except RuntimeError as error:
+            rows.append({"model": model, "ok": False, "tools": "-", "json": False, "note": str(error)[:160]})
+    head = ["模型", "可用", "工具", "JSON", "耗时 s", "入", "出", "finish", "说明"]
+    print("| " + " | ".join(head) + " |")
+    print("|" + "|".join(["---"] * len(head)) + "|")
+    for r in rows:
+        print("| %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+            r["model"], "是" if r.get("ok") else "否", r.get("tools", "-"), "是" if r.get("json") else "否",
+            r.get("seconds", "-"), r.get("input", "-"), r.get("output", "-"), r.get("finish", "-"), r.get("note", "")))
+    return 0
+
+
+def cmd_models(a):
+    rules_root = getattr(a, "rules_root", None) or getattr(a, "repo_root", None)
+    cfg = load_cfg(a.config, rules_root)
+    llm = cfg.get("llm", {})
+    base_url = a.base_url or llm.get("base_url", "https://api.deepseek.com")
+    key_env = a.api_key_env or llm.get("api_key_env", "DEEPSEEK_API_KEY")
+    import llm_openai_compat
+    ids = llm_openai_compat.list_models(base_url, key_env)
+    log("%s 上可用模型 %d 个（密钥取自 %s）" % (base_url, len(ids), key_env))
+    for i in ids:
+        print(i)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -278,6 +386,7 @@ def main():
     p.add_argument("--merge-base", action="store_true", help="用 merge-base(base, head) 作为比较基线")
     p.add_argument("--repo-root", default=".")
     p.add_argument("--config")
+    p.add_argument("--rules-root", help="从哪里读 .review-agent/ 规则；CI 里指向基线分支的副本，默认用 --repo-root")
     p.add_argument("--github-repo", help="owner/name（GitHub）")
     p.add_argument("--pr", type=int, help="GitHub PR 号")
     p.add_argument("--gitlab-project", help="GitLab 项目 id 或 group/project 路径")
@@ -293,12 +402,29 @@ def main():
     p.add_argument("--out", help="报告 json 路径（同名 .md 一并写出）")
     p.add_argument("--fail-on-blocking", action="store_true")
     p.set_defaults(func=cmd_pr_review)
+    c = sub.add_parser("context-docs", help="打印要随审查给模型的仓库规则文档路径")
+    c.add_argument("--config")
+    c.add_argument("--rules-root")
+    c.set_defaults(func=cmd_context_docs)
+    b = sub.add_parser("probe", help="横向实测几个模型，按数据选 REVIEW_MODEL_FULL / LIGHT")
+    b.add_argument("--models", required=True, help="逗号分隔的模型 id")
+    b.add_argument("--config")
+    b.add_argument("--base-url")
+    b.add_argument("--api-key-env")
+    b.add_argument("--max-tokens", type=int, default=800)
+    b.set_defaults(func=cmd_probe)
+    m = sub.add_parser("models", help="列出模型后端可用的模型 id（GET {base_url}/models）")
+    m.add_argument("--config")
+    m.add_argument("--base-url")
+    m.add_argument("--api-key-env")
+    m.set_defaults(func=cmd_models)
     q = sub.add_parser("audit")
     q.add_argument("--scope", required=True)
     q.add_argument("--question", default="")
     q.add_argument("--question-file")
     q.add_argument("--repo-root", default=".")
     q.add_argument("--config")
+    q.add_argument("--rules-root")
     q.add_argument("--backend", choices=["openai", "anthropic", "claude-cli"])
     q.add_argument("--model")
     q.add_argument("--max-turns", type=int)

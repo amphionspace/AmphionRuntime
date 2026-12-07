@@ -196,6 +196,36 @@ gh api repos/amphionspace/AmphionRuntime/issues/<n>/comments --jq '.[-1].body'
 
 ## 七、真实运行记录
 
+### 2026-12-07 公司 AI 接口选型探针（`runner.py probe`）
+
+模型后端从 DeepSeek 切到公司 AI 接口（Sub2API 网关 `https://ai2api.amphiondev.com/v1`，OpenAI 兼容）。
+网关上 `GET /v1/models` 列出 31 个，但**列出不等于可用**：后面接的是 Codex/ChatGPT 账号，
+`gpt-5.4-mini`、`gpt-5.3-codex-spark` 都报 `model_not_found: not supported when using Codex with a ChatGPT account`。
+所以选型一律先用 `probe` 实测，别按型号名猜。
+
+同一个最小任务（一条「超时 30 s 改成 0」的 diff，要求只输出 JSON，`max_tokens` 800）：
+
+| 模型 | 可用 | 工具 | JSON | 耗时 s | 入 | 出 | findings |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: |
+| codex-auto-review | 是 | 支持 | 是 | 5.6 | 230 | 145 | 1 |
+| gpt-6.1-sol | 是 | 支持 | 是 | 6.4 | 230 | 95 | 1 |
+| gpt-6.2-astra | 是 | 支持 | 是 | 6.6 | 230 | 57 | 1 |
+| gpt-6 | 是 | 支持 | 是 | 8.4 | 230 | 90 | 1 |
+| gpt-6.2-sol | 是 | 支持 | 是 | 21.1 | 230 | 130 | 3 |
+| gpt-5.4-mini | 否 | — | — | 1.7 | — | — | model_not_found |
+| gpt-5.3-codex-spark | 否 | — | — | 1.8 | — | — | model_not_found |
+
+五个可用的都支持 function calling、都只输出 JSON（全量审查要读被改函数上下文与对端文件，不支持工具的只能做轻量档）。
+
+**取值（12-07 定）**：两档都用 `gpt-6.2-astra` —— 6.6 s、输出最简洁（57 token），支持工具且只输出 JSON。
+全量与轻量的差别在提示深度（工具轮数、检查范围），不在模型；要再分档只改 `llm.models` 即可。
+没有选 `gpt-6.2-sol`：它在玩具 diff 上多出的两条无法判断是更敏锐还是噪声，而 21 s 的单次耗时放到
+真实 PR 的工具循环里会放大。
+
+**设 required 之前仍要做的**：用真实 PR 跑几轮，逐条核对阻断项是否成立、填处置表、`metrics.py` 统计误报率
+（第五节第 4 条）。换模型后以前几轮的误报率不能直接沿用。
+
+
 ### 2026-12-01 PR #319（review agent 自身，全量，deepseek-chat）
 
 输入 1.31M token（其中大部分为重复上下文的缓存命中）、输出 4.7K；1 阻断、6 应修、1 建议。处置：

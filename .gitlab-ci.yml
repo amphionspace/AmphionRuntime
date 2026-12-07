@@ -1,8 +1,12 @@
 # GitLab 薄层：职责与 .github/workflows/review.yml 相同，实现细节不同：
-# - 审查代码用 git archive 从目标分支取，MR 分支只提供被审代码；目标分支没有 tools/review-agent 时跳过。
+# - 审查代码与规则（tools/review-agent、本仓库的 .review-agent/、给模型的规则文档）都用 git archive 从目标分支取，
+#   并用 --rules-root 指定；MR 分支只提供被审代码；目标分支没有 tools/review-agent 时跳过。
+# - 别的项目接入不要抄这份（它从仓库里取 agent 源码）：用镜像版模板 tools/review-agent/ci/review.gitlab-ci.yml。
 # - fork 来的 MR 由 runner 根据 source_project_id != project_id 跳过（GitHub 侧在 job 的 if 里跳过）。
 # - REVIEW_FAIL_ON_BLOCKING 在这里是 CI/CD 变量（GitHub 侧是仓库 Variables），设为 "1" 时阻断项让 job 失败。
-# 需要的 CI/CD 变量：GITLAB_TOKEN（项目 Access Token，api scope，用于发评论）、DEEPSEEK_API_KEY（或按 config.json 的 llm 配置换成对应密钥）。
+# 需要的 CI/CD 变量：GITLAB_TOKEN（项目 Access Token，api scope，用于发评论）、AMPHION_AI_API_KEY（公司 AI 接口的 Key，
+# 从 Flow 取：飞书私聊小助手说「我的 AI 接口 Key」，或控制台「资源」页复制），以及 REVIEW_MODEL_FULL / REVIEW_MODEL_LIGHT
+# （网关上的模型 id，用 `runner.py models` 查）。换别的后端时按 config.json 的 llm.alternatives 改成对应密钥变量。
 stages: [review]
 
 review-agent:
@@ -23,9 +27,15 @@ review-agent:
       else
         echo "目标分支没有 tools/review-agent，跳过审查"; exit 0
       fi
+    # 本仓库的规则（分级、禁入白名单、对端映射、误报清单）同样取自目标分支
+    - git archive "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" .review-agent 2>/dev/null | tar -x -C .review-base || echo "目标分支没有 .review-agent/，用打包默认配置"
+    - |
+      for doc in $(python3 .review-base/tools/review-agent/runner.py context-docs --rules-root .review-base); do
+        git archive "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" "$doc" 2>/dev/null | tar -x -C .review-base || true
+      done
     - (cd .review-base/tools/review-agent && python3 -m unittest test_review_agent)
     - |
-      python3 .review-base/tools/review-agent/runner.py pr-review --repo-root . \
+      python3 .review-base/tools/review-agent/runner.py pr-review --repo-root . --rules-root .review-base \
         --base "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --head "$CI_COMMIT_SHA" --merge-base \
         --gitlab-project "$CI_PROJECT_ID" --mr "$CI_MERGE_REQUEST_IID" \
         --out review-agent-out/report.json

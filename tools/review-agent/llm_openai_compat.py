@@ -1,5 +1,7 @@
-"""OpenAI 兼容 Chat Completions 后端（DeepSeek、通义、内网网关等），标准库实现，带工具循环。
-环境变量：由 config.json 的 llm.api_key_env 指定密钥变量名（默认 DEEPSEEK_API_KEY），llm.base_url 指定地址。密钥不打印。"""
+"""OpenAI 兼容 Chat Completions 后端（公司 AI 接口 Sub2API、DeepSeek、通义、火山方舟等），标准库实现，带工具循环。
+环境变量：由 config.json 的 llm.api_key_env 指定密钥变量名，llm.base_url 指定地址。密钥不打印。
+网关（Sub2API 一类）会把请求转给不同上游，个别上游不支持 function calling：首次带 tools 被拒时自动关掉工具重试一次，
+改为只凭 diff 与提示里的上下文给结论（见 [`review`] 里的 tools_supported）。"""
 import json
 import os
 import time
@@ -28,6 +30,76 @@ def _post(base_url, key, payload):
     raise RuntimeError("LLM API 重试耗尽")
 
 
+def list_models(base_url, api_key_env):
+    """GET {base_url}/models，返回模型 id 列表。网关聚合多上游时模型 id 不固定，换网关或换额度前先用它查。"""
+    key = os.environ.get(api_key_env)
+    if not key:
+        raise RuntimeError("缺少 %s" % api_key_env)
+    req = urllib.request.Request(base_url.rstrip("/") + "/models",
+                                 headers={"authorization": "Bearer " + key})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            body = json.load(r)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError("列模型失败 %s: %s" % (e.code, e.read().decode(errors="replace")[:300]))
+    items = body.get("data") if isinstance(body, dict) else body
+    return [m.get("id") for m in (items or []) if isinstance(m, dict) and m.get("id")]
+
+
+def probe(model, base_url, api_key_env, max_tokens=800):
+    """拿一个最小评审任务试一个模型：能不能用、支不支持工具、输出是不是合法 JSON、耗时与用量。
+
+    选型用：网关上的型号我们没有先验知识，用同一个任务横向比，别靠猜。请求故意很小，不烧额度。
+    """
+    key = os.environ.get(api_key_env)
+    if not key:
+        raise RuntimeError("缺少 %s" % api_key_env)
+    system = "你是代码评审助手。只输出 JSON：{\"findings\": [{\"level\": \"阻断|建议|提醒\", \"title\": \"...\"}]}，不要解释。"
+    user = ("下面的改动把超时从 30 秒改成 0，请判断有没有问题。\n"
+            "```diff\n- const TIMEOUT_MS = 30000;\n+ const TIMEOUT_MS = 0;\n```")
+    payload = {"model": model, "max_tokens": max_tokens, "temperature": 0,
+               "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+               "tools": OPENAI_TOOLS}
+    out = {"model": model, "tools": "支持", "ok": False, "json": False, "note": ""}
+    started = time.time()
+    try:
+        resp = _post(base_url, key, payload)
+    except RuntimeError as error:
+        if not _tools_rejected(error):
+            out["note"] = str(error)[:160]
+            out["seconds"] = round(time.time() - started, 1)
+            return out
+        out["tools"] = "不支持"
+        payload.pop("tools")
+        try:
+            resp = _post(base_url, key, payload)
+        except RuntimeError as again:
+            out["note"] = str(again)[:160]
+            out["seconds"] = round(time.time() - started, 1)
+            return out
+    out["seconds"] = round(time.time() - started, 1)
+    choice = (resp.get("choices") or [{}])[0]
+    message = choice.get("message") or {}
+    content = strip_fence(message.get("content") or "")
+    usage = resp.get("usage", {})
+    out.update(ok=True, finish=choice.get("finish_reason"),
+               input=usage.get("prompt_tokens"), output=usage.get("completion_tokens"),
+               calls=len(message.get("tool_calls") or []))
+    try:
+        data = json.loads(content)
+        out["json"] = isinstance(data, dict) and "findings" in data
+        out["note"] = "findings %d 条" % len(data.get("findings") or []) if out["json"] else "JSON 里没有 findings"
+    except json.JSONDecodeError:
+        out["note"] = ("输出不是 JSON：" + content[:80].replace("\n", " ")) if content else "返回空内容"
+    return out
+
+
+def _tools_rejected(error):
+    """网关/上游不支持 function calling 的 400：报文措辞各家不同，按关键词认。"""
+    text = str(error).lower()
+    return "llm api 400" in text and any(w in text for w in ("tool", "function call", "function_call"))
+
+
 def review(system, user, model, max_turns, max_tokens, repo_root, log, token_budget=None,
            base_url="https://api.deepseek.com", api_key_env="DEEPSEEK_API_KEY"):
     key = os.environ.get(api_key_env)
@@ -36,6 +108,8 @@ def review(system, user, model, max_turns, max_tokens, repo_root, log, token_bud
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     usage = {"input": 0, "input_cache_hit": 0, "output": 0, "billable": 0}
     tools_on = True
+    # 网关后面的上游可能不支持 function calling；被拒一次后整轮不再带 tools 字段
+    tools_supported = True
     for turn in range(max_turns + 1):
         if turn == max_turns or (token_budget and usage["billable"] > token_budget):
             if tools_on:
@@ -45,12 +119,22 @@ def review(system, user, model, max_turns, max_tokens, repo_root, log, token_bud
             else:
                 break
         payload = {"model": model, "max_tokens": max_tokens, "messages": messages, "temperature": 0}
-        if tools_on:
+        if tools_supported:
             payload["tools"] = OPENAI_TOOLS
-        else:
-            payload["tool_choice"] = "none"
-            payload["tools"] = OPENAI_TOOLS
-        resp = _post(base_url, key, payload)
+            if not tools_on:
+                payload["tool_choice"] = "none"
+        try:
+            resp = _post(base_url, key, payload)
+        except RuntimeError as error:
+            if not (tools_supported and _tools_rejected(error)):
+                raise
+            log("接口拒绝了 tools（%s），关掉工具只凭 diff 给结论" % str(error)[:120])
+            tools_supported = tools_on = False
+            payload.pop("tools", None)
+            payload.pop("tool_choice", None)
+            messages.append({"role": "user", "content": "这个接口不支持工具调用，请只凭上面的 diff 与上下文输出最终 JSON。"})
+            payload["messages"] = messages
+            resp = _post(base_url, key, payload)
         u = resp.get("usage", {})
         hit = u.get("prompt_cache_hit_tokens", 0)
         usage["input"] += u.get("prompt_tokens", 0)

@@ -1,0 +1,56 @@
+# 任何 GitLab 项目接入评审 agent：在自己的 .gitlab-ci.yml 里
+#
+#   include:
+#     - project: amphion/AmphionRuntime        # 或把本文件复制一份
+#       file: /tools/review-agent/ci/review.gitlab-ci.yml
+#
+# 需要的项目变量：AMPHION_AI_API_KEY（公司 AI 接口 Key，受保护、掩码）、
+# REVIEW_MODEL_FULL / REVIEW_MODEL_LIGHT（网关上的模型 id，用 `runner.py models` 查）、
+# GITLAB_TOKEN（项目 Access Token，api scope，用于发评论）。
+#
+# 可选：在仓库根放 .review-agent/config.json 覆盖分级、对端映射、禁入白名单，
+# .review-agent/repo_facts.md 沉淀已裁定的误报。两者都从**目标分支**取，PR 分支改不了。
+#
+# 规则版本 = 镜像 tag。要升级规则就改 REVIEW_AGENT_IMAGE，不要在项目里改 agent 代码。
+
+variables:
+  REVIEW_AGENT_IMAGE: amphion-cn-test.tencentcloudcr.com/tools/review-agent:latest
+  # 作业放哪个 stage、用哪类 Runner：项目可以在自己的 variables 里改
+  REVIEW_AGENT_STAGE: test
+  REVIEW_AGENT_RUNNER_TAG: internal-ci
+  # 阻断项是否让作业失败（设为 required check 之后再开）
+  REVIEW_FAIL_ON_BLOCKING: "0"
+
+review-agent:
+  stage: ${REVIEW_AGENT_STAGE}
+  image: ${REVIEW_AGENT_IMAGE}
+  tags: [$REVIEW_AGENT_RUNNER_TAG]
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $AMPHION_AI_API_KEY'
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - git fetch -q origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    # 规则从目标分支取：被审分支改自己的 .review-agent/ 不生效
+    - mkdir -p .review-rules
+    - |
+      if git archive "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" .review-agent 2>/dev/null | tar -x -C .review-rules; then
+        echo "规则取自目标分支：$(ls .review-rules/.review-agent)"
+      else
+        echo "目标分支没有 .review-agent/，用镜像里的打包默认配置"
+      fi
+    # 仓库规则文档（config.json 的 context_docs）也从目标分支取，取不到时 runner 会退回被审分支里的那份
+    - |
+      for doc in $(python3 /opt/review-agent/runner.py context-docs --rules-root .review-rules); do
+        git archive "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" "$doc" 2>/dev/null | tar -x -C .review-rules || true
+      done
+    - |
+      python3 /opt/review-agent/runner.py pr-review \
+        --repo-root . --rules-root .review-rules \
+        --base "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --head "$CI_COMMIT_SHA" --merge-base \
+        --gitlab-project "$CI_PROJECT_ID" --mr "$CI_MERGE_REQUEST_IID" \
+        --out review-agent-out/report.json
+  artifacts:
+    when: always
+    expire_in: 2 weeks
+    paths: [review-agent-out/]

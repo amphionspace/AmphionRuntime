@@ -1,45 +1,61 @@
 {
+  "_note": "这是打包进镜像的默认配置，只放对任何仓库都成立的项。被审仓库可以在自己根目录放 .review-agent/config.json 覆盖任意顶层键（整键替换），误报沉淀放 .review-agent/repo_facts.md。分级 tiers 按文件后缀给通用默认：源码走全量、图片与锁文件跳过、其余轻量；按路径分级、对端同名文件映射、要给模型的仓库规则文档都属于仓库特有，默认留空。",
   "tiers": [
     {
       "name": "skip",
       "globs": [
-        "*License*SN*.xlsx",
-        "*License*.xlsx",
-        "License*",
         "*.png",
         "*.jpg",
-        "*.svg"
+        "*.jpeg",
+        "*.gif",
+        "*.svg",
+        "*.ico",
+        "*.pdf",
+        "*.xlsx",
+        "*.docx",
+        "*.lock",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "Cargo.lock",
+        "poetry.lock",
+        "go.sum"
       ]
     },
     {
       "name": "full",
       "globs": [
-        "asr/android/sdk*/src/main/**",
-        "asr/harmony/sdk*/src/main/**",
-        "asr/native/**",
-        "shared/**",
-        "tts/**/src/main/**",
-        "third_party/patches/**",
-        "third_party/sherpa-onnx",
-        "asr/tools/*.sh",
-        "asr/tools/*.py",
-        "delivery/**/*.sh",
-        "delivery/**/*.py",
-        ".github/workflows/**",
-        ".gitlab-ci.yml",
-        "tools/review-agent/**"
-      ]
-    },
-    {
-      "name": "light",
-      "globs": [
-        "docs/**",
-        "delivery/**",
-        "reports/**",
-        "**/*.md",
-        "**/*.xlsx",
-        "**/*.json",
-        "**/*.json5"
+        "*.c",
+        "*.h",
+        "*.cc",
+        "*.cpp",
+        "*.hpp",
+        "*.m",
+        "*.mm",
+        "*.rs",
+        "*.go",
+        "*.java",
+        "*.kt",
+        "*.kts",
+        "*.swift",
+        "*.ts",
+        "*.tsx",
+        "*.ets",
+        "*.js",
+        "*.jsx",
+        "*.py",
+        "*.rb",
+        "*.php",
+        "*.cs",
+        "*.scala",
+        "*.sql",
+        "*.sh",
+        "*.bash",
+        "*.zsh",
+        "Dockerfile",
+        "*.gradle",
+        "CMakeLists.txt",
+        "*.cmake"
       ]
     }
   ],
@@ -72,9 +88,7 @@
     ".secure/**",
     "**/local.properties"
   ],
-  "forbidden_allowlist": [
-    "asr/harmony/sdk/src/main/cpp/libs/arm64-v8a/libonnxruntime.provenance.json"
-  ],
+  "forbidden_allowlist": [],
   "secret_patterns": {
     "AWS access key": "AKIA[0-9A-Z]{16}",
     "GitHub token": "gh[pousr]_[A-Za-z0-9]{30,}",
@@ -120,68 +134,49 @@
     "ai-generated",
     "ai generated"
   ],
-  "counterparts": [
-    {
-      "from": "^asr/android/(sdk[^/]*)/src/main/java/.*/([A-Za-z0-9_]+)\\.kt$",
-      "search_root": "asr/harmony/{1}/src/main/ets",
-      "stem": 2,
-      "exts": [
-        ".ets",
-        ".ts"
-      ]
-    },
-    {
-      "from": "^asr/harmony/(sdk[^/]*)/src/main/ets/.*/([A-Za-z0-9_]+)\\.(ets|ts)$",
-      "search_root": "asr/android/{1}/src/main/java",
-      "stem": 2,
-      "exts": [
-        ".kt"
-      ]
-    },
-    {
-      "from": "^asr/android/(sdk[^/]*)/src/main/cpp/([A-Za-z0-9_]+)\\.(cpp|cc|h)$",
-      "search_root": "asr/harmony/sdk*/src/main/cpp",
-      "stem": 2,
-      "exts": [
-        ".cpp",
-        ".cc",
-        ".h"
-      ],
-      "alt_suffixes": [
-        "_jni"
-      ],
-      "note": "鸿蒙 native 源码集中在 sdk/src/main/cpp，跨模块命中是预期"
-    },
-    {
-      "from": "^asr/harmony/(sdk[^/]*)/src/main/cpp/([A-Za-z0-9_]+)\\.(cpp|cc|h)$",
-      "search_root": "asr/android/sdk*/src/main/cpp",
-      "stem": 2,
-      "exts": [
-        ".cpp",
-        ".cc",
-        ".h"
-      ],
-      "alt_suffixes": [
-        "_jni"
-      ]
-    }
-  ],
+  "counterparts": [],
   "context_docs": [
-    "AGENTS.md",
-    "docs/engineering/ASR_CONTRACTS.md"
+    "AGENTS.md"
   ],
   "llm": {
     "backend": "openai",
-    "base_url": "https://api.deepseek.com",
-    "api_key_env": "DEEPSEEK_API_KEY",
-    "models": {
-      "full": "deepseek-chat",
-      "light": "deepseek-chat"
+    "base_url": "https://ai2api.amphiondev.com/v1",
+    "api_key_env": "AMPHION_AI_API_KEY",
+    "model_env": {
+      "full": "REVIEW_MODEL_FULL",
+      "light": "REVIEW_MODEL_LIGHT"
     },
-    "note": "backend 可选 openai（任何 OpenAI 兼容接口，含 DeepSeek）/ anthropic / claude-cli。deepseek-reasoner 的 max_tokens 含思考过程，8000 会被思考耗尽导致答案为空，若启用请用 max_tokens_by_model 里的 32000",
+    "models": {
+      "full": "gpt-6.2-astra",
+      "light": "gpt-6.2-astra"
+    },
+    "note": "公司 AI 接口（Sub2API 网关，OpenAI 兼容）。Key 从 Flow 取：飞书私聊小助手说「我的 AI 接口 Key」，或控制台「资源」页复制，落到 CI 变量 AMPHION_AI_API_KEY，不进仓库。模型可用性要用 `runner.py probe` 实测：网关后面是 Codex/ChatGPT 账号，`runner.py models` 列出的 31 个里有一部分报 model_not_found（如 gpt-5.4-mini、gpt-5.3-codex-spark）。两档都用 gpt-6.2-astra（12-07 定，探针见 docs/engineering/REVIEW_PROGRAM_PLAN_20261130.md 第七节；全量与轻量的差别在提示深度，不在模型，要再分档改 models 即可），可用 REVIEW_MODEL_FULL / REVIEW_MODEL_LIGHT 覆盖，临时试跑用 --model。backend 可选 openai（任何 OpenAI 兼容接口）/ anthropic / claude-cli。",
     "max_tokens_by_model": {
+      "codex-auto-review": 8000,
+      "deepseek-chat": 8000,
       "deepseek-reasoner": 32000,
-      "deepseek-chat": 8000
+      "gpt-6": 8000,
+      "gpt-6.1-sol": 8000,
+      "gpt-6.2-astra": 8000,
+      "gpt-6.2-sol": 8000
+    },
+    "alternatives": {
+      "deepseek": {
+        "base_url": "https://api.deepseek.com",
+        "api_key_env": "DEEPSEEK_API_KEY",
+        "models": {
+          "full": "deepseek-chat",
+          "light": "deepseek-chat"
+        }
+      },
+      "volcengine-ark": {
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "api_key_env": "ARK_API_KEY",
+        "models": {
+          "full": "doubao-seed（具体型号见方舟控制台）",
+          "light": "同上"
+        }
+      }
     }
   },
   "models_anthropic": {

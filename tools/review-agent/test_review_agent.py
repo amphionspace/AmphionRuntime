@@ -1,4 +1,6 @@
 """标准库 unittest：python3 -m unittest tools/review-agent/test_review_agent.py"""
+import io
+import types
 import json
 import os
 import subprocess
@@ -15,7 +17,12 @@ import platform_github  # noqa: E402
 import tools_fs  # noqa: E402
 from classify import classify, counterparts, tier_of  # noqa: E402
 
-CFG = json.load(open(os.path.join(HERE, "config.json"), encoding="utf-8"))
+import runner  # noqa: E402
+
+REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
+# 本仓库的实际配置 = 打包默认 + 根目录 .review-agent/config.json（下面的分级与对端断言都按本仓库的规则）
+CFG = runner.load_cfg(None, REPO_ROOT)
+PACKAGED = json.load(open(os.path.join(HERE, "config.json"), encoding="utf-8"))
 
 
 def make_repo(files):
@@ -210,6 +217,141 @@ class OpenAICompatLoopTest(unittest.TestCase):
                 llm_openai_compat.review("s", "u", "m", 1, 10, REPO, lambda m: None)
 
 
+class OpenAICompatGatewayTest(unittest.TestCase):
+    """网关（公司 AI 接口 Sub2API 一类）转给的上游不支持 function calling 时，要降级到无工具再给结论。"""
+
+    def test_tools_rejected_falls_back_to_no_tools(self):
+        import llm_openai_compat
+        calls = []
+
+        def fake_post(base_url, key, payload):
+            calls.append(json.loads(json.dumps(payload)))
+            if "tools" in payload:
+                raise RuntimeError("LLM API 400: {\"error\": {\"message\": \"model does not support tool use\"}}")
+            return {"usage": {"prompt_tokens": 3, "completion_tokens": 1},
+                    "choices": [{"message": {"role": "assistant", "content": '{"findings": [], "unknowns": []}'}}]}
+        with mock.patch.object(llm_openai_compat, "_post", fake_post), mock.patch.dict(os.environ, {"GW_KEY": "x"}):
+            text, usage = llm_openai_compat.review("s", "u", "m", 3, 100, REPO, lambda m: None,
+                                                   base_url="https://gw.example/v1", api_key_env="GW_KEY")
+        self.assertEqual(json.loads(text), {"findings": [], "unknowns": []})
+        self.assertIn("tools", calls[0])
+        self.assertNotIn("tools", calls[1])
+        self.assertNotIn("tool_choice", calls[1])
+        self.assertIn("不支持工具调用", calls[1]["messages"][-1]["content"])
+
+    def test_other_400_still_raises(self):
+        import llm_openai_compat
+
+        def fake_post(base_url, key, payload):
+            raise RuntimeError("LLM API 400: {\"error\": {\"message\": \"insufficient quota\"}}")
+        with mock.patch.object(llm_openai_compat, "_post", fake_post), mock.patch.dict(os.environ, {"GW_KEY": "x"}):
+            with self.assertRaises(RuntimeError):
+                llm_openai_compat.review("s", "u", "m", 2, 100, REPO, lambda m: None, api_key_env="GW_KEY")
+
+    def test_list_models(self):
+        import llm_openai_compat
+
+        class Fake:
+            def __enter__(self):
+                return io.BytesIO(json.dumps({"data": [{"id": "a"}, {"id": "b"}, {"no_id": 1}]}).encode())
+
+            def __exit__(self, *_):
+                return False
+        with mock.patch.object(llm_openai_compat.urllib.request, "urlopen", lambda *a, **k: Fake()), \
+                mock.patch.dict(os.environ, {"GW_KEY": "x"}):
+            self.assertEqual(llm_openai_compat.list_models("https://gw.example/v1", "GW_KEY"), ["a", "b"])
+
+    def test_list_models_without_key(self):
+        import llm_openai_compat
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(RuntimeError):
+                llm_openai_compat.list_models("https://gw.example/v1", "GW_KEY")
+
+
+class VerdictLineTest(unittest.TestCase):
+    """Flow 的合并前评审按 sha 取这一行；截断时不能算通过。"""
+
+    def test_pass_block_unknown(self):
+        import runner
+        sha = "0" * 40
+        self.assertIn("verdict=pass blocking=0", runner.verdict_line(sha, [{"level": "提醒"}], {}))
+        self.assertIn("verdict=block blocking=2", runner.verdict_line(sha, [{"level": "阻断"}] * 2, {}))
+        self.assertIn("verdict=unknown", runner.verdict_line(sha, [], {"truncated": True}))
+
+    def test_line_is_in_the_comment_and_carries_head_sha(self):
+        import runner
+        cfg = {"comment_marker": "<!-- m -->"}
+        md = runner.render_markdown({"head": "f" * 40}, "full", [{"level": "阻断", "title": "t"}],
+                                    {"findings": [], "unknowns": []}, {}, cfg, "openai", "gw")
+        self.assertIn("<!-- amphion-review-verdict sha=%s verdict=block blocking=1 -->" % ("f" * 40), md)
+
+
+class ProbeTest(unittest.TestCase):
+    """选型探针：网关上的型号没有先验知识，靠实测表格选，所以这几种结果都要分清。"""
+
+    def _probe(self, handler):
+        import llm_openai_compat
+        with mock.patch.object(llm_openai_compat, "_post", handler), mock.patch.dict(os.environ, {"K": "x"}):
+            return llm_openai_compat.probe("m", "https://gw/v1", "K")
+
+    def test_good_model(self):
+        out = self._probe(lambda b, k, p: {"usage": {"prompt_tokens": 90, "completion_tokens": 20}, "choices": [
+            {"finish_reason": "stop", "message": {"content": '{"findings": [{"level": "阻断", "title": "超时设为 0"}]}'}}]})
+        self.assertEqual((out["ok"], out["tools"], out["json"]), (True, "支持", True))
+        self.assertEqual((out["input"], out["output"], out["finish"]), (90, 20, "stop"))
+        self.assertIn("findings 1 条", out["note"])
+
+    def test_tools_unsupported_is_reported_not_fatal(self):
+        def handler(base, key, payload):
+            if "tools" in payload:
+                raise RuntimeError("LLM API 400: tool use is not supported")
+            return {"usage": {}, "choices": [{"message": {"content": '{"findings": []}'}}]}
+        out = self._probe(handler)
+        self.assertEqual((out["ok"], out["tools"], out["json"]), (True, "不支持", True))
+
+    def test_non_json_output(self):
+        out = self._probe(lambda b, k, p: {"usage": {}, "choices": [{"message": {"content": "这个改动有风险"}}]})
+        self.assertTrue(out["ok"])
+        self.assertFalse(out["json"])
+        self.assertIn("不是 JSON", out["note"])
+
+    def test_unusable_model(self):
+        def handler(base, key, payload):
+            raise RuntimeError("LLM API 404: model not found")
+        out = self._probe(handler)
+        self.assertFalse(out["ok"])
+        self.assertIn("404", out["note"])
+
+
+class ModelPickTest(unittest.TestCase):
+    """网关的模型 id 不写死在仓库里：先取环境变量，再回落 config，两边都空要报清楚。"""
+
+    def setUp(self):
+        import runner
+        self.runner = runner
+        self.cfg = {"llm": {"backend": "openai", "model_env": {"full": "REVIEW_MODEL_FULL"}, "models": {"full": ""}}}
+        self.args = types.SimpleNamespace(backend=None, model=None)
+
+    def test_env_wins(self):
+        with mock.patch.dict(os.environ, {"REVIEW_MODEL_FULL": " gw-strongest "}):
+            self.assertEqual(self.runner.pick_backend_and_model(self.args, self.cfg, "full"), ("openai", "gw-strongest"))
+
+    def test_config_fallback(self):
+        cfg = {"llm": {"backend": "openai", "model_env": {"full": "REVIEW_MODEL_FULL"}, "models": {"full": "in-config"}}}
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(self.runner.pick_backend_and_model(self.args, cfg, "full"), ("openai", "in-config"))
+
+    def test_flag_wins(self):
+        args = types.SimpleNamespace(backend=None, model="from-flag")
+        self.assertEqual(self.runner.pick_backend_and_model(args, self.cfg, "full"), ("openai", "from-flag"))
+
+    def test_missing_model_says_what_to_set(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(SystemExit) as caught:
+                self.runner.pick_backend_and_model(self.args, self.cfg, "full")
+        self.assertIn("REVIEW_MODEL_FULL", str(caught.exception))
+
+
 class OpenAICompatTruncationTest(unittest.TestCase):
     def test_length_with_empty_content_reports_unknown(self):
         import llm_openai_compat
@@ -280,12 +422,50 @@ class MetricsTest(unittest.TestCase):
 
 
 class PromptContextTest(unittest.TestCase):
-    def test_repo_facts_included(self):
+    def test_repo_facts_included(self):  # 规则从 rules_root 取，默认就是被审仓库
         import runner
         meta = {"title": "t", "branch": "b", "base": "0" * 40, "head": "1" * 40, "body": ""}
-        user = runner.build_user_prompt(meta, {"docs/a.md": "light"}, "light", [], [], "diff", CFG, REPO)
+        # rules_root 给本仓库根：读到的是 .review-agent/repo_facts.md
+        user = runner.build_user_prompt(meta, {"docs/a.md": "light"}, "light", [], [], "diff", CFG, REPO,
+                                        rules_root=REPO_ROOT)
         self.assertIn("已裁定事项", user)
         self.assertIn("本次为【轻量】审查", user)
+
+    def test_rules_come_from_rules_root_not_the_reviewed_tree(self):
+        """CI 里规则要从基线副本取：被审分支里放一份不同的规则不应生效。"""
+        import runner
+        with tempfile.TemporaryDirectory() as d:
+            for root, facts in ((os.path.join(d, "base"), "基线口径"), (os.path.join(d, "pr"), "PR 自己塞的口径")):
+                os.makedirs(os.path.join(root, ".review-agent"))
+                with open(os.path.join(root, ".review-agent", "repo_facts.md"), "w", encoding="utf-8") as f:
+                    f.write(facts)
+            meta = {"title": "t", "branch": "b", "base": "0" * 40, "head": "1" * 40, "body": ""}
+            cfg = dict(PACKAGED, context_docs=[])
+            user = runner.build_user_prompt(meta, {}, "light", [], [], "d", cfg, os.path.join(d, "pr"),
+                                            rules_root=os.path.join(d, "base"))
+        self.assertIn("基线口径", user)
+        self.assertNotIn("PR 自己塞的口径", user)
+
+    def test_packaged_defaults_have_no_repo_specifics(self):
+        """打包的默认配置要对任何仓库成立：不带按路径分级、对端映射和白名单。"""
+        self.assertEqual(PACKAGED["counterparts"], [])
+        self.assertEqual(PACKAGED["forbidden_allowlist"], [])
+        self.assertEqual(PACKAGED["context_docs"], ["AGENTS.md"])
+        for tier in PACKAGED["tiers"]:
+            for g in tier["globs"]:
+                self.assertNotIn("/", g, "打包默认的分级只按后缀，不按路径：%s" % g)
+
+    def test_repo_overlay_wins(self):
+        import runner
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, ".review-agent"))
+            with open(os.path.join(d, ".review-agent", "config.json"), "w", encoding="utf-8") as f:
+                json.dump({"_note": "忽略下划线开头的键", "context_docs": ["X.md"], "default_tier": "full"}, f)
+            cfg = runner.load_cfg(None, d)
+        self.assertEqual(cfg["context_docs"], ["X.md"])
+        self.assertEqual(cfg["default_tier"], "full")
+        self.assertNotIn("_note", cfg)
+        self.assertEqual(cfg["secret_patterns"], PACKAGED["secret_patterns"])  # 没覆盖的仍是打包默认
 
     def test_platform_of(self):
         import runner
