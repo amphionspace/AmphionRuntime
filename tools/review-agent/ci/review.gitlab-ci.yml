@@ -1,17 +1,15 @@
-# 任何 GitLab 项目接入评审 agent。两种接法：
+# 任何 GitLab 项目接入评审 agent：在自己的 .gitlab-ci.yml 里
 #
-# （A）当前可用：把本文件复制到你的项目（例如 ci/review.gitlab-ci.yml），再在 .gitlab-ci.yml 里
-#        include:
-#          - local: ci/review.gitlab-ci.yml
-#      agent 本体不随这份文件走——它在镜像里（REVIEW_AGENT_IMAGE），所以复制的只是这几十行作业定义。
+#   include:
+#     - project: amphion/amphionreview
+#       file: /ci/review.gitlab-ci.yml
 #
-# （B）等 agent 在本 GitLab 上有权威副本后，改成跨项目 include，省掉复制：
-#        include:
-#          - project: <agent 在 GitLab 上的项目路径>
-#            file: /tools/review-agent/ci/review.gitlab-ci.yml
-#      注意：GitLab 的 include: project 只能引用**同一个 GitLab 实例**上的项目。agent 仓库
-#      （AmphionRuntime）目前在 GitHub，git.amphiondev.com 上的 amphion/AmphionRuntime 是
-#      2026-10-26 的旧镜像、不含本文件，照它写 include 会直接失败。
+# 权威副本在公司 GitLab 的 amphion/amphionreview（2026-12-07 定）：agent 本体、提示、打包默认配置与
+# 本模板都以那里为准，各项目统一从那里 include，不再复制、也不走 amphion/AmphionRuntime 的旧镜像
+# （那是 2026-10-26 的镜像，不含这些文件；GitLab 的 include: project 只能引用同一实例上的项目）。
+#
+# 过渡期（amphionreview 还没建好或还没填充时）可以先把本文件复制到自己项目，再 include: local，
+# 行为完全一样——agent 本体在镜像里（REVIEW_AGENT_IMAGE），这份文件只是作业定义。
 #
 # 需要的项目变量：AMPHION_AI_API_KEY（公司 AI 接口 Key，受保护、掩码）、
 # REVIEW_MODEL_FULL / REVIEW_MODEL_LIGHT（网关上的模型 id，用 `runner.py models` 查）、

@@ -32,20 +32,20 @@ agent 本体与**通用**规则（密钥模式、提交规范、预算、模型�
 第 2 条是兜底：薄层忘了传 `--rules-root`（或某个仓库用的是旧版薄层）时，最坏情况是规则退化成打包默认，
 而不是让被审分支自带规则生效。
 
-**别的项目接入**：不要复制本仓库的 `.gitlab-ci.yml`（它从仓库里取 agent 源码），用镜像版模板
-`tools/review-agent/ci/review.gitlab-ci.yml`——把那份文件复制到你的项目再 `include: local:`：
+**权威副本在公司 GitLab 的 `amphion/amphionreview`**（2026-12-07 定）：agent 本体、提示、打包默认配置
+与 CI 模板都以那里为准，各项目统一从那里 include，不再复制、也不走 `amphion/AmphionRuntime` 的旧镜像。
 
 ```yaml
 include:
-  - local: ci/review.gitlab-ci.yml
+  - project: amphion/amphionreview
+    file: /ci/review.gitlab-ci.yml
 ```
 
-复制的只是几十行作业定义，agent 本体在镜像里（`REVIEW_AGENT_IMAGE`），所以升级规则不需要各项目再同步这份文件。
+过渡期（`amphionreview` 还没填充时）可以先把 `tools/review-agent/ci/review.gitlab-ci.yml` 复制到自己项目再
+`include: local:`，行为完全一样——agent 本体在镜像里（`REVIEW_AGENT_IMAGE`），这份文件只是作业定义。
 
-> 为什么不是跨项目 `include: project:`：GitLab 的 `include: project` 只能引用**同一实例**上的项目，
-> 而 agent 仓库在 GitHub；`git.amphiondev.com/amphion/AmphionRuntime` 是 2026-10-26 的旧镜像、不含这些文件。
-> 要省掉复制，得先在本 GitLab 上有一份权威副本（新建一个 agent 项目，或把本仓库的镜像恢复同步），那之后改成
-> 模板注释里的接法 B。
+> 本仓库的 `tools/review-agent/` 与 `amphionreview` 的关系：搬过去之后以 `amphionreview` 为准，
+> 本仓库只保留自己的 `.review-agent/` 规则与薄层。搬迁未完成前两边内容相同。
 
 镜像用 `tools/review-agent/Dockerfile`，`TAG=20261207 bash tools/review-agent/publish.sh` 推到公司 TCR。
 **镜像 tag 就是审查规则的版本**：各项目固定一个 tag，升级规则＝推新 tag + 各项目改一行 `REVIEW_AGENT_IMAGE`，
@@ -67,7 +67,7 @@ include:
 汇总评论末尾会多一行机器可读结论，供 Flow 的合并前评审（`feedback_merge::Reviewer`）按提交号取：
 
 ```text
-<!-- amphion-review-verdict sha=<40 位> verdict=pass|block|unknown blocking=<条数> -->
+<!-- ai-review-verdict sha=<40 位> verdict=pass|block|unknown blocking=<条数> -->
 ```
 
 `verdict` 只回答「这个提交能不能合」：阻断 0 条且输出没被截断才是 `pass`；截断时给 `unknown`（模型只看了一部分，
