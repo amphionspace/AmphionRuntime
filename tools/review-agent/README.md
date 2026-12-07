@@ -21,9 +21,16 @@ agent 本体与**通用**规则（密钥模式、提交规范、预算、模型�
 
 本仓库自己的那份就在根目录 `.review-agent/`，可当样例。
 
-**规则从哪读（安全边界）**：`--rules-root` 指向**基线分支**的副本，CI 必须给，否则被审分支能改自己的分级、
-白名单和误报清单。两个薄层都已经这么做（`git archive` / `sparse-checkout` 把 `.review-agent/` 与 `context_docs`
-一起从目标分支取出来）。本地试跑不给就读被审仓库本身，方便。
+**规则从哪读（安全边界）**：规则绝不从被审分支读，否则 PR 能改自己的分级、白名单和误报清单。优先级：
+
+1. 显式 `--rules-root`——指向**基线分支**的副本，两个薄层都这么给（`git archive` / `sparse-checkout`
+   把 `.review-agent/` 与 `context_docs` 一起从目标分支取出来）；
+2. CI 里（有环境变量 `CI`）没给 `--rules-root`：用 runner 自己旁边那份基线副本（薄层把 agent 取到
+   `.review-base/` 时就是这种情形）；旁边也没有就**只用打包默认配置并打警告**，仍然不读被审分支；
+3. 本地试跑（不在 CI）：读被审仓库本身，方便。
+
+第 2 条是兜底：薄层忘了传 `--rules-root`（或某个仓库用的是旧版薄层）时，最坏情况是规则退化成打包默认，
+而不是让被审分支自带规则生效。
 
 **别的项目接入**：不要复制本仓库的 `.gitlab-ci.yml`（它从仓库里取 agent 源码），用镜像版模板
 `tools/review-agent/ci/review.gitlab-ci.yml`——把那份文件复制到你的项目再 `include: local:`：

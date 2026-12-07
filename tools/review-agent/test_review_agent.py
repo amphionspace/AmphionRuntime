@@ -286,6 +286,33 @@ class VerdictLineTest(unittest.TestCase):
         self.assertIn("<!-- amphion-review-verdict sha=%s verdict=block blocking=1 -->" % ("f" * 40), md)
 
 
+class RulesRootResolveTest(unittest.TestCase):
+    """规则来源的优先级：显式 > CI 里 runner 旁边的基线副本 > 打包默认；CI 里绝不读被审分支。"""
+
+    def test_explicit_wins(self):
+        with mock.patch.dict(os.environ, {"CI": "true"}):
+            self.assertEqual(runner.resolve_rules_root("/base", "/pr"), "/base")
+
+    def test_local_run_reads_the_repo(self):
+        env = {k: v for k, v in os.environ.items() if k != "CI"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(runner.resolve_rules_root(None, "/pr"), "/pr")
+
+    def test_ci_without_flag_never_reads_the_reviewed_tree(self):
+        """薄层忘了传 --rules-root 时，宁可用打包默认，也不读被审分支里的 .review-agent/。"""
+        with mock.patch.dict(os.environ, {"CI": "true"}), \
+                mock.patch.object(runner, "HERE", "/opt/review-agent"):
+            self.assertIsNone(runner.resolve_rules_root(None, "/pr"))
+
+    def test_ci_uses_rules_shipped_next_to_the_runner(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, ".review-agent"))
+            here = os.path.join(d, "tools", "review-agent")
+            os.makedirs(here)
+            with mock.patch.dict(os.environ, {"CI": "true"}), mock.patch.object(runner, "HERE", here):
+                self.assertEqual(runner.resolve_rules_root(None, "/pr"), os.path.abspath(d))
+
+
 class GenericRulesTest(unittest.TestCase):
     """第一层检查不能带仓库私货：规则出处与多端同步检查都走配置。"""
 
