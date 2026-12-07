@@ -17,7 +17,12 @@ import platform_github  # noqa: E402
 import tools_fs  # noqa: E402
 from classify import classify, counterparts, tier_of  # noqa: E402
 
-CFG = json.load(open(os.path.join(HERE, "config.json"), encoding="utf-8"))
+import runner  # noqa: E402
+
+REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
+# 本仓库的实际配置 = 打包默认 + 根目录 .review-agent/config.json（下面的分级与对端断言都按本仓库的规则）
+CFG = runner.load_cfg(None, REPO_ROOT)
+PACKAGED = json.load(open(os.path.join(HERE, "config.json"), encoding="utf-8"))
 
 
 def make_repo(files):
@@ -380,12 +385,50 @@ class MetricsTest(unittest.TestCase):
 
 
 class PromptContextTest(unittest.TestCase):
-    def test_repo_facts_included(self):
+    def test_repo_facts_included(self):  # 规则从 rules_root 取，默认就是被审仓库
         import runner
         meta = {"title": "t", "branch": "b", "base": "0" * 40, "head": "1" * 40, "body": ""}
-        user = runner.build_user_prompt(meta, {"docs/a.md": "light"}, "light", [], [], "diff", CFG, REPO)
+        # rules_root 给本仓库根：读到的是 .review-agent/repo_facts.md
+        user = runner.build_user_prompt(meta, {"docs/a.md": "light"}, "light", [], [], "diff", CFG, REPO,
+                                        rules_root=REPO_ROOT)
         self.assertIn("已裁定事项", user)
         self.assertIn("本次为【轻量】审查", user)
+
+    def test_rules_come_from_rules_root_not_the_reviewed_tree(self):
+        """CI 里规则要从基线副本取：被审分支里放一份不同的规则不应生效。"""
+        import runner
+        with tempfile.TemporaryDirectory() as d:
+            for root, facts in ((os.path.join(d, "base"), "基线口径"), (os.path.join(d, "pr"), "PR 自己塞的口径")):
+                os.makedirs(os.path.join(root, ".review-agent"))
+                with open(os.path.join(root, ".review-agent", "repo_facts.md"), "w", encoding="utf-8") as f:
+                    f.write(facts)
+            meta = {"title": "t", "branch": "b", "base": "0" * 40, "head": "1" * 40, "body": ""}
+            cfg = dict(PACKAGED, context_docs=[])
+            user = runner.build_user_prompt(meta, {}, "light", [], [], "d", cfg, os.path.join(d, "pr"),
+                                            rules_root=os.path.join(d, "base"))
+        self.assertIn("基线口径", user)
+        self.assertNotIn("PR 自己塞的口径", user)
+
+    def test_packaged_defaults_have_no_repo_specifics(self):
+        """打包的默认配置要对任何仓库成立：不带按路径分级、对端映射和白名单。"""
+        self.assertEqual(PACKAGED["counterparts"], [])
+        self.assertEqual(PACKAGED["forbidden_allowlist"], [])
+        self.assertEqual(PACKAGED["context_docs"], ["AGENTS.md"])
+        for tier in PACKAGED["tiers"]:
+            for g in tier["globs"]:
+                self.assertNotIn("/", g, "打包默认的分级只按后缀，不按路径：%s" % g)
+
+    def test_repo_overlay_wins(self):
+        import runner
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, ".review-agent"))
+            with open(os.path.join(d, ".review-agent", "config.json"), "w", encoding="utf-8") as f:
+                json.dump({"_note": "忽略下划线开头的键", "context_docs": ["X.md"], "default_tier": "full"}, f)
+            cfg = runner.load_cfg(None, d)
+        self.assertEqual(cfg["context_docs"], ["X.md"])
+        self.assertEqual(cfg["default_tier"], "full")
+        self.assertNotIn("_note", cfg)
+        self.assertEqual(cfg["secret_patterns"], PACKAGED["secret_patterns"])  # 没覆盖的仍是打包默认
 
     def test_platform_of(self):
         import runner

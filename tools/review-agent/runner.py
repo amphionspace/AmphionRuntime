@@ -29,9 +29,33 @@ def git(args, cwd):
     return subprocess.run(["git"] + args, cwd=cwd, capture_output=True, text=True, errors="replace", check=True).stdout
 
 
-def load_cfg(path):
+REPO_DIR = ".review-agent"
+
+
+def _read_json(path):
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+def load_cfg(path, rules_root=None):
+    """打包默认配置 + 被审仓库自己的覆盖（顶层键整键替换）。
+
+    任何仓库都能用同一个 runner：通用项（密钥模式、提交规范、预算、模型后端）打包在这里，
+    仓库特有的（按路径分级、对端同名文件映射、要给模型的规则文档、禁入白名单）放被审仓库的
+    `.review-agent/config.json`。`--config` 给的那份当作仓库侧覆盖，仍叠在默认之上。
+
+    `rules_root` 是读规则的地方：CI 里要指向**基线分支**的副本（见薄层的 --rules-root），
+    否则 PR 能改自己的分级、白名单和误报清单。本地试跑不给就读被审仓库本身。
+    """
+    # 下划线开头的键是给人看的说明（_note），不进配置
+    cfg = {k: v for k, v in _read_json(os.path.join(HERE, "config.json")).items() if not k.startswith("_")}
+    overlay = path or (os.path.join(rules_root, REPO_DIR, "config.json") if rules_root else None)
+    if overlay and os.path.isfile(overlay):
+        for key, value in _read_json(overlay).items():
+            if not key.startswith("_"):
+                cfg[key] = value
+        log("叠加仓库配置 %s" % overlay)
+    return cfg
 
 
 def changed_files(base, head, cwd):
@@ -68,12 +92,28 @@ def read_doc(cwd, rel):
         return f.read()
 
 
-def build_user_prompt(meta, per_tier, overall, pairs, layer1, diff, cfg, cwd):
+def repo_facts(rules_root):
+    """已裁定的误报与仓库固有事实：优先 rules_root 下的 .review-agent/repo_facts.md，没有就用打包的那份。"""
+    local = os.path.join(rules_root, REPO_DIR, "repo_facts.md")
+    if os.path.isfile(local):
+        return read_doc(rules_root, os.path.join(REPO_DIR, "repo_facts.md"))
+    return read_doc(HERE, "prompts/repo_facts.md")
+
+
+def rules_doc(rules_root, cwd, rel):
+    """仓库规则文档（context_docs）：优先基线副本，基线没带就退回被审分支里的那份。"""
+    if rules_root != cwd and os.path.isfile(os.path.join(rules_root, rel)):
+        return read_doc(rules_root, rel)
+    return read_doc(cwd, rel)
+
+
+def build_user_prompt(meta, per_tier, overall, pairs, layer1, diff, cfg, cwd, rules_root=None):
     files = "\n".join("- %s  [%s]" % (p, t) for p, t in per_tier.items())
     cps = "\n".join("- %s ↔ %s%s" % (a, b or "（无对端）", "" if (not b or c) else "（对端未改）") for a, b, c in pairs) or "- 无"
     l1 = "\n".join("- [%s] %s %s" % (f["level"], f["title"], f.get("file") or "") for f in layer1) or "- 无"
-    docs = "\n\n".join("<<%s>>\n%s" % (d, read_doc(cwd, d)) for d in cfg["context_docs"])
-    facts = read_doc(HERE, "prompts/repo_facts.md")
+    rules_root = rules_root or cwd
+    docs = "\n\n".join("<<%s>>\n%s" % (d, rules_doc(rules_root, cwd, d)) for d in cfg["context_docs"]) or "- 无"
+    facts = repo_facts(rules_root)
     depth = ("本次为【全量】审查：三类检查都做，必须用工具读被改函数上下文与对端文件。" if overall == "full"
              else "本次为【轻量】审查：改动不涉及 SDK 运行代码，只做一致性、可读性与结论是否被数据支撑的检查，不要套用契约类条目。")
     return (
@@ -201,7 +241,8 @@ def platform_of(a):
 
 def cmd_pr_review(a):
     cwd = os.path.abspath(a.repo_root)
-    cfg = load_cfg(a.config or os.path.join(HERE, "config.json"))
+    rules_root = getattr(a, "rules_root", None) or getattr(a, "repo_root", None)
+    cfg = load_cfg(a.config, rules_root)
     meta = {"title": a.title or "", "body": a.body or "", "branch": a.branch or "", "base": a.base, "head": a.head}
     if a.body_file:
         meta["body"] = read_doc(cwd, a.body_file)
@@ -235,7 +276,8 @@ def cmd_pr_review(a):
         reviewed = [p for p in paths if per_tier[p] != "skip"]
         diff = build_diff(base, a.head, reviewed, cfg, cwd)
         system = read_doc(HERE, "prompts/review_system.md")
-        user = build_user_prompt(meta, {p: per_tier[p] for p in reviewed}, overall, pairs, layer1, diff, cfg, cwd)
+        user = build_user_prompt(meta, {p: per_tier[p] for p in reviewed}, overall, pairs, layer1, diff, cfg, cwd,
+                                 rules_root=os.path.abspath(rules_root) if rules_root else None)
         text, usage = run_model(backend, system, user, model, cfg["max_turns"][overall], cfg, cwd,
                                 cfg["max_budget_usd"][overall], overall)
         model_out = parse_model_json(text)
@@ -269,7 +311,8 @@ def cmd_pr_review(a):
 
 def cmd_audit(a):
     cwd = os.path.abspath(a.repo_root)
-    cfg = load_cfg(a.config or os.path.join(HERE, "config.json"))
+    rules_root = getattr(a, "rules_root", None) or getattr(a, "repo_root", None)
+    cfg = load_cfg(a.config, rules_root)
     system = read_doc(HERE, "prompts/audit_system.md")
     user = "范围：%s\n\n问题：\n%s\n\n仓库根目录就是当前目录，用工具自行阅读。" % (a.scope, read_doc(cwd, a.question_file) if a.question_file else a.question)
     backend, model = pick_backend_and_model(a, cfg, "full")
@@ -288,8 +331,17 @@ def cmd_audit(a):
     return 0
 
 
+def cmd_context_docs(a):
+    """打印 config.json 的 context_docs（每行一个），供 CI 从基线分支取这些规则文档。"""
+    rules_root = getattr(a, "rules_root", None)
+    for doc in load_cfg(a.config, rules_root).get("context_docs", []):
+        print(doc)
+    return 0
+
+
 def cmd_models(a):
-    cfg = load_cfg(a.config or os.path.join(HERE, "config.json"))
+    rules_root = getattr(a, "rules_root", None) or getattr(a, "repo_root", None)
+    cfg = load_cfg(a.config, rules_root)
     llm = cfg.get("llm", {})
     base_url = a.base_url or llm.get("base_url", "https://api.deepseek.com")
     key_env = a.api_key_env or llm.get("api_key_env", "DEEPSEEK_API_KEY")
@@ -310,6 +362,7 @@ def main():
     p.add_argument("--merge-base", action="store_true", help="用 merge-base(base, head) 作为比较基线")
     p.add_argument("--repo-root", default=".")
     p.add_argument("--config")
+    p.add_argument("--rules-root", help="从哪里读 .review-agent/ 规则；CI 里指向基线分支的副本，默认用 --repo-root")
     p.add_argument("--github-repo", help="owner/name（GitHub）")
     p.add_argument("--pr", type=int, help="GitHub PR 号")
     p.add_argument("--gitlab-project", help="GitLab 项目 id 或 group/project 路径")
@@ -325,6 +378,10 @@ def main():
     p.add_argument("--out", help="报告 json 路径（同名 .md 一并写出）")
     p.add_argument("--fail-on-blocking", action="store_true")
     p.set_defaults(func=cmd_pr_review)
+    c = sub.add_parser("context-docs", help="打印要随审查给模型的仓库规则文档路径")
+    c.add_argument("--config")
+    c.add_argument("--rules-root")
+    c.set_defaults(func=cmd_context_docs)
     m = sub.add_parser("models", help="列出模型后端可用的模型 id（GET {base_url}/models）")
     m.add_argument("--config")
     m.add_argument("--base-url")
@@ -336,6 +393,7 @@ def main():
     q.add_argument("--question-file")
     q.add_argument("--repo-root", default=".")
     q.add_argument("--config")
+    q.add_argument("--rules-root")
     q.add_argument("--backend", choices=["openai", "anthropic", "claude-cli"])
     q.add_argument("--model")
     q.add_argument("--max-turns", type=int)

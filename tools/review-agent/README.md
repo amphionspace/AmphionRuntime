@@ -5,9 +5,37 @@
 - 第一层 `checks.py`：确定性检查（二进制/音视频/密钥文件、凭证字串、分支与提交格式、PR 说明有无验证章节、对端同名文件未改）。
 - 第二层 `runner.py` + `prompts/review_system.md`：模型审查，三个只读工具（read_file / grep / list_dir），输出固定 JSON。
 - 第三层 `platform_github.py` / `platform_gitlab.py`：一条带标记的汇总评论（每次更新而非新增），高置信阻断项发行内评论。只评论，不批准、不合并。GitHub 用 `--github-repo/--pr`，GitLab 用 `--gitlab-project/--mr`（需要 GITLAB_TOKEN）。
-- `prompts/repo_facts.md`：已裁定的误报与仓库固有事实，随上下文给模型，避免同一误报反复出现。处置表里"不采纳"的条目若会再犯，就加进这里。
+- `prompts/repo_facts.md`：打包的兜底口径（不含具体仓库内容）；真正的已裁定误报写在被审仓库的 `.review-agent/repo_facts.md`，随上下文给模型，避免同一误报反复出现。处置表里"不采纳"的条目若会再犯，就加进那里。
 - `metrics.py`：从方案文档第七节的处置表统计每轮与累计误报率，设 required 前看它。
 - `audit` 子命令：零上下文外部审视，给范围与问题，在干净 clone 上跑同一套工具。
+
+## 给任何仓库用：规则分层 + 镜像分发
+
+agent 本体与**通用**规则（密钥模式、提交规范、预算、模型后端、按后缀的默认分级）打包在 `tools/review-agent`；
+**仓库特有**的规则放被审仓库自己的 `.review-agent/`：
+
+| 文件 | 放什么 |
+| --- | --- |
+| `<repo>/.review-agent/config.json` | 覆盖 `config.json` 的任意顶层键（整键替换）：按路径分级 `tiers`、对端同名文件 `counterparts`、禁入白名单 `forbidden_allowlist`、要随审查给模型的规则文档 `context_docs` 等。`_` 开头的键只是说明，不进配置 |
+| `<repo>/.review-agent/repo_facts.md` | 该仓库已裁定的误报与固有事实；没有就用打包的兜底（空口径） |
+
+本仓库自己的那份就在根目录 `.review-agent/`，可当样例。
+
+**规则从哪读（安全边界）**：`--rules-root` 指向**基线分支**的副本，CI 必须给，否则被审分支能改自己的分级、
+白名单和误报清单。两个薄层都已经这么做（`git archive` / `sparse-checkout` 把 `.review-agent/` 与 `context_docs`
+一起从目标分支取出来）。本地试跑不给就读被审仓库本身，方便。
+
+**别的项目接入**：不要复制本仓库的 `.gitlab-ci.yml`（它从仓库里取 agent 源码），用镜像版模板：
+
+```yaml
+include:
+  - project: amphion/AmphionRuntime
+    file: /tools/review-agent/ci/review.gitlab-ci.yml
+```
+
+镜像用 `tools/review-agent/Dockerfile`，`TAG=20261207 bash tools/review-agent/publish.sh` 推到公司 TCR。
+**镜像 tag 就是审查规则的版本**：各项目固定一个 tag，升级规则＝推新 tag + 各项目改一行 `REVIEW_AGENT_IMAGE`，
+被审分支永远改不了规则。项目变量：`AMPHION_AI_API_KEY`、`REVIEW_MODEL_FULL`/`REVIEW_MODEL_LIGHT`、`GITLAB_TOKEN`。
 
 ## 模型后端：公司 AI 接口（默认）
 
