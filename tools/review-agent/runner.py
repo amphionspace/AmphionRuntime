@@ -37,6 +37,29 @@ def _read_json(path):
         return json.load(f)
 
 
+def resolve_rules_root(explicit, repo_root):
+    """决定从哪里读 `.review-agent/` 规则。
+
+    规则绝不从被审分支读——否则 PR 能改自己的分级、禁入白名单和已裁定误报清单。优先级：
+    1. 显式 `--rules-root`（薄层应当给，指向基线分支的副本）；
+    2. 没给但在 CI 里（环境变量 CI）：用 runner 自己旁边那份基线副本（薄层把 agent 连 `.review-agent/`
+       一起从目标分支取到 `.review-base/` 时就是这种情形）；找不到就只用打包默认配置，并打警告；
+    3. 本地试跑（不在 CI）：读被审仓库本身，方便。
+    """
+    if explicit:
+        return explicit
+    if not os.environ.get("CI"):
+        return repo_root
+    # runner 多半在 <基线副本>/tools/review-agent 下，往上两级看有没有随它一起取下来的规则
+    beside = os.path.abspath(os.path.join(HERE, os.pardir, os.pardir))
+    if os.path.isdir(os.path.join(beside, REPO_DIR)):
+        log("CI 未给 --rules-root，用 runner 旁边的基线规则 %s" % os.path.join(beside, REPO_DIR))
+        return beside
+    log("[warn] CI 未给 --rules-root，且 runner 旁边没有基线规则：只用打包默认配置，"
+        "不读被审分支里的 %s（避免 PR 改自己的审查规则）" % REPO_DIR)
+    return None
+
+
 def load_cfg(path, rules_root=None):
     """打包默认配置 + 被审仓库自己的覆盖（顶层键整键替换）。
 
@@ -241,7 +264,7 @@ def platform_of(a):
 
 def cmd_pr_review(a):
     cwd = os.path.abspath(a.repo_root)
-    rules_root = getattr(a, "rules_root", None) or getattr(a, "repo_root", None)
+    rules_root = resolve_rules_root(getattr(a, "rules_root", None), getattr(a, "repo_root", None))
     cfg = load_cfg(a.config, rules_root)
     meta = {"title": a.title or "", "body": a.body or "", "branch": a.branch or "", "base": a.base, "head": a.head}
     if a.body_file:
@@ -311,7 +334,7 @@ def cmd_pr_review(a):
 
 def cmd_audit(a):
     cwd = os.path.abspath(a.repo_root)
-    rules_root = getattr(a, "rules_root", None) or getattr(a, "repo_root", None)
+    rules_root = resolve_rules_root(getattr(a, "rules_root", None), getattr(a, "repo_root", None))
     cfg = load_cfg(a.config, rules_root)
     system = read_doc(HERE, "prompts/audit_system.md")
     user = "范围：%s\n\n问题：\n%s\n\n仓库根目录就是当前目录，用工具自行阅读。" % (a.scope, read_doc(cwd, a.question_file) if a.question_file else a.question)
@@ -333,7 +356,7 @@ def cmd_audit(a):
 
 def cmd_context_docs(a):
     """打印 config.json 的 context_docs（每行一个），供 CI 从基线分支取这些规则文档。"""
-    rules_root = getattr(a, "rules_root", None)
+    rules_root = resolve_rules_root(getattr(a, "rules_root", None), None)
     for doc in load_cfg(a.config, rules_root).get("context_docs", []):
         print(doc)
     return 0
@@ -364,7 +387,7 @@ def cmd_probe(a):
 
 
 def cmd_models(a):
-    rules_root = getattr(a, "rules_root", None) or getattr(a, "repo_root", None)
+    rules_root = resolve_rules_root(getattr(a, "rules_root", None), getattr(a, "repo_root", None))
     cfg = load_cfg(a.config, rules_root)
     llm = cfg.get("llm", {})
     base_url = a.base_url or llm.get("base_url", "https://api.deepseek.com")
