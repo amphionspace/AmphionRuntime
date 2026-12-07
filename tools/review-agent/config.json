@@ -147,13 +147,18 @@
       "light": "REVIEW_MODEL_LIGHT"
     },
     "models": {
-      "full": "",
-      "light": ""
+      "full": "gpt-6.2-sol",
+      "light": "codex-auto-review"
     },
-    "note": "公司 AI 接口（Sub2API 网关，OpenAI 兼容）。Key 从 Flow 取：飞书私聊小助手说「我的 AI 接口 Key」，或控制台「资源」页复制，落到 CI 变量 AMPHION_AI_API_KEY，不进仓库。模型 id 由网关的额度与上游决定，不写死在这里：先 `runner.py models` 查，再用 REVIEW_MODEL_FULL / REVIEW_MODEL_LIGHT 指定（也可临时 --model）。backend 可选 openai（任何 OpenAI 兼容接口）/ anthropic / claude-cli。",
+    "note": "公司 AI 接口（Sub2API 网关，OpenAI 兼容）。Key 从 Flow 取：飞书私聊小助手说「我的 AI 接口 Key」，或控制台「资源」页复制，落到 CI 变量 AMPHION_AI_API_KEY，不进仓库。模型可用性要用 `runner.py probe` 实测：网关后面是 Codex/ChatGPT 账号，`runner.py models` 列出的 31 个里有一部分报 model_not_found（如 gpt-5.4-mini、gpt-5.3-codex-spark）。下面两档取自 12-07 探针（见 docs/engineering/REVIEW_PROGRAM_PLAN_20261130.md 第七节），可用 REVIEW_MODEL_FULL / REVIEW_MODEL_LIGHT 覆盖，临时试跑用 --model。backend 可选 openai（任何 OpenAI 兼容接口）/ anthropic / claude-cli。",
     "max_tokens_by_model": {
+      "codex-auto-review": 8000,
+      "deepseek-chat": 8000,
       "deepseek-reasoner": 32000,
-      "deepseek-chat": 8000
+      "gpt-6": 8000,
+      "gpt-6.1-sol": 8000,
+      "gpt-6.2-astra": 8000,
+      "gpt-6.2-sol": 8000
     },
     "alternatives": {
       "deepseek": {
