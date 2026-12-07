@@ -14,6 +14,10 @@ ALLOWED_ROOT_MARKDOWN = {"AGENTS.md", "README.md"}
 ALLOWED_ROOT_DIRECTORIES = {
     ".cursor",
     ".github",
+    # 评审 agent 读本仓库的审查规则（分级、对端映射、禁入白名单、已裁定的误报）。
+    # 放根目录是跨仓库约定：同一个 agent 镜像在任何仓库都从 <repo>/.review-agent/ 读规则，
+    # 见 tools/review-agent/README.md。
+    ".review-agent",
     "asr",
     "ci",
     "delivery",
