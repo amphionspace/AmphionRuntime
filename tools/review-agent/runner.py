@@ -339,6 +339,30 @@ def cmd_context_docs(a):
     return 0
 
 
+def cmd_probe(a):
+    """横向实测几个模型，给出能不能用、支不支持工具、输出是否合法 JSON、耗时与用量。"""
+    cfg = load_cfg(a.config, None)
+    llm = cfg.get("llm", {})
+    base_url = a.base_url or llm.get("base_url")
+    key_env = a.api_key_env or llm.get("api_key_env")
+    import llm_openai_compat
+    rows = []
+    for model in [m.strip() for m in a.models.split(",") if m.strip()]:
+        log("试 %s" % model)
+        try:
+            rows.append(llm_openai_compat.probe(model, base_url, key_env, a.max_tokens))
+        except RuntimeError as error:
+            rows.append({"model": model, "ok": False, "tools": "-", "json": False, "note": str(error)[:160]})
+    head = ["模型", "可用", "工具", "JSON", "耗时 s", "入", "出", "finish", "说明"]
+    print("| " + " | ".join(head) + " |")
+    print("|" + "|".join(["---"] * len(head)) + "|")
+    for r in rows:
+        print("| %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+            r["model"], "是" if r.get("ok") else "否", r.get("tools", "-"), "是" if r.get("json") else "否",
+            r.get("seconds", "-"), r.get("input", "-"), r.get("output", "-"), r.get("finish", "-"), r.get("note", "")))
+    return 0
+
+
 def cmd_models(a):
     rules_root = getattr(a, "rules_root", None) or getattr(a, "repo_root", None)
     cfg = load_cfg(a.config, rules_root)
@@ -382,6 +406,13 @@ def main():
     c.add_argument("--config")
     c.add_argument("--rules-root")
     c.set_defaults(func=cmd_context_docs)
+    b = sub.add_parser("probe", help="横向实测几个模型，按数据选 REVIEW_MODEL_FULL / LIGHT")
+    b.add_argument("--models", required=True, help="逗号分隔的模型 id")
+    b.add_argument("--config")
+    b.add_argument("--base-url")
+    b.add_argument("--api-key-env")
+    b.add_argument("--max-tokens", type=int, default=800)
+    b.set_defaults(func=cmd_probe)
     m = sub.add_parser("models", help="列出模型后端可用的模型 id（GET {base_url}/models）")
     m.add_argument("--config")
     m.add_argument("--base-url")

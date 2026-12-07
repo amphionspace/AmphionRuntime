@@ -59,6 +59,16 @@ include:
 `verdict` 只回答「这个提交能不能合」：阻断 0 条且输出没被截断才是 `pass`；截断时给 `unknown`（模型只看了一部分，
 不能当通过依据）。
 
+**选型**：网关上的型号我们没有先验知识，用探针按同一个小任务横向实测，再按表格选，不要靠型号名猜：
+
+```
+AMPHION_AI_API_KEY=... python3 tools/review-agent/runner.py probe \
+  --models gpt-6.2-astra,gpt-6.2-sol,gpt-6.1-sol,codex-auto-review,gpt-5.4-mini
+```
+
+输出是一张表：可用 / 支不支持工具 / 输出是否合法 JSON / 耗时 / 入出 token / finish_reason。
+`REVIEW_MODEL_FULL` 取里面"支持工具 + JSON 合法 + 耗时可接受"的最强那个，`REVIEW_MODEL_LIGHT` 取便宜的一档。
+
 ```
 # 列出网关上可用的模型
 AMPHION_AI_API_KEY=... python3 tools/review-agent/runner.py models

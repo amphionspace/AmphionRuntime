@@ -286,6 +286,43 @@ class VerdictLineTest(unittest.TestCase):
         self.assertIn("<!-- amphion-review-verdict sha=%s verdict=block blocking=1 -->" % ("f" * 40), md)
 
 
+class ProbeTest(unittest.TestCase):
+    """选型探针：网关上的型号没有先验知识，靠实测表格选，所以这几种结果都要分清。"""
+
+    def _probe(self, handler):
+        import llm_openai_compat
+        with mock.patch.object(llm_openai_compat, "_post", handler), mock.patch.dict(os.environ, {"K": "x"}):
+            return llm_openai_compat.probe("m", "https://gw/v1", "K")
+
+    def test_good_model(self):
+        out = self._probe(lambda b, k, p: {"usage": {"prompt_tokens": 90, "completion_tokens": 20}, "choices": [
+            {"finish_reason": "stop", "message": {"content": '{"findings": [{"level": "阻断", "title": "超时设为 0"}]}'}}]})
+        self.assertEqual((out["ok"], out["tools"], out["json"]), (True, "支持", True))
+        self.assertEqual((out["input"], out["output"], out["finish"]), (90, 20, "stop"))
+        self.assertIn("findings 1 条", out["note"])
+
+    def test_tools_unsupported_is_reported_not_fatal(self):
+        def handler(base, key, payload):
+            if "tools" in payload:
+                raise RuntimeError("LLM API 400: tool use is not supported")
+            return {"usage": {}, "choices": [{"message": {"content": '{"findings": []}'}}]}
+        out = self._probe(handler)
+        self.assertEqual((out["ok"], out["tools"], out["json"]), (True, "不支持", True))
+
+    def test_non_json_output(self):
+        out = self._probe(lambda b, k, p: {"usage": {}, "choices": [{"message": {"content": "这个改动有风险"}}]})
+        self.assertTrue(out["ok"])
+        self.assertFalse(out["json"])
+        self.assertIn("不是 JSON", out["note"])
+
+    def test_unusable_model(self):
+        def handler(base, key, payload):
+            raise RuntimeError("LLM API 404: model not found")
+        out = self._probe(handler)
+        self.assertFalse(out["ok"])
+        self.assertIn("404", out["note"])
+
+
 class ModelPickTest(unittest.TestCase):
     """网关的模型 id 不写死在仓库里：先取环境变量，再回落 config，两边都空要报清楚。"""
 

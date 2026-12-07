@@ -46,6 +46,54 @@ def list_models(base_url, api_key_env):
     return [m.get("id") for m in (items or []) if isinstance(m, dict) and m.get("id")]
 
 
+def probe(model, base_url, api_key_env, max_tokens=800):
+    """拿一个最小评审任务试一个模型：能不能用、支不支持工具、输出是不是合法 JSON、耗时与用量。
+
+    选型用：网关上的型号我们没有先验知识，用同一个任务横向比，别靠猜。请求故意很小，不烧额度。
+    """
+    key = os.environ.get(api_key_env)
+    if not key:
+        raise RuntimeError("缺少 %s" % api_key_env)
+    system = "你是代码评审助手。只输出 JSON：{\"findings\": [{\"level\": \"阻断|建议|提醒\", \"title\": \"...\"}]}，不要解释。"
+    user = ("下面的改动把超时从 30 秒改成 0，请判断有没有问题。\n"
+            "```diff\n- const TIMEOUT_MS = 30000;\n+ const TIMEOUT_MS = 0;\n```")
+    payload = {"model": model, "max_tokens": max_tokens, "temperature": 0,
+               "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+               "tools": OPENAI_TOOLS}
+    out = {"model": model, "tools": "支持", "ok": False, "json": False, "note": ""}
+    started = time.time()
+    try:
+        resp = _post(base_url, key, payload)
+    except RuntimeError as error:
+        if not _tools_rejected(error):
+            out["note"] = str(error)[:160]
+            out["seconds"] = round(time.time() - started, 1)
+            return out
+        out["tools"] = "不支持"
+        payload.pop("tools")
+        try:
+            resp = _post(base_url, key, payload)
+        except RuntimeError as again:
+            out["note"] = str(again)[:160]
+            out["seconds"] = round(time.time() - started, 1)
+            return out
+    out["seconds"] = round(time.time() - started, 1)
+    choice = (resp.get("choices") or [{}])[0]
+    message = choice.get("message") or {}
+    content = strip_fence(message.get("content") or "")
+    usage = resp.get("usage", {})
+    out.update(ok=True, finish=choice.get("finish_reason"),
+               input=usage.get("prompt_tokens"), output=usage.get("completion_tokens"),
+               calls=len(message.get("tool_calls") or []))
+    try:
+        data = json.loads(content)
+        out["json"] = isinstance(data, dict) and "findings" in data
+        out["note"] = "findings %d 条" % len(data.get("findings") or []) if out["json"] else "JSON 里没有 findings"
+    except json.JSONDecodeError:
+        out["note"] = ("输出不是 JSON：" + content[:80].replace("\n", " ")) if content else "返回空内容"
+    return out
+
+
 def _tools_rejected(error):
     """网关/上游不支持 function calling 的 400：报文措辞各家不同，按关键词认。"""
     text = str(error).lower()
