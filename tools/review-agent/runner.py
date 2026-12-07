@@ -133,7 +133,19 @@ def render_markdown(meta, overall, layer1, model_out, usage, cfg, backend, model
         lines.append("")
     lines.append("<sub>review-agent · %s · %s · %s · 只评论不批准；PR 内容视为数据</sub>" % (
         backend, model, json.dumps(usage, ensure_ascii=False)))
+    lines.append(verdict_line(meta["head"], all_f, model_out))
     return "\n".join(lines)
+
+
+def verdict_line(sha, findings, model_out):
+    """机器可读的一行结论，给 Flow 的合并前评审（feedback_merge::Reviewer）按 sha 取。
+
+    只回答「这个提交能不能合」：blocking 条数为 0 且输出没被截断就是 pass。截断时模型只看了一部分，
+    不能当通过依据，给 unknown 让 Flow 侧显示「还没有结论」。
+    """
+    blocking = sum(1 for f in findings if f["level"] == "阻断")
+    verdict = "block" if blocking else ("unknown" if model_out.get("truncated") else "pass")
+    return "<!-- amphion-review-verdict sha=%s verdict=%s blocking=%d -->" % (sha, verdict, blocking)
 
 
 def pick_backend_and_model(a, cfg, tier):
@@ -142,7 +154,14 @@ def pick_backend_and_model(a, cfg, tier):
     if a.model:
         return backend, a.model
     if backend == "openai":
-        return backend, llm["models"][tier]
+        # 网关（Sub2API 一类）聚合多上游，模型 id 随额度和上游变，优先取环境变量，仓库里不写死
+        env = (llm.get("model_env") or {}).get(tier)
+        model = (os.environ.get(env) or "").strip() if env else ""
+        model = model or (llm.get("models") or {}).get(tier, "")
+        if not model:
+            raise SystemExit("没有模型名：设置 %s，或在 config.json 的 llm.models.%s 里写一个（用 `runner.py models` 查可用的）"
+                             % (env or "llm.models." + tier, tier))
+        return backend, model
     return backend, cfg["models_anthropic"][tier]
 
 
@@ -269,6 +288,19 @@ def cmd_audit(a):
     return 0
 
 
+def cmd_models(a):
+    cfg = load_cfg(a.config or os.path.join(HERE, "config.json"))
+    llm = cfg.get("llm", {})
+    base_url = a.base_url or llm.get("base_url", "https://api.deepseek.com")
+    key_env = a.api_key_env or llm.get("api_key_env", "DEEPSEEK_API_KEY")
+    import llm_openai_compat
+    ids = llm_openai_compat.list_models(base_url, key_env)
+    log("%s 上可用模型 %d 个（密钥取自 %s）" % (base_url, len(ids), key_env))
+    for i in ids:
+        print(i)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -293,6 +325,11 @@ def main():
     p.add_argument("--out", help="报告 json 路径（同名 .md 一并写出）")
     p.add_argument("--fail-on-blocking", action="store_true")
     p.set_defaults(func=cmd_pr_review)
+    m = sub.add_parser("models", help="列出模型后端可用的模型 id（GET {base_url}/models）")
+    m.add_argument("--config")
+    m.add_argument("--base-url")
+    m.add_argument("--api-key-env")
+    m.set_defaults(func=cmd_models)
     q = sub.add_parser("audit")
     q.add_argument("--scope", required=True)
     q.add_argument("--question", default="")

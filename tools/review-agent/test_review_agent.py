@@ -1,4 +1,6 @@
 """标准库 unittest：python3 -m unittest tools/review-agent/test_review_agent.py"""
+import io
+import types
 import json
 import os
 import subprocess
@@ -208,6 +210,104 @@ class OpenAICompatLoopTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True):
             with self.assertRaises(RuntimeError):
                 llm_openai_compat.review("s", "u", "m", 1, 10, REPO, lambda m: None)
+
+
+class OpenAICompatGatewayTest(unittest.TestCase):
+    """网关（公司 AI 接口 Sub2API 一类）转给的上游不支持 function calling 时，要降级到无工具再给结论。"""
+
+    def test_tools_rejected_falls_back_to_no_tools(self):
+        import llm_openai_compat
+        calls = []
+
+        def fake_post(base_url, key, payload):
+            calls.append(json.loads(json.dumps(payload)))
+            if "tools" in payload:
+                raise RuntimeError("LLM API 400: {\"error\": {\"message\": \"model does not support tool use\"}}")
+            return {"usage": {"prompt_tokens": 3, "completion_tokens": 1},
+                    "choices": [{"message": {"role": "assistant", "content": '{"findings": [], "unknowns": []}'}}]}
+        with mock.patch.object(llm_openai_compat, "_post", fake_post), mock.patch.dict(os.environ, {"GW_KEY": "x"}):
+            text, usage = llm_openai_compat.review("s", "u", "m", 3, 100, REPO, lambda m: None,
+                                                   base_url="https://gw.example/v1", api_key_env="GW_KEY")
+        self.assertEqual(json.loads(text), {"findings": [], "unknowns": []})
+        self.assertIn("tools", calls[0])
+        self.assertNotIn("tools", calls[1])
+        self.assertNotIn("tool_choice", calls[1])
+        self.assertIn("不支持工具调用", calls[1]["messages"][-1]["content"])
+
+    def test_other_400_still_raises(self):
+        import llm_openai_compat
+
+        def fake_post(base_url, key, payload):
+            raise RuntimeError("LLM API 400: {\"error\": {\"message\": \"insufficient quota\"}}")
+        with mock.patch.object(llm_openai_compat, "_post", fake_post), mock.patch.dict(os.environ, {"GW_KEY": "x"}):
+            with self.assertRaises(RuntimeError):
+                llm_openai_compat.review("s", "u", "m", 2, 100, REPO, lambda m: None, api_key_env="GW_KEY")
+
+    def test_list_models(self):
+        import llm_openai_compat
+
+        class Fake:
+            def __enter__(self):
+                return io.BytesIO(json.dumps({"data": [{"id": "a"}, {"id": "b"}, {"no_id": 1}]}).encode())
+
+            def __exit__(self, *_):
+                return False
+        with mock.patch.object(llm_openai_compat.urllib.request, "urlopen", lambda *a, **k: Fake()), \
+                mock.patch.dict(os.environ, {"GW_KEY": "x"}):
+            self.assertEqual(llm_openai_compat.list_models("https://gw.example/v1", "GW_KEY"), ["a", "b"])
+
+    def test_list_models_without_key(self):
+        import llm_openai_compat
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(RuntimeError):
+                llm_openai_compat.list_models("https://gw.example/v1", "GW_KEY")
+
+
+class VerdictLineTest(unittest.TestCase):
+    """Flow 的合并前评审按 sha 取这一行；截断时不能算通过。"""
+
+    def test_pass_block_unknown(self):
+        import runner
+        sha = "0" * 40
+        self.assertIn("verdict=pass blocking=0", runner.verdict_line(sha, [{"level": "提醒"}], {}))
+        self.assertIn("verdict=block blocking=2", runner.verdict_line(sha, [{"level": "阻断"}] * 2, {}))
+        self.assertIn("verdict=unknown", runner.verdict_line(sha, [], {"truncated": True}))
+
+    def test_line_is_in_the_comment_and_carries_head_sha(self):
+        import runner
+        cfg = {"comment_marker": "<!-- m -->"}
+        md = runner.render_markdown({"head": "f" * 40}, "full", [{"level": "阻断", "title": "t"}],
+                                    {"findings": [], "unknowns": []}, {}, cfg, "openai", "gw")
+        self.assertIn("<!-- amphion-review-verdict sha=%s verdict=block blocking=1 -->" % ("f" * 40), md)
+
+
+class ModelPickTest(unittest.TestCase):
+    """网关的模型 id 不写死在仓库里：先取环境变量，再回落 config，两边都空要报清楚。"""
+
+    def setUp(self):
+        import runner
+        self.runner = runner
+        self.cfg = {"llm": {"backend": "openai", "model_env": {"full": "REVIEW_MODEL_FULL"}, "models": {"full": ""}}}
+        self.args = types.SimpleNamespace(backend=None, model=None)
+
+    def test_env_wins(self):
+        with mock.patch.dict(os.environ, {"REVIEW_MODEL_FULL": " gw-strongest "}):
+            self.assertEqual(self.runner.pick_backend_and_model(self.args, self.cfg, "full"), ("openai", "gw-strongest"))
+
+    def test_config_fallback(self):
+        cfg = {"llm": {"backend": "openai", "model_env": {"full": "REVIEW_MODEL_FULL"}, "models": {"full": "in-config"}}}
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(self.runner.pick_backend_and_model(self.args, cfg, "full"), ("openai", "in-config"))
+
+    def test_flag_wins(self):
+        args = types.SimpleNamespace(backend=None, model="from-flag")
+        self.assertEqual(self.runner.pick_backend_and_model(args, self.cfg, "full"), ("openai", "from-flag"))
+
+    def test_missing_model_says_what_to_set(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(SystemExit) as caught:
+                self.runner.pick_backend_and_model(self.args, self.cfg, "full")
+        self.assertIn("REVIEW_MODEL_FULL", str(caught.exception))
 
 
 class OpenAICompatTruncationTest(unittest.TestCase):

@@ -172,16 +172,38 @@
   ],
   "llm": {
     "backend": "openai",
-    "base_url": "https://api.deepseek.com",
-    "api_key_env": "DEEPSEEK_API_KEY",
-    "models": {
-      "full": "deepseek-chat",
-      "light": "deepseek-chat"
+    "base_url": "https://ai2api.amphiondev.com/v1",
+    "api_key_env": "AMPHION_AI_API_KEY",
+    "model_env": {
+      "full": "REVIEW_MODEL_FULL",
+      "light": "REVIEW_MODEL_LIGHT"
     },
-    "note": "backend 可选 openai（任何 OpenAI 兼容接口，含 DeepSeek）/ anthropic / claude-cli。deepseek-reasoner 的 max_tokens 含思考过程，8000 会被思考耗尽导致答案为空，若启用请用 max_tokens_by_model 里的 32000",
+    "models": {
+      "full": "",
+      "light": ""
+    },
+    "note": "公司 AI 接口（Sub2API 网关，OpenAI 兼容）。Key 从 Flow 取：飞书私聊小助手说「我的 AI 接口 Key」，或控制台「资源」页复制，落到 CI 变量 AMPHION_AI_API_KEY，不进仓库。模型 id 由网关的额度与上游决定，不写死在这里：先 `runner.py models` 查，再用 REVIEW_MODEL_FULL / REVIEW_MODEL_LIGHT 指定（也可临时 --model）。backend 可选 openai（任何 OpenAI 兼容接口）/ anthropic / claude-cli。",
     "max_tokens_by_model": {
       "deepseek-reasoner": 32000,
       "deepseek-chat": 8000
+    },
+    "alternatives": {
+      "deepseek": {
+        "base_url": "https://api.deepseek.com",
+        "api_key_env": "DEEPSEEK_API_KEY",
+        "models": {
+          "full": "deepseek-chat",
+          "light": "deepseek-chat"
+        }
+      },
+      "volcengine-ark": {
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "api_key_env": "ARK_API_KEY",
+        "models": {
+          "full": "doubao-seed（具体型号见方舟控制台）",
+          "light": "同上"
+        }
+      }
     }
   },
   "models_anthropic": {
