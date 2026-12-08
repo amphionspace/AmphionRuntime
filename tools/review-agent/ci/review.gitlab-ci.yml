@@ -17,7 +17,12 @@
 #   GITLAB_TOKEN               项目 Access Token，api scope，用于发评论
 # 不要在作业里打印这些变量：masked 变量不进日志，但项目 Maintainer 能在设置里看到原值。
 #
-# Runner 必须是国内的（tags 见下）：TCR 只在国内网络可达，海外 Runner 连不上。
+# Runner 必须是国内的：TCR 只在国内网络可达，海外 Runner 连不上。默认打 [cn, verify, domestic]。
+# 各项目可用的 Runner 标签不一定相同（flow-core 的 rust-verify 用的是 internal-ci + verify），
+# 标签对不上作业会一直 pending 而不是报错，所以接入时先确认；要换就在自己项目里覆盖这一行：
+#
+#   review-agent:
+#     tags: [internal-ci, verify]
 #
 # 可选：在仓库根放 .review-agent/config.json 覆盖分级、对端映射、禁入白名单，
 # .review-agent/repo_facts.md 沉淀已裁定的误报。两者都从**目标分支**取，PR 分支改不了。
