@@ -610,12 +610,13 @@ class PromptContextTest(unittest.TestCase):
         self.assertEqual("AI_API_BASE", PACKAGED["llm"]["base_url_env"])
 
     def test_gitlab_ci_template_uses_literal_stage(self):
-        """GitLab 不展开 stage 字段里的变量，模板必须写死字面量而非 ${REVIEW_AGENT_STAGE}。"""
+        """GitLab 不展开 stage 字段里的变量，模板必须写死字面量，并默认 allow_failure: true 不拦合并。"""
         with open(os.path.join(HERE, "ci", "review.gitlab-ci.yml"), encoding="utf-8") as f:
             active = "\n".join(line for line in f if not line.lstrip().startswith("#"))
         self.assertIn("\n  stage: test\n", active)
         self.assertNotIn("REVIEW_AGENT_STAGE", active)
         self.assertIn("\n  tags: [cn, verify]\n", active)
+        self.assertIn("\n  allow_failure: true\n", active)
 
     def test_platform_of(self):
         import runner

@@ -40,7 +40,7 @@
 variables:
   # 镜像在 TCR 的 ci/ 下：推送凭据只允许推 ci/，推 amphion/ 会被拒（有意如此）
   REVIEW_AGENT_IMAGE: amphion-cn-test.tencentcloudcr.com/ci/amphionreview:latest
-  # 阻断项是否让作业失败（设为 required check 之后再开）
+  # 阻断项是否让作业失败（设为 required check 之后再开，并同时在项目侧覆盖 review-agent.allow_failure: false）
   REVIEW_FAIL_ON_BLOCKING: "0"
 
 review-agent:
@@ -48,6 +48,9 @@ review-agent:
   image: ${REVIEW_AGENT_IMAGE}
   # 固定打国内 Runner：TCR 不对海外 Runner 开放，换标签会让作业一直 pending
   tags: [cn, verify]
+  # 默认只评论、不拦合并：镜像拉取、Runner 或模型接口异常时也不把业务 MR 流水线拦红；
+  # 升为强门禁时在项目侧覆盖 allow_failure: false 并设 REVIEW_FAIL_ON_BLOCKING: "1"
+  allow_failure: true
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $AI_API_KEY'
   variables:
