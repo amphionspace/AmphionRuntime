@@ -1,0 +1,543 @@
+{
+  "_note": "角色身份（CAM++）轨道级身份分配模拟的用例与说话人标注。max_speakers 是该用例的 maxSpeakers 上限；reference 是真值：spans 为人工标的 [起, 止, 说话人]（秒，相对音频开头），rttm 指向 --rttm-root 下的 RTTM 文件。stem 是 --sf-root 下的文件名主干，需要同名 .wav 与 .npy（.npy 是 Sortformer 的逐帧后验，形状 [帧数, 4]、100 fps，由真机回放产出，不在任何数据集里，18 个合计约 1.4 MB）。12-08 从 ~/amphion-evidence/20261130-dual-voiceprint/chunk_sim.py 抽出，标注与当时逐字相同。",
+  "cases": {
+    "1A_mic": {
+      "max_speakers": 2,
+      "stem": "case-1795763041129",
+      "audio": {
+        "sha256_12": "01e80b3c816b",
+        "registered": true,
+        "dataset": "asr/dingqiao-edge-script-selfrec@v1-20261207",
+        "sample": "scr-orig-1795763041129",
+        "file": "原始-case-1795763041129.wav"
+      },
+      "reference": {
+        "kind": "spans",
+        "spans": [
+          [
+            3.0,
+            13.29,
+            "A"
+          ],
+          [
+            21.84,
+            29.49,
+            "A"
+          ],
+          [
+            39.12,
+            42.61,
+            "A"
+          ],
+          [
+            14.4,
+            21.25,
+            "P"
+          ],
+          [
+            30.72,
+            38.37,
+            "P"
+          ],
+          [
+            44.16,
+            54.09,
+            "P"
+          ]
+        ]
+      }
+    },
+    "1B_mic": {
+      "max_speakers": 2,
+      "stem": "case-1795763323677",
+      "audio": {
+        "sha256_12": "e5cfa399d519",
+        "registered": true,
+        "dataset": "asr/dingqiao-edge-script-selfrec@v1-20261207",
+        "sample": "scr-orig-1795763323677",
+        "file": "原始-case-1795763323677.wav"
+      },
+      "reference": {
+        "kind": "spans",
+        "spans": [
+          [
+            2.76,
+            14.17,
+            "A"
+          ],
+          [
+            18.5,
+            26.45,
+            "A"
+          ],
+          [
+            42.24,
+            43.81,
+            "A"
+          ],
+          [
+            14.8,
+            18.3,
+            "Q"
+          ],
+          [
+            26.88,
+            37.01,
+            "Q"
+          ],
+          [
+            39.8,
+            41.17,
+            "Q"
+          ],
+          [
+            45.12,
+            48.01,
+            "Q"
+          ],
+          [
+            51.2,
+            54.97,
+            "Q"
+          ]
+        ]
+      }
+    },
+    "2A_mic": {
+      "max_speakers": 3,
+      "stem": "case-1795763651263",
+      "audio": {
+        "sha256_12": "3ffe16fca184",
+        "registered": true,
+        "dataset": "asr/dingqiao-edge-script-selfrec@v1-20261207",
+        "sample": "scr-orig-1795763651263",
+        "file": "原始-case-1795763651263.wav"
+      },
+      "reference": {
+        "kind": "spans",
+        "spans": [
+          [
+            2.04,
+            11.65,
+            "A"
+          ],
+          [
+            49.96,
+            55.45,
+            "A"
+          ],
+          [
+            30.08,
+            37.65,
+            "P"
+          ],
+          [
+            38.4,
+            41.69,
+            "P"
+          ],
+          [
+            12.8,
+            19.49,
+            "Q"
+          ],
+          [
+            21.52,
+            29.37,
+            "Q"
+          ],
+          [
+            42.24,
+            44.49,
+            "Q"
+          ],
+          [
+            44.88,
+            45.81,
+            "Q"
+          ],
+          [
+            46.24,
+            48.29,
+            "Q"
+          ],
+          [
+            48.96,
+            49.49,
+            "Q"
+          ]
+        ]
+      }
+    },
+    "1A_vr": {
+      "max_speakers": 2,
+      "stem": "case-1795765573373",
+      "audio": {
+        "sha256_12": "d1f5ea25bddf",
+        "registered": true,
+        "dataset": "diarization/dingqiao-edge-roleplay-selfrec@v1-20261207",
+        "sample": "rp-02-vr",
+        "file": "02_自造_报案2人_VR采集源.wav"
+      },
+      "reference": {
+        "kind": "spans",
+        "spans": [
+          [
+            3.44,
+            13.21,
+            "A"
+          ],
+          [
+            21.76,
+            29.41,
+            "A"
+          ],
+          [
+            39.04,
+            42.53,
+            "A"
+          ],
+          [
+            14.28,
+            21.17,
+            "P"
+          ],
+          [
+            30.72,
+            38.29,
+            "P"
+          ],
+          [
+            43.84,
+            54.01,
+            "P"
+          ]
+        ]
+      }
+    },
+    "1B_vr": {
+      "max_speakers": 2,
+      "stem": "case-1795765849122",
+      "audio": {
+        "sha256_12": "fe4b06d05861",
+        "registered": true,
+        "dataset": "diarization/dingqiao-edge-roleplay-selfrec@v1-20261207",
+        "sample": "rp-04-vr",
+        "file": "04_自造_走访2人_VR采集源.wav"
+      },
+      "reference": {
+        "kind": "spans",
+        "spans": [
+          [
+            4.6,
+            16.09,
+            "A"
+          ],
+          [
+            20.48,
+            28.29,
+            "A"
+          ],
+          [
+            43.96,
+            45.65,
+            "A"
+          ],
+          [
+            16.68,
+            20.13,
+            "Q"
+          ],
+          [
+            28.8,
+            38.93,
+            "Q"
+          ],
+          [
+            41.68,
+            43.09,
+            "Q"
+          ],
+          [
+            47.0,
+            49.89,
+            "Q"
+          ],
+          [
+            53.0,
+            55.25,
+            "Q"
+          ]
+        ]
+      }
+    },
+    "2A_vr": {
+      "max_speakers": 3,
+      "stem": "case-1795766218223",
+      "audio": {
+        "sha256_12": "be51e27af969",
+        "registered": true,
+        "dataset": "diarization/dingqiao-edge-roleplay-selfrec@v1-20261207",
+        "sample": "rp-06-vr",
+        "file": "06_自造_调解3人_VR采集源.wav"
+      },
+      "reference": {
+        "kind": "spans",
+        "spans": [
+          [
+            6.08,
+            15.77,
+            "A"
+          ],
+          [
+            53.12,
+            55.25,
+            "A"
+          ],
+          [
+            34.08,
+            45.77,
+            "P"
+          ],
+          [
+            16.8,
+            22.69,
+            "Q"
+          ],
+          [
+            25.64,
+            33.49,
+            "Q"
+          ],
+          [
+            46.2,
+            52.37,
+            "Q"
+          ]
+        ]
+      }
+    },
+    "issue29_1124": {
+      "max_speakers": 4,
+      "stem": "issue29_1124",
+      "audio": {
+        "sha256_12": "adde0efbf774",
+        "registered": true,
+        "dataset": "diarization/dingqiao-customer-role-cases@v1-20261207",
+        "sample": "role-issue29-1124",
+        "file": "case.wav"
+      },
+      "reference": {
+        "kind": "spans",
+        "spans": [
+          [
+            2.56,
+            10.29,
+            "赵明"
+          ],
+          [
+            11.4,
+            16.77,
+            "孙丽"
+          ],
+          [
+            17.32,
+            23.17,
+            "周强"
+          ]
+        ]
+      }
+    },
+    "issue29_1118": {
+      "max_speakers": 4,
+      "stem": "issue29_1118",
+      "audio": {
+        "sha256_12": "8123d09474ec",
+        "registered": false,
+        "local_hint": "20261127-harmony-cases/replay/sf/issue29_1118.wav"
+      },
+      "reference": {
+        "kind": "spans",
+        "spans": [
+          [
+            2.5,
+            55,
+            "A"
+          ],
+          [
+            56.9,
+            113.5,
+            "B"
+          ],
+          [
+            119.5,
+            168,
+            "C"
+          ]
+        ]
+      }
+    },
+    "issue36_short": {
+      "max_speakers": 4,
+      "stem": "issue36_short",
+      "audio": {
+        "sha256_12": "296fb36f54c7",
+        "registered": true,
+        "dataset": "diarization/dingqiao-customer-role-cases@v1-20261207",
+        "sample": "role-issue36-three-short",
+        "file": "010_issue36_three_short.wav"
+      },
+      "reference": {
+        "kind": "spans",
+        "spans": [
+          [
+            3.0,
+            4.0,
+            "赵明"
+          ],
+          [
+            4.25,
+            5.25,
+            "孙丽"
+          ],
+          [
+            5.75,
+            6.6,
+            "周强"
+          ]
+        ]
+      }
+    },
+    "issue36_meeting": {
+      "max_speakers": 4,
+      "stem": "issue36_meeting",
+      "audio": {
+        "sha256_12": "c9106a317639",
+        "registered": false,
+        "local_hint": "20261127-harmony-cases/replay/sf/issue36_meeting.wav"
+      },
+      "reference": {
+        "kind": "spans",
+        "spans": [
+          [
+            1.9,
+            24.2,
+            "主持"
+          ],
+          [
+            24.8,
+            61,
+            "角色二"
+          ]
+        ]
+      }
+    },
+    "issue77_single": {
+      "max_speakers": 4,
+      "stem": "issue77_single",
+      "audio": {
+        "sha256_12": "eddf4e02b201",
+        "registered": true,
+        "dataset": "diarization/dingqiao-customer-role-cases@v1-20261207",
+        "sample": "role-issue77-single",
+        "file": "010_issue77_single.wav"
+      },
+      "reference": {
+        "kind": "spans",
+        "spans": [
+          [
+            0,
+            30,
+            "S"
+          ]
+        ]
+      }
+    },
+    "issue35_single": {
+      "max_speakers": 4,
+      "stem": "issue35_single",
+      "audio": {
+        "sha256_12": "37c08d3ee283",
+        "registered": true,
+        "dataset": "diarization/dingqiao-customer-role-cases@v1-20261207",
+        "sample": "role-issue35-single",
+        "file": "010_issue35_single.wav"
+      },
+      "reference": {
+        "kind": "spans",
+        "spans": [
+          [
+            0,
+            60,
+            "S"
+          ]
+        ]
+      }
+    },
+    "ali2_180s": {
+      "max_speakers": 4,
+      "stem": "ali2_R8009_M8018_180s",
+      "audio": {
+        "sha256_12": "8460c1bc5d1c",
+        "registered": false,
+        "local_hint": "20261127-harmony-cases/replay/sf/ali2_R8009_M8018_180s.wav"
+      },
+      "reference": {
+        "kind": "rttm",
+        "file": "ali2_R8009_M8018_180s.rttm"
+      }
+    },
+    "ali3_180s": {
+      "max_speakers": 4,
+      "stem": "ali3_180s",
+      "audio": {
+        "sha256_12": "12c6381594b2",
+        "registered": false,
+        "local_hint": "20261127-harmony-cases/replay/sf/ali3_180s.wav"
+      },
+      "reference": {
+        "kind": "rttm",
+        "file": "ali3_180s.rttm"
+      }
+    },
+    "ali4_180s": {
+      "max_speakers": 4,
+      "stem": "ali4_R8001_M8004_180s",
+      "audio": {
+        "sha256_12": "8da48af4b919",
+        "registered": false,
+        "local_hint": "20261127-harmony-cases/replay/sf/ali4_R8001_M8004_180s.wav"
+      },
+      "reference": {
+        "kind": "rttm",
+        "file": "ali4_R8001_M8004_180s.rttm"
+      }
+    },
+    "dq_257": {
+      "max_speakers": 4,
+      "stem": "dq_100350-257",
+      "audio": {
+        "sha256_12": "926d4a80d7ce",
+        "registered": false,
+        "local_hint": "20261127-harmony-cases/replay/sf/dq_100350-257.wav"
+      },
+      "reference": {
+        "kind": "rttm",
+        "file": "dq_100350-257.rttm"
+      }
+    },
+    "dq_816": {
+      "max_speakers": 4,
+      "stem": "dq_111223-816",
+      "audio": {
+        "sha256_12": "3cfc8ad95755",
+        "registered": false,
+        "local_hint": "20261127-harmony-cases/replay/sf/dq_111223-816.wav"
+      },
+      "reference": {
+        "kind": "rttm",
+        "file": "dq_111223-816.rttm"
+      }
+    }
+  }
+}
