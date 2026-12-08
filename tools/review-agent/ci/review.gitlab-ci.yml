@@ -8,12 +8,16 @@
 # 本模板都以那里为准，各项目统一从那里 include，不再复制、也不走 amphion/AmphionRuntime 的旧镜像
 # （那是 2026-10-26 的镜像，不含这些文件；GitLab 的 include: project 只能引用同一实例上的项目）。
 #
-# 过渡期（amphionreview 还没建好或还没填充时）可以先把本文件复制到自己项目，再 include: local，
-# 行为完全一样——agent 本体在镜像里（REVIEW_AGENT_IMAGE），这份文件只是作业定义。
+# 这份文件只是作业定义，agent 本体在镜像里（REVIEW_AGENT_IMAGE）。
 #
-# 需要的项目变量：AMPHION_AI_API_KEY（公司 AI 接口 Key，受保护、掩码）、
-# REVIEW_MODEL_FULL / REVIEW_MODEL_LIGHT（网关上的模型 id，用 `runner.py models` 查）、
-# GITLAB_TOKEN（项目 Access Token，api scope，用于发评论）。
+# 需要的项目变量（找铭栋用脚本写进去，把项目名告诉他即可）：
+#   AI_API_KEY / AI_API_BASE   公司 AI 接口服务账号「代码评审服务」的密钥与地址（掩码）
+#   DOCKER_AUTH_CONFIG         拉 TCR 镜像用，只读 ci/ 与 base/
+#   REVIEW_MODEL_FULL / REVIEW_MODEL_LIGHT   网关上的模型 id，用 `runner.py models` 查
+#   GITLAB_TOKEN               项目 Access Token，api scope，用于发评论
+# 不要在作业里打印这些变量：masked 变量不进日志，但项目 Maintainer 能在设置里看到原值。
+#
+# Runner 必须是国内的（tags 见下）：TCR 只在国内网络可达，海外 Runner 连不上。
 #
 # 可选：在仓库根放 .review-agent/config.json 覆盖分级、对端映射、禁入白名单，
 # .review-agent/repo_facts.md 沉淀已裁定的误报。两者都从**目标分支**取，PR 分支改不了。
@@ -21,19 +25,20 @@
 # 规则版本 = 镜像 tag。要升级规则就改 REVIEW_AGENT_IMAGE，不要在项目里改 agent 代码。
 
 variables:
-  REVIEW_AGENT_IMAGE: amphion-cn-test.tencentcloudcr.com/tools/review-agent:latest
-  # 作业放哪个 stage、用哪类 Runner：项目可以在自己的 variables 里改
+  # 镜像在 TCR 的 ci/ 下：推送凭据只允许推 ci/，推 amphion/ 会被拒（有意如此）
+  REVIEW_AGENT_IMAGE: amphion-cn-test.tencentcloudcr.com/ci/amphionreview:latest
+  # 作业放哪个 stage：项目可以在自己的 variables 里改
   REVIEW_AGENT_STAGE: test
-  REVIEW_AGENT_RUNNER_TAG: internal-ci
   # 阻断项是否让作业失败（设为 required check 之后再开）
   REVIEW_FAIL_ON_BLOCKING: "0"
 
 review-agent:
   stage: ${REVIEW_AGENT_STAGE}
   image: ${REVIEW_AGENT_IMAGE}
-  tags: [$REVIEW_AGENT_RUNNER_TAG]
+  # 固定打国内 Runner：TCR 不对海外 Runner 开放，换标签会让作业一直 pending
+  tags: [cn, verify, domestic]
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $AMPHION_AI_API_KEY'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $AI_API_KEY'
   variables:
     GIT_DEPTH: "0"
   script:

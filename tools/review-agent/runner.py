@@ -237,12 +237,26 @@ def pick_backend_and_model(a, cfg, tier):
     return backend, cfg["models_anthropic"][tier]
 
 
+def llm_endpoint(llm, default_base="https://api.deepseek.com", default_key_env="DEEPSEEK_API_KEY"):
+    """模型接口的地址与密钥变量名。
+
+    `base_url_env` 指定的环境变量存在且非空时，它覆盖 `base_url`：公司 AI 接口的服务账号由 CI 下发
+    `AI_API_BASE` / `AI_API_KEY`，网关地址因此不写死在仓库里；本地试跑不配这个变量就用 `base_url`。
+    """
+    key_env = llm.get("api_key_env", default_key_env)
+    base_url = llm.get("base_url", default_base)
+    env_name = llm.get("base_url_env")
+    if env_name:
+        base_url = os.environ.get(env_name) or base_url
+    return base_url, key_env
+
+
 def run_model(backend, system, user, model, max_turns, cfg, cwd, budget, tier="full"):
     if backend == "openai":
         import llm_openai_compat
         llm = cfg.get("llm", {})
         max_tokens = llm.get("max_tokens_by_model", {}).get(model, cfg["max_tokens"])
-        base_url, key_env = llm.get("base_url", "https://api.deepseek.com"), llm.get("api_key_env", "DEEPSEEK_API_KEY")
+        base_url, key_env = llm_endpoint(llm)
         if tier == "audit" and os.environ.get("AUDIT_API_KEY"):
             # 外部审视换厂商：密钥与地址必须成对出现，只配地址不配密钥时不切换，避免把日常密钥发到第三方地址
             key_env = "AUDIT_API_KEY"
@@ -375,8 +389,9 @@ def cmd_probe(a):
     """横向实测几个模型，给出能不能用、支不支持工具、输出是否合法 JSON、耗时与用量。"""
     cfg = load_cfg(a.config, None)
     llm = cfg.get("llm", {})
-    base_url = a.base_url or llm.get("base_url")
-    key_env = a.api_key_env or llm.get("api_key_env")
+    cfg_base, cfg_key_env = llm_endpoint(llm, default_base=None, default_key_env=None)
+    base_url = a.base_url or cfg_base
+    key_env = a.api_key_env or cfg_key_env
     import llm_openai_compat
     rows = []
     for model in [m.strip() for m in a.models.split(",") if m.strip()]:
@@ -399,8 +414,9 @@ def cmd_models(a):
     rules_root = resolve_rules_root(getattr(a, "rules_root", None), getattr(a, "repo_root", None))
     cfg = load_cfg(a.config, rules_root)
     llm = cfg.get("llm", {})
-    base_url = a.base_url or llm.get("base_url", "https://api.deepseek.com")
-    key_env = a.api_key_env or llm.get("api_key_env", "DEEPSEEK_API_KEY")
+    cfg_base, cfg_key_env = llm_endpoint(llm)
+    base_url = a.base_url or cfg_base
+    key_env = a.api_key_env or cfg_key_env
     import llm_openai_compat
     ids = llm_openai_compat.list_models(base_url, key_env)
     log("%s 上可用模型 %d 个（密钥取自 %s）" % (base_url, len(ids), key_env))

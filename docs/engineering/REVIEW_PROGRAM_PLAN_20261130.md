@@ -111,7 +111,13 @@ tools/review-agent/
       file: /ci/review.gitlab-ci.yml
   ```
 
-  作业定义是薄层，agent 本体在镜像 `amphion-cn-test.tencentcloudcr.com/amphion/amphionreview` 里，**镜像 tag 就是审查规则的版本**。镜像还没推：推送权限与公司服务账号的模型 Key 归属都在确认中（12-07 已问牛万成），确认前不要把个人 Key 配进任何 CI。
+  作业定义是薄层，agent 本体在镜像 `amphion-cn-test.tencentcloudcr.com/ci/amphionreview` 里，**镜像 tag 就是审查规则的版本**。
+- 镜像与 Key 的两个卡点 12-08 已解（铭栋下发到 amphionreview 的 CI 变量，并在国内 Runner 上实测构建推送 + 拉取跑通）：
+  - 镜像只能推 TCR 的 `ci/`，推 `amphion/` 会被拒；构建用 kaniko（`base/kaniko-executor:v1.23.2-debug-git`），不需要特权，由 git tag 触发。
+  - 模型接口读 `AI_API_KEY` / `AI_API_BASE`（服务账号「代码评审服务」），不再用个人 Key 的变量名；`AI_API_BASE` 存在时覆盖 `config.json` 的 `base_url`。
+  - 评审作业必须打国内 Runner 标签 `[cn, verify, domestic]`——TCR 只在国内网络可达，海外 Runner 连不上（原模板里的 `internal-ci` 没有对应 Runner，作业会一直 pending）。
+  - 接入方还需要 `DOCKER_AUTH_CONFIG`（只读 `ci/`、`base/`）；把项目名给铭栋，他用脚本写进项目变量。
+  - 体验期这些变量没设「受保护」，所有分支都能用，以后会收紧。不要在作业里打印它们。
 - 汇总评论末尾多一行机器可读结论，供 Flow 合并前评审按提交号取：`<!-- ai-review-verdict sha=<40 位> verdict=pass|block|unknown blocking=<条数> -->`。flow-core 侧的实现见 MR !172，只认针对当前提交的结论，`unknown` 与认不得的取值一律等、不放行。
 
 ### 把误报变成规则：repo_facts 与 metrics
@@ -210,7 +216,9 @@ gh api repos/amphionspace/AmphionRuntime/issues/<n>/comments --jq '.[-1].body'
 | 12-07 | 结论标记改成中性名、CI 模板指向 `amphionreview` | 完成，PR #335 |
 | 12-08 | agent 迁入 `amphion/amphionreview` 作为权威副本，单测改为自带样例覆盖（46 项全过） | 完成，MR !1 待合 |
 | 12-08 | flow-core 合并前评审接上 AF-210：`Reviewer::review` 新增 `account` 参数（破坏性），GitLab 侧按提交号读结论 | 完成，MR !172 待铭栋合；真实链路未验 |
-| 待定 | 推分发镜像、各项目改成从 `amphionreview` include | 等镜像推送权限与服务账号 Key |
+| 12-08 | `amphionreview` MR !1 与 flow-core MR !172 合入；镜像推送凭据与服务账号 Key 下发，国内 Runner 上实测构建推送 + 拉取跑通（铭栋） | 完成 |
+| 12-08 | 镜像路径改 `ci/amphionreview`、Key 改 `AI_API_KEY`/`AI_API_BASE`、Runner 标签改 `[cn, verify, domestic]` | 完成 |
+| 待定 | 打第一个正式 tag 发布镜像，各项目改成从 `amphionreview` include | 等 amphionreview 的 `.gitlab-ci.yml` 合入 |
 | 待定 | 换 `gpt-6.2-astra` 后重算误报率，再谈设 required | 等代码类 PR 样本 |
 | 待定 | 处置 11-30 本地试跑对 #318/#308 挑出的代码与文档问题 | 未开始 |
 

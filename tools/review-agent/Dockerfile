@@ -3,6 +3,8 @@
 #   构建推送见 publish.sh；用法见 ci/review.gitlab-ci.yml
 FROM python:3.12-slim
 
+# git 是硬要求，不只是 diff 要用：GitLab Runner 进容器后第一件事就是 git config，
+# 没有 git 的镜像连作业都起不来
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/*

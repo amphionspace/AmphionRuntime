@@ -7,8 +7,8 @@
 #   本文件换成 include amphion/amphionreview 的 /ci/review.gitlab-ci.yml，再删 tools/review-agent/。
 # - fork 来的 MR 由 runner 根据 source_project_id != project_id 跳过（GitHub 侧在 job 的 if 里跳过）。
 # - REVIEW_FAIL_ON_BLOCKING 在这里是 CI/CD 变量（GitHub 侧是仓库 Variables），设为 "1" 时阻断项让 job 失败。
-# 需要的 CI/CD 变量：GITLAB_TOKEN（项目 Access Token，api scope，用于发评论）、AMPHION_AI_API_KEY（公司 AI 接口的 Key，
-# 从 Flow 取：飞书私聊小助手说「我的 AI 接口 Key」，或控制台「资源」页复制），以及 REVIEW_MODEL_FULL / REVIEW_MODEL_LIGHT
+# 需要的 CI/CD 变量：GITLAB_TOKEN（项目 Access Token，api scope，用于发评论）、AI_API_KEY / AI_API_BASE
+# （公司 AI 接口服务账号「代码评审服务」的密钥与地址，找铭栋下发），以及 REVIEW_MODEL_FULL / REVIEW_MODEL_LIGHT
 # （网关上的模型 id，用 `runner.py models` 查）。换别的后端时按 config.json 的 llm.alternatives 改成对应密钥变量。
 stages: [review]
 

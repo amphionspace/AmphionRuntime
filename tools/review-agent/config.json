@@ -141,7 +141,8 @@
   "llm": {
     "backend": "openai",
     "base_url": "https://ai2api.amphiondev.com/v1",
-    "api_key_env": "AMPHION_AI_API_KEY",
+    "base_url_env": "AI_API_BASE",
+    "api_key_env": "AI_API_KEY",
     "model_env": {
       "full": "REVIEW_MODEL_FULL",
       "light": "REVIEW_MODEL_LIGHT"
@@ -150,7 +151,7 @@
       "full": "gpt-6.2-astra",
       "light": "gpt-6.2-astra"
     },
-    "note": "公司 AI 接口（Sub2API 网关，OpenAI 兼容）。Key 从 Flow 取：飞书私聊小助手说「我的 AI 接口 Key」，或控制台「资源」页复制，落到 CI 变量 AMPHION_AI_API_KEY，不进仓库。模型可用性要用 `runner.py probe` 实测：网关后面是 Codex/ChatGPT 账号，`runner.py models` 列出的 31 个里有一部分报 model_not_found（如 gpt-5.4-mini、gpt-5.3-codex-spark）。两档都用 gpt-6.2-astra（12-07 定，探针见 docs/engineering/REVIEW_PROGRAM_PLAN_20261130.md 第七节；全量与轻量的差别在提示深度，不在模型，要再分档改 models 即可），可用 REVIEW_MODEL_FULL / REVIEW_MODEL_LIGHT 覆盖，临时试跑用 --model。backend 可选 openai（任何 OpenAI 兼容接口）/ anthropic / claude-cli。",
+    "note": "公司 AI 接口（Sub2API 网关，OpenAI 兼容）。CI 里由服务账号「代码评审服务」下发两个变量：AI_API_KEY（密钥）与 AI_API_BASE（地址，存在时覆盖上面的 base_url），都不进仓库；本地试跑只设 AI_API_KEY 即可，地址用 base_url。不要在作业里打印它们——masked 变量不进日志，但项目 Maintainer 能在设置里看到原值。模型可用性要用 `runner.py probe` 实测：网关后面是 Codex/ChatGPT 账号，`runner.py models` 列出的 31 个里有一部分报 model_not_found（如 gpt-5.4-mini、gpt-5.3-codex-spark）。两档都用 gpt-6.2-astra（12-07 定，探针见 docs/engineering/REVIEW_PROGRAM_PLAN_20261130.md 第七节；全量与轻量的差别在提示深度，不在模型，要再分档改 models 即可），可用 REVIEW_MODEL_FULL / REVIEW_MODEL_LIGHT 覆盖，临时试跑用 --model。backend 可选 openai（任何 OpenAI 兼容接口）/ anthropic / claude-cli。",
     "max_tokens_by_model": {
       "codex-auto-review": 8000,
       "deepseek-chat": 8000,

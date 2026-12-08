@@ -47,16 +47,21 @@ include:
 > 本仓库的 `tools/review-agent/` 与 `amphionreview` 的关系：搬过去之后以 `amphionreview` 为准，
 > 本仓库只保留自己的 `.review-agent/` 规则与薄层。搬迁未完成前两边内容相同。
 
-镜像用 `tools/review-agent/Dockerfile`，`TAG=20261207 bash tools/review-agent/publish.sh` 推到公司 TCR。
+镜像在 TCR 的 `ci/` 下：`amphion-cn-test.tencentcloudcr.com/ci/amphionreview`。常规发布是在 `amphionreview`
+打 git tag，由它的 `publish-image` 作业用 kaniko 构建推送（不需要特权）；`publish.sh` 是本地手动兜底，
+需要能推 `ci/` 的凭据——推送凭据不允许推 `amphion/`。
 **镜像 tag 就是审查规则的版本**：各项目固定一个 tag，升级规则＝推新 tag + 各项目改一行 `REVIEW_AGENT_IMAGE`，
-被审分支永远改不了规则。项目变量：`AMPHION_AI_API_KEY`、`REVIEW_MODEL_FULL`/`REVIEW_MODEL_LIGHT`、`GITLAB_TOKEN`。
+被审分支永远改不了规则。项目变量：`AI_API_KEY` / `AI_API_BASE`（服务账号）、`DOCKER_AUTH_CONFIG`（拉镜像）、
+`REVIEW_MODEL_FULL`/`REVIEW_MODEL_LIGHT`、`GITLAB_TOKEN`；评审作业要打国内 Runner 标签 `[cn, verify, domestic]`，
+因为 TCR 只在国内网络可达。
 
 ## 模型后端：公司 AI 接口（默认）
 
 `config.json` 的 `llm` 默认指向公司 AI 接口（Sub2API 网关，OpenAI 兼容，`https://ai2api.amphiondev.com/v1`）：
 
-- **密钥**：环境变量 `AMPHION_AI_API_KEY`。从 Flow 取 —— 飞书私聊小助手说「我的 AI 接口 Key」，或控制台「资源」页复制；
-  落到 CI 变量（GitHub secret / GitLab 项目变量），不进仓库。
+- **密钥与地址**：`AI_API_KEY` 与 `AI_API_BASE`，由服务账号「代码评审服务」下发到 CI 变量，不进仓库。
+  `AI_API_BASE` 存在时覆盖 `config.json` 的 `base_url`（见 `llm.base_url_env`），所以网关地址不写死在仓库里；
+  本地试跑只设 `AI_API_KEY` 即可。不要在作业里打印它们——masked 变量不进日志，但项目 Maintainer 能看到原值。
 - **模型 id**：网关聚合多上游，id 随额度与上游变，所以不写死在仓库里。先 `runner.py models` 查，再用
   `REVIEW_MODEL_FULL` / `REVIEW_MODEL_LIGHT` 指定（临时试跑可用 `--model`）。两边都没有时直接报错，不会悄悄用错模型。
 - **工具降级**：网关转给的上游不支持 function calling 时，首次带 `tools` 的请求会被 400 拒掉；此时自动关掉工具重试一次，
@@ -76,7 +81,7 @@ include:
 **选型**：网关上的型号我们没有先验知识，用探针按同一个小任务横向实测，再按表格选，不要靠型号名猜：
 
 ```
-AMPHION_AI_API_KEY=... python3 tools/review-agent/runner.py probe \
+AI_API_KEY=... python3 tools/review-agent/runner.py probe \
   --models gpt-6.2-astra,gpt-6.2-sol,gpt-6.1-sol,codex-auto-review,gpt-5.4-mini
 ```
 
@@ -85,7 +90,7 @@ AMPHION_AI_API_KEY=... python3 tools/review-agent/runner.py probe \
 
 ```
 # 列出网关上可用的模型
-AMPHION_AI_API_KEY=... python3 tools/review-agent/runner.py models
+AI_API_KEY=... python3 tools/review-agent/runner.py models
 # 本地试跑（用已登录的 Claude Code CLI，不发评论）
 python3 tools/review-agent/runner.py pr-review --base main --head HEAD --merge-base --backend claude-cli --dry-run --out /tmp/r/report.json
 # 模型后端由 config.json 的 llm.backend 决定：openai（默认，DeepSeek：DEEPSEEK_API_KEY）/ anthropic（ANTHROPIC_API_KEY）/ claude-cli（本地）
