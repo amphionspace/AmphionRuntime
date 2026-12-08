@@ -67,9 +67,12 @@ def post_inline(project, iid, head_sha, items, changed_paths, extra=None):
         if f not in changed_paths or not l:
             continue
         try:
+            # old_path 必须一起给：GitLab 的 text 位置要求「改前/改后」两个路径都在，只给 new_path 会 400。
+            # 只给 new_line、不给 old_line，GitLab 就按「这是新增行」处理；改名的文件这里会落在新名字上，
+            # 定位不到时下面按失败处理、只保留汇总评论。
             _req("POST", "/projects/%s/merge_requests/%s/discussions" % (_pid(project), iid), {
                 "body": t, "position": {"position_type": "text", "base_sha": refs["base_sha"], "start_sha": refs["start_sha"],
-                                        "head_sha": refs["head_sha"], "new_path": f, "new_line": int(l)}})
+                                        "head_sha": refs["head_sha"], "old_path": f, "new_path": f, "new_line": int(l)}})
             n += 1
         except RuntimeError as e:
             print("[warn] GitLab 行内评论失败：%s" % e)

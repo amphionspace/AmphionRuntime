@@ -502,7 +502,12 @@ class GitlabTest(unittest.TestCase):
         self.assertEqual((n, stale), (1, 0))
         self.assertTrue(reqs[0][1].startswith("/projects/group%2Fproj/"))
         self.assertEqual(reqs[-2][0], "PUT")
-        self.assertEqual(reqs[-1][2]["position"]["new_line"], 3)
+        pos = reqs[-1][2]["position"]
+        self.assertEqual(pos["new_line"], 3)
+        # GitLab 的 text 位置要两个路径都在，只给 new_path 会 400（这条链路没在真实实例上跑过，先用单测钉住）
+        self.assertEqual((pos["old_path"], pos["new_path"]), ("a.kt", "a.kt"))
+        self.assertEqual(pos["position_type"], "text")
+        self.assertNotIn("old_line", pos)
 
     def test_inline_without_diff_refs_is_skipped(self):
         import platform_gitlab
@@ -579,6 +584,38 @@ class PromptContextTest(unittest.TestCase):
         self.assertEqual(cfg["default_tier"], "full")
         self.assertNotIn("_note", cfg)
         self.assertEqual(cfg["secret_patterns"], PACKAGED["secret_patterns"])  # 没覆盖的仍是打包默认
+
+    def test_llm_endpoint_prefers_the_env_base_url(self):
+        """CI 下发的 AI_API_BASE 要覆盖仓库里的 base_url；没有这个变量时仍用仓库值。"""
+        import runner
+        llm = {"base_url": "https://in-repo.example/v1", "base_url_env": "AI_API_BASE",
+               "api_key_env": "AI_API_KEY"}
+        with mock.patch.dict(os.environ, {"AI_API_BASE": "https://from-ci.example/v1"}):
+            self.assertEqual(("https://from-ci.example/v1", "AI_API_KEY"), runner.llm_endpoint(llm))
+        with mock.patch.dict(os.environ, {"AI_API_BASE": ""}):
+            self.assertEqual(("https://in-repo.example/v1", "AI_API_KEY"), runner.llm_endpoint(llm))
+        env = dict(os.environ)
+        env.pop("AI_API_BASE", None)
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(("https://in-repo.example/v1", "AI_API_KEY"), runner.llm_endpoint(llm))
+        # 没配 base_url_env 的后端（alternatives 里的那些）不受环境变量影响
+        with mock.patch.dict(os.environ, {"AI_API_BASE": "https://from-ci.example/v1"}):
+            self.assertEqual(("https://api.deepseek.com", "DEEPSEEK_API_KEY"),
+                             runner.llm_endpoint({"base_url": "https://api.deepseek.com",
+                                                  "api_key_env": "DEEPSEEK_API_KEY"}))
+
+    def test_packaged_llm_reads_the_service_account_vars(self):
+        """打包默认必须读服务账号下发的两个变量名（12-08 起不再用个人 Key 的变量名）。"""
+        self.assertEqual("AI_API_KEY", PACKAGED["llm"]["api_key_env"])
+        self.assertEqual("AI_API_BASE", PACKAGED["llm"]["base_url_env"])
+
+    def test_gitlab_ci_template_uses_literal_stage(self):
+        """GitLab 不展开 stage 字段里的变量，模板必须写死字面量而非 ${REVIEW_AGENT_STAGE}。"""
+        with open(os.path.join(HERE, "ci", "review.gitlab-ci.yml"), encoding="utf-8") as f:
+            active = "\n".join(line for line in f if not line.lstrip().startswith("#"))
+        self.assertIn("\n  stage: test\n", active)
+        self.assertNotIn("REVIEW_AGENT_STAGE", active)
+        self.assertIn("\n  tags: [cn, verify]\n", active)
 
     def test_platform_of(self):
         import runner
