@@ -19,10 +19,60 @@ from classify import classify, counterparts, tier_of  # noqa: E402
 
 import runner  # noqa: E402
 
-REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
-# 本仓库的实际配置 = 打包默认 + 根目录 .review-agent/config.json（下面的分级与对端断言都按本仓库的规则）
-CFG = runner.load_cfg(None, REPO_ROOT)
 PACKAGED = json.load(open(os.path.join(HERE, "config.json"), encoding="utf-8"))
+
+
+def make_rules_root():
+    """写一份样例的 `.review-agent/`（按路径分级、对端映射、多端同步、已裁定事项）并返回它所在的目录。
+
+    agent 本体是仓库无关的，所以测试不能去读「外面那个仓库」的规则——那样换个版式就挂。
+    下面这份照 AmphionRuntime 的覆盖裁剪而来，既是分层覆盖的被测样本，也是接入方写 `.review-agent/config.json`
+    的参照。
+    """
+    d = tempfile.mkdtemp()
+    os.makedirs(os.path.join(d, ".review-agent"))
+    overlay = {
+        "tiers": [
+            {"name": "skip", "globs": ["*License*.xlsx", "License*", "*.png", "*.jpg", "*.svg"]},
+            {"name": "full", "globs": [
+                "asr/android/sdk*/src/main/**", "asr/harmony/sdk*/src/main/**", "asr/native/**",
+                "shared/**", "tts/**/src/main/**", "third_party/patches/**",
+                "asr/tools/*.sh", "asr/tools/*.py", ".github/workflows/**", ".gitlab-ci.yml",
+            ]},
+            {"name": "light", "globs": ["docs/**", "**/*.md", "**/*.xlsx", "**/*.json"]},
+        ],
+        "forbidden_allowlist": ["asr/harmony/sdk/src/main/cpp/libs/arm64-v8a/libonnxruntime.provenance.json"],
+        "counterparts": [
+            {"from": r"^asr/android/(sdk[^/]*)/src/main/java/.*/([A-Za-z0-9_]+)\.kt$",
+             "search_root": "asr/harmony/{1}/src/main/ets", "stem": 2, "exts": [".ets", ".ts"]},
+            {"from": r"^asr/harmony/(sdk[^/]*)/src/main/ets/.*/([A-Za-z0-9_]+)\.(ets|ts)$",
+             "search_root": "asr/android/{1}/src/main/java", "stem": 2, "exts": [".kt"]},
+            {"from": r"^asr/android/(sdk[^/]*)/src/main/cpp/([A-Za-z0-9_]+)\.(cpp|cc|h)$",
+             "search_root": "asr/harmony/sdk*/src/main/cpp", "stem": 2, "exts": [".cpp", ".cc", ".h"],
+             "alt_suffixes": ["_jni"]},
+            {"from": r"^asr/harmony/(sdk[^/]*)/src/main/cpp/([A-Za-z0-9_]+)\.(cpp|cc|h)$",
+             "search_root": "asr/android/sdk*/src/main/cpp", "stem": 2, "exts": [".cpp", ".cc", ".h"],
+             "alt_suffixes": ["_jni"]},
+        ],
+        "context_docs": ["AGENTS.md", "docs/engineering/ASR_CONTRACTS.md"],
+        "platform_sync": {
+            "paths": ["asr/android/", "asr/harmony/", "tts/"],
+            "keywords": "鸿蒙|harmony|安卓|android|两端|双端|ohos",
+            "title": "PR 说明未写受影响平台",
+            "rule": "双端同名逻辑需说明是否同步；只改一端要写原因",
+            "evidence": "正文未出现鸿蒙/安卓/两端",
+        },
+    }
+    with open(os.path.join(d, ".review-agent", "config.json"), "w", encoding="utf-8") as f:
+        json.dump(overlay, f, ensure_ascii=False)
+    with open(os.path.join(d, ".review-agent", "repo_facts.md"), "w", encoding="utf-8") as f:
+        f.write("# 仓库事实与已裁定事项（审查时视为已知，不要再作为问题提出）\n\n- 样例条目\n")
+    return d
+
+
+RULES_ROOT = make_rules_root()
+# 接入方的实际配置 = 打包默认 + 它自己的 .review-agent/config.json（下面的分级与对端断言都按上面那份样例）
+CFG = runner.load_cfg(None, RULES_ROOT)
 
 
 def make_repo(files):
@@ -490,7 +540,7 @@ class PromptContextTest(unittest.TestCase):
         meta = {"title": "t", "branch": "b", "base": "0" * 40, "head": "1" * 40, "body": ""}
         # rules_root 给本仓库根：读到的是 .review-agent/repo_facts.md
         user = runner.build_user_prompt(meta, {"docs/a.md": "light"}, "light", [], [], "diff", CFG, REPO,
-                                        rules_root=REPO_ROOT)
+                                        rules_root=RULES_ROOT)
         self.assertIn("已裁定事项", user)
         self.assertIn("本次为【轻量】审查", user)
 

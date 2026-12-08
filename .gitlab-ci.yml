@@ -1,7 +1,10 @@
 # GitLab 薄层：职责与 .github/workflows/review.yml 相同，实现细节不同：
 # - 审查代码与规则（tools/review-agent、本仓库的 .review-agent/、给模型的规则文档）都用 git archive 从目标分支取，
 #   并用 --rules-root 指定；MR 分支只提供被审代码；目标分支没有 tools/review-agent 时跳过。
-# - 别的项目接入不要抄这份（它从仓库里取 agent 源码）：用镜像版模板 tools/review-agent/ci/review.gitlab-ci.yml。
+# - 别的项目接入不要抄这份（它从仓库里取 agent 源码）：从 amphion/amphionreview include 镜像版模板。
+# - agent 的权威副本在 amphion/amphionreview（2026-12-07 定）。本仓库的 tools/review-agent/ 暂时保留、
+#   内容与那里一致；这份薄层也仍从仓库里取源码，因为分发镜像还没推（推送权限待确认）。镜像可用之后
+#   本文件换成 include amphion/amphionreview 的 /ci/review.gitlab-ci.yml，再删 tools/review-agent/。
 # - fork 来的 MR 由 runner 根据 source_project_id != project_id 跳过（GitHub 侧在 job 的 if 里跳过）。
 # - REVIEW_FAIL_ON_BLOCKING 在这里是 CI/CD 变量（GitHub 侧是仓库 Variables），设为 "1" 时阻断项让 job 失败。
 # 需要的 CI/CD 变量：GITLAB_TOKEN（项目 Access Token，api scope，用于发评论）、AMPHION_AI_API_KEY（公司 AI 接口的 Key，
