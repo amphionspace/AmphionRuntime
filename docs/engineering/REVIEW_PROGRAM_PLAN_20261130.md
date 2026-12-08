@@ -34,6 +34,10 @@ GitHub 官方的东西只用了两样：Actions 的运行环境，PR 评论的 R
 ## 二、PR review agent 的实现
 
 ### 代码布局
+agent 的权威副本在公司 GitLab 的 `amphion/amphionreview`（12-07 定，MR !1）：本体、提示、打包默认配置与
+CI 模板都以那里为准，各项目统一从那里 `include`。本仓库的 `tools/review-agent/` 暂时保留、内容与那里一致，
+等各项目都改成从 `amphionreview` include、分发镜像也推好之后再删，只留本仓库自己的 `.review-agent/` 与薄层。
+
 ```
 tools/review-agent/
   runner.py              入口：pr-review | audit；组装上下文、调用模型、渲染评论
@@ -99,6 +103,16 @@ tools/review-agent/
 - `.github/workflows/review.yml`：`pull_request`（opened / synchronize / reopened / ready_for_review，draft 跳过）与 `workflow_dispatch`（填 PR 号手动复跑，含已合并 PR）。按 PR 号 concurrency，新提交取消上一次。先跑 runner 自己的单测再审查。
 - 阻断项是否让 job 失败由仓库变量 `REVIEW_FAIL_ON_BLOCKING` 控制，默认 0；设为 required check 时改为 1，不必改 workflow 文件。
 - GitLab：`platform_gitlab.py`（MR 元数据、notes 原地更新、discussions 行内评论）与仓库根 `.gitlab-ci.yml`（`merge_request_event` 触发，审查代码用 `git archive` 从目标分支取，fork MR 跳过）已写好并有单测，runner 同一份。接入时只需在 GitLab 项目的 CI/CD 变量里放 `GITLAB_TOKEN`（项目 Access Token，api scope）与模型密钥；自建实例改 `GITLAB_API_URL`。未在真实 GitLab 实例上跑过。
+- 别的项目接入走 `amphionreview`，不抄本仓库的 `.gitlab-ci.yml`（那份从仓库里取 agent 源码）：
+
+  ```yaml
+  include:
+    - project: amphion/amphionreview
+      file: /ci/review.gitlab-ci.yml
+  ```
+
+  作业定义是薄层，agent 本体在镜像 `amphion-cn-test.tencentcloudcr.com/amphion/amphionreview` 里，**镜像 tag 就是审查规则的版本**。镜像还没推：推送权限与公司服务账号的模型 Key 归属都在确认中（12-07 已问牛万成），确认前不要把个人 Key 配进任何 CI。
+- 汇总评论末尾多一行机器可读结论，供 Flow 合并前评审按提交号取：`<!-- ai-review-verdict sha=<40 位> verdict=pass|block|unknown blocking=<条数> -->`。flow-core 侧的实现见 MR !172，只认针对当前提交的结论，`unknown` 与认不得的取值一律等、不放行。
 
 ### 把误报变成规则：repo_facts 与 metrics
 - `prompts/repo_facts.md` 列出已裁定不成立的事项与仓库固有事实（并入带规则、三点 diff、鸿蒙 native 集中在 sdk、两个评估指标的区别、证据目录不进仓库等），随每次审查给模型。处置表里"不采纳"的条目若有再犯的可能，就加进这里；这是外部审视结果回填 review agent 的同一条通道。
@@ -192,6 +206,12 @@ gh api repos/amphionspace/AmphionRuntime/issues/<n>/comments --jq '.[-1].body'
 | 12-01 | GitLab 适配器与 `.gitlab-ci.yml`、External Audit workflow、repo_facts 回填通道、metrics 统计 | 完成，待合入；GitLab 未在真实实例验证 |
 | 12-01 | 外部审视第 1 轮（新人构建路径）：issue #324，22 条，盲区 13；处置表 `external-review/20261201-round1.md`，12 条已修、8 条待办 | 完成一轮 |
 | 待定 | GitLab 真实实例联调 | 等实例地址与 token |
+| 12-07 | 接公司 AI 接口（`gpt-6.2-astra`）、规则分层与镜像分发、清掉写死的本仓库规则 | 完成，已合入 main（#333/#334） |
+| 12-07 | 结论标记改成中性名、CI 模板指向 `amphionreview` | 完成，PR #335 |
+| 12-08 | agent 迁入 `amphion/amphionreview` 作为权威副本，单测改为自带样例覆盖（46 项全过） | 完成，MR !1 待合 |
+| 12-08 | flow-core 合并前评审接上 AF-210：`Reviewer::review` 新增 `account` 参数（破坏性），GitLab 侧按提交号读结论 | 完成，MR !172 待铭栋合；真实链路未验 |
+| 待定 | 推分发镜像、各项目改成从 `amphionreview` include | 等镜像推送权限与服务账号 Key |
+| 待定 | 换 `gpt-6.2-astra` 后重算误报率，再谈设 required | 等代码类 PR 样本 |
 | 待定 | 处置 11-30 本地试跑对 #318/#308 挑出的代码与文档问题 | 未开始 |
 
 ## 七、真实运行记录

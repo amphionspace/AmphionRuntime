@@ -50,11 +50,17 @@ def resolve_rules_root(explicit, repo_root):
         return explicit
     if not os.environ.get("CI"):
         return repo_root
-    # runner 多半在 <基线副本>/tools/review-agent 下，往上两级看有没有随它一起取下来的规则
-    beside = os.path.abspath(os.path.join(HERE, os.pardir, os.pardir))
-    if os.path.isdir(os.path.join(beside, REPO_DIR)):
-        log("CI 未给 --rules-root，用 runner 旁边的基线规则 %s" % os.path.join(beside, REPO_DIR))
-        return beside
+    # 从 runner 所在目录逐级往上找随它一起取下来的规则：agent 可能在仓库根（amphionreview），
+    # 也可能嵌在别人仓库的子目录里（如 <基线副本>/tools/review-agent），所以不写死层数
+    probe = os.path.abspath(HERE)
+    for _ in range(4):
+        if os.path.isdir(os.path.join(probe, REPO_DIR)):
+            log("CI 未给 --rules-root，用 runner 旁边的基线规则 %s" % os.path.join(probe, REPO_DIR))
+            return probe
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
     log("[warn] CI 未给 --rules-root，且 runner 旁边没有基线规则：只用打包默认配置，"
         "不读被审分支里的 %s（避免 PR 改自己的审查规则）" % REPO_DIR)
     return None
