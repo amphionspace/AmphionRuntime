@@ -1,0 +1,306 @@
+{
+  "_note": "机主识别（目标声纹）评估用例与说话人标注。owner/other 是人工标的时间区间（秒），相对 wav 文件开头。这些区间原来只存在于 ~/amphion-evidence/20261130-dual-voiceprint/verify_eval.py 内部，12-08 抽出来独立存放，供声纹模型评估复用。每份音频都给出 test-eval 的数据集、样本 id 与数据集内文件名；sha256 是前 12 位，用来确认拿到的是同一份（12-08 已逐一核对，5 份与已登记原件逐字节相同）。",
+  "_resolve": "脚本按 <data-root>/<dataset 去掉 @版本>/<file> 找文件；找不到时再按 file 在 data-root 下递归搜一次（同一样本内文件名不重复，不会歧义）。registered=false 的条目不在任何已发布数据集里，要么等补登记，要么用 local_hint 从端侧证据目录取。",
+  "cases": {
+    "issue87_1127": {
+      "note": "#87 客户 1127 录音：机主说完后非机主报电话号码「电话是13800223344」。清单第 7 条的主证据——这段非机主对注册的相似度 0.47~0.49，高于机主自己句尾的 0.36~0.41",
+      "wav": {
+        "registered": true,
+        "dataset": "target-speaker/dingqiao-customer-owner-cases@v1-20261207",
+        "sample": "own-issue87-1127",
+        "file": "smartChatVoiceTrans-20261127-134129-901.wav",
+        "sha256_12": "7d36398ac3fa",
+        "duration_s": 36.62,
+        "local_hint": "20261129-issue87/smartChatVoiceTrans-20261127-134129-901.wav"
+      },
+      "enroll": [
+        {
+          "registered": true,
+          "dataset": "target-speaker/dingqiao-customer-owner-cases@v1-20261207",
+          "sample": "own-issue87-1127",
+          "file": "enrollment_near.wav",
+          "sha256_12": "a10634cd6536",
+          "local_hint": "20261129-issue87/enroll/enrollment_near.wav"
+        },
+        {
+          "registered": true,
+          "dataset": "target-speaker/dingqiao-customer-owner-cases@v1-20261207",
+          "sample": "own-issue87-1127",
+          "file": "enrollment_mid.wav",
+          "sha256_12": "825a9e9755d2",
+          "local_hint": "20261129-issue87/enroll/enrollment_mid.wav"
+        },
+        {
+          "registered": true,
+          "dataset": "target-speaker/dingqiao-customer-owner-cases@v1-20261207",
+          "sample": "own-issue87-1127",
+          "file": "enrollment_far.wav",
+          "sha256_12": "faf6a8b01887",
+          "local_hint": "20261129-issue87/enroll/enrollment_far.wav"
+        }
+      ],
+      "owner": [
+        [
+          1.36,
+          5.97
+        ],
+        [
+          6.48,
+          8.05
+        ]
+      ],
+      "other": [
+        [
+          9.0,
+          11.33
+        ],
+        [
+          12.52,
+          15.09
+        ],
+        [
+          15.72,
+          16.53
+        ],
+        [
+          16.88,
+          20.53
+        ]
+      ]
+    },
+    "issue100": {
+      "note": "#100 机主→非机主→机主，机主第二句丢失。owner 第二段是「回归」后的机主语音",
+      "wav": {
+        "registered": true,
+        "dataset": "target-speaker/dingqiao-customer-owner-cases@v1-20261207",
+        "sample": "own-issue100-102",
+        "file": "case.wav",
+        "sha256_12": "372e8fbbd727",
+        "duration_s": 64.44,
+        "local_hint": "20261124-issue102/bug100/case.wav"
+      },
+      "enroll": [
+        {
+          "registered": true,
+          "dataset": "target-speaker/dingqiao-customer-owner-cases@v1-20261207",
+          "sample": "own-issue100-102",
+          "file": "enroll-0.wav",
+          "sha256_12": "7e05ac0a123d",
+          "local_hint": "20261124-issue102/bug100/enroll-0.wav"
+        },
+        {
+          "registered": true,
+          "dataset": "target-speaker/dingqiao-customer-owner-cases@v1-20261207",
+          "sample": "own-issue100-102",
+          "file": "enroll-1.wav",
+          "sha256_12": "dd295f06fa88",
+          "local_hint": "20261124-issue102/bug100/enroll-1.wav"
+        },
+        {
+          "registered": true,
+          "dataset": "target-speaker/dingqiao-customer-owner-cases@v1-20261207",
+          "sample": "own-issue100-102",
+          "file": "enroll-2.wav",
+          "sha256_12": "6464c3841f74",
+          "local_hint": "20261124-issue102/bug100/enroll-2.wav"
+        }
+      ],
+      "owner": [
+        [
+          1.9,
+          29.8
+        ],
+        [
+          43.2,
+          57.2
+        ]
+      ],
+      "other": [
+        [
+          30.6,
+          42.6
+        ]
+      ]
+    },
+    "issue98_abca": {
+      "note": "#98 机主→非机主→机主→非机主（abca）。注册样本是 1111 批的那一套，目前未登记",
+      "wav": {
+        "registered": true,
+        "dataset": "target-speaker/dingqiao-customer-owner-cases@v1-20261207",
+        "sample": "own-issue98-abca-1111",
+        "file": "012_issue98_abca_1111.wav",
+        "sha256_12": "694bdbd980b6",
+        "duration_s": 27.5,
+        "local_hint": "20261115-speaker-final-latency/accuracy/012_issue98_abca_1111.wav"
+      },
+      "enroll": [
+        {
+          "registered": false,
+          "sha256_12": "1df02a7bce58",
+          "local_hint": "20261116-short-command-templates/fixture/000_enroll_near.wav",
+          "note": "1111 批注册样本（近讲），未进任何数据集"
+        },
+        {
+          "registered": false,
+          "sha256_12": "66a53ee67dd8",
+          "local_hint": "20261116-short-command-templates/fixture/001_enroll_mid.wav",
+          "note": "1111 批注册样本（中距），未进任何数据集"
+        },
+        {
+          "registered": false,
+          "sha256_12": "90c8e82c551c",
+          "local_hint": "20261116-short-command-templates/fixture/002_enroll_far.wav",
+          "note": "1111 批注册样本（远场），未进任何数据集"
+        }
+      ],
+      "owner": [
+        [
+          3.56,
+          6.33
+        ],
+        [
+          14.24,
+          17.85
+        ]
+      ],
+      "other": [
+        [
+          7.16,
+          9.65
+        ],
+        [
+          10.48,
+          12.85
+        ]
+      ]
+    },
+    "issue97_okok": {
+      "note": "#97 客户短指令「OKOK」，有效语音约 0.95 s。清单第 6 条的主证据——同一人 1 s 对注册 0.34、2 s 0.40、7.8 s 0.65，门限 0.35。注意音频登记在 asr 集而不是 target-speaker 集",
+      "wav": {
+        "registered": true,
+        "dataset": "asr/dingqiao-customer-issue-audio@v1-20261207",
+        "sample": "iss-ptt-1111",
+        "file": "010_ptt_1111.wav",
+        "sha256_12": "9992934189a9",
+        "duration_s": 2.18,
+        "local_hint": "20261115-speaker-final-latency/accuracy/010_ptt_1111.wav"
+      },
+      "enroll": [
+        {
+          "registered": false,
+          "sha256_12": "1df02a7bce58",
+          "local_hint": "20261116-short-command-templates/fixture/000_enroll_near.wav"
+        },
+        {
+          "registered": false,
+          "sha256_12": "66a53ee67dd8",
+          "local_hint": "20261116-short-command-templates/fixture/001_enroll_mid.wav"
+        },
+        {
+          "registered": false,
+          "sha256_12": "90c8e82c551c",
+          "local_hint": "20261116-short-command-templates/fixture/002_enroll_far.wav"
+        }
+      ],
+      "owner": [
+        [
+          1.32,
+          2.21
+        ]
+      ],
+      "other": []
+    },
+    "issue87_1110": {
+      "note": "#87 的 1110 批短样本，与 issue97_okok 同一位机主、同一套注册样本。音频登记在 asr 集",
+      "wav": {
+        "registered": true,
+        "dataset": "asr/dingqiao-customer-issue-audio@v1-20261207",
+        "sample": "iss-voicetrans-1110",
+        "file": "011_voicetrans_1110.wav",
+        "sha256_12": "468f5a395a69",
+        "duration_s": 7.84,
+        "local_hint": "20261115-speaker-final-latency/accuracy/011_voicetrans_1110.wav"
+      },
+      "enroll": [
+        {
+          "registered": false,
+          "sha256_12": "1df02a7bce58",
+          "local_hint": "20261116-short-command-templates/fixture/000_enroll_near.wav"
+        },
+        {
+          "registered": false,
+          "sha256_12": "66a53ee67dd8",
+          "local_hint": "20261116-short-command-templates/fixture/001_enroll_mid.wav"
+        },
+        {
+          "registered": false,
+          "sha256_12": "90c8e82c551c",
+          "local_hint": "20261116-short-command-templates/fixture/002_enroll_far.wav"
+        }
+      ],
+      "owner": [
+        [
+          1.4,
+          3.4
+        ]
+      ],
+      "other": [
+        [
+          3.5,
+          5.57
+        ]
+      ]
+    },
+    "issue102": {
+      "note": "#102 机主→非机主→机主（到达侧切分）。注意：这段 43.38 s 的客户录音未登记——已发布数据集里 own-issue100-102 的 case.wav 是 #100 的 64.44 s 那份，不是这个",
+      "wav": {
+        "registered": false,
+        "sha256_12": "ecbd51b50c3e",
+        "duration_s": 43.38,
+        "local_hint": "20261130-dual-voiceprint/verify/issue102.wav"
+      },
+      "enroll": [
+        {
+          "registered": true,
+          "dataset": "target-speaker/dingqiao-customer-owner-cases@v1-20261207",
+          "sample": "own-issue100-102",
+          "file": "enrollment_near.wav",
+          "sha256_12": "15023f7a9047",
+          "local_hint": "20261124-issue102/enroll/enrollment_near.wav"
+        },
+        {
+          "registered": true,
+          "dataset": "target-speaker/dingqiao-customer-owner-cases@v1-20261207",
+          "sample": "own-issue100-102",
+          "file": "enrollment_mid.wav",
+          "sha256_12": "72350af16b2a",
+          "local_hint": "20261124-issue102/enroll/enrollment_mid.wav"
+        },
+        {
+          "registered": true,
+          "dataset": "target-speaker/dingqiao-customer-owner-cases@v1-20261207",
+          "sample": "own-issue100-102",
+          "file": "enrollment_far.wav",
+          "sha256_12": "6718e98d1bfc",
+          "local_hint": "20261124-issue102/enroll/enrollment_far.wav"
+        }
+      ],
+      "owner": [
+        [
+          1.7,
+          17.1
+        ],
+        [
+          30.7,
+          35.8
+        ]
+      ],
+      "other": [
+        [
+          17.8,
+          30.2
+        ]
+      ]
+    }
+  }
+}
