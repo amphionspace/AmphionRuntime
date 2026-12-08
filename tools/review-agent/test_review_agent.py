@@ -502,7 +502,12 @@ class GitlabTest(unittest.TestCase):
         self.assertEqual((n, stale), (1, 0))
         self.assertTrue(reqs[0][1].startswith("/projects/group%2Fproj/"))
         self.assertEqual(reqs[-2][0], "PUT")
-        self.assertEqual(reqs[-1][2]["position"]["new_line"], 3)
+        pos = reqs[-1][2]["position"]
+        self.assertEqual(pos["new_line"], 3)
+        # GitLab 的 text 位置要两个路径都在，只给 new_path 会 400（这条链路没在真实实例上跑过，先用单测钉住）
+        self.assertEqual((pos["old_path"], pos["new_path"]), ("a.kt", "a.kt"))
+        self.assertEqual(pos["position_type"], "text")
+        self.assertNotIn("old_line", pos)
 
     def test_inline_without_diff_refs_is_skipped(self):
         import platform_gitlab

@@ -17,9 +17,11 @@
 #   GITLAB_TOKEN               项目 Access Token，api scope，用于发评论
 # 不要在作业里打印这些变量：masked 变量不进日志，但项目 Maintainer 能在设置里看到原值。
 #
-# Runner 必须是国内的：TCR 只在国内网络可达，海外 Runner 连不上。默认打 [cn, verify, domestic]。
-# 各项目可用的 Runner 标签不一定相同（flow-core 的 rust-verify 用的是 internal-ci + verify），
-# 标签对不上作业会一直 pending 而不是报错，所以接入时先确认；要换就在自己项目里覆盖这一行：
+# Runner 必须是国内的：TCR 只在国内网络可达，海外 Runner 连不上。
+# 默认打 [cn, verify]——公司现有两台国内 Runner 的标签并不相同（apihub 那台是 cn/verify/domestic，
+# runner 98 是 cn/verify/internal-ci），但都带 cn 与 verify；海外那台是 eks/verify/overseas，没有 cn。
+# 所以这两个标签既能匹配任意一台国内 Runner，又不会跑到海外去。标签对不上时作业是一直 pending
+# 而不是报错，很容易被误判成「评审没跑」，要换就在自己项目里覆盖这一行：
 #
 #   review-agent:
 #     tags: [internal-ci, verify]
@@ -41,7 +43,7 @@ review-agent:
   stage: ${REVIEW_AGENT_STAGE}
   image: ${REVIEW_AGENT_IMAGE}
   # 固定打国内 Runner：TCR 不对海外 Runner 开放，换标签会让作业一直 pending
-  tags: [cn, verify, domestic]
+  tags: [cn, verify]
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $AI_API_KEY'
   variables:
