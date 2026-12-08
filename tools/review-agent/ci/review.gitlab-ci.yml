@@ -26,6 +26,12 @@
 #   review-agent:
 #     tags: [internal-ci, verify]
 #
+# 默认 stage 为 test。GitLab 不会在 stage 字段展开变量（写成 ${REVIEW_AGENT_STAGE} 会报
+# chosen stage does not exist），所以这里写死。没有 test 阶段的项目在自己的 .gitlab-ci.yml 覆盖：
+#
+#   review-agent:
+#     stage: verify
+#
 # 可选：在仓库根放 .review-agent/config.json 覆盖分级、对端映射、禁入白名单，
 # .review-agent/repo_facts.md 沉淀已裁定的误报。两者都从**目标分支**取，PR 分支改不了。
 #
@@ -34,13 +40,11 @@
 variables:
   # 镜像在 TCR 的 ci/ 下：推送凭据只允许推 ci/，推 amphion/ 会被拒（有意如此）
   REVIEW_AGENT_IMAGE: amphion-cn-test.tencentcloudcr.com/ci/amphionreview:latest
-  # 作业放哪个 stage：项目可以在自己的 variables 里改
-  REVIEW_AGENT_STAGE: test
   # 阻断项是否让作业失败（设为 required check 之后再开）
   REVIEW_FAIL_ON_BLOCKING: "0"
 
 review-agent:
-  stage: ${REVIEW_AGENT_STAGE}
+  stage: test
   image: ${REVIEW_AGENT_IMAGE}
   # 固定打国内 Runner：TCR 不对海外 Runner 开放，换标签会让作业一直 pending
   tags: [cn, verify]
