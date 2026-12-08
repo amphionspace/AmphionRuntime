@@ -283,7 +283,7 @@ class VerdictLineTest(unittest.TestCase):
         cfg = {"comment_marker": "<!-- m -->"}
         md = runner.render_markdown({"head": "f" * 40}, "full", [{"level": "阻断", "title": "t"}],
                                     {"findings": [], "unknowns": []}, {}, cfg, "openai", "gw")
-        self.assertIn("<!-- amphion-review-verdict sha=%s verdict=block blocking=1 -->" % ("f" * 40), md)
+        self.assertIn("<!-- ai-review-verdict sha=%s verdict=block blocking=1 -->" % ("f" * 40), md)
 
 
 class RulesRootResolveTest(unittest.TestCase):

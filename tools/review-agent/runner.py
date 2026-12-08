@@ -203,12 +203,15 @@ def render_markdown(meta, overall, layer1, model_out, usage, cfg, backend, model
 def verdict_line(sha, findings, model_out):
     """机器可读的一行结论，给 Flow 的合并前评审（feedback_merge::Reviewer）按 sha 取。
 
+    标记前缀与 flow-core 的中性默认一致（`<!-- ai-review-verdict `），不带厂商名：
+    换别的评审工具时 Flow 侧改部署变量 FLOW_FEEDBACK_AI_REVIEW_MARKER 即可，不用改这里。
+
     只回答「这个提交能不能合」：blocking 条数为 0 且输出没被截断就是 pass。截断时模型只看了一部分，
     不能当通过依据，给 unknown 让 Flow 侧显示「还没有结论」。
     """
     blocking = sum(1 for f in findings if f["level"] == "阻断")
     verdict = "block" if blocking else ("unknown" if model_out.get("truncated") else "pass")
-    return "<!-- amphion-review-verdict sha=%s verdict=%s blocking=%d -->" % (sha, verdict, blocking)
+    return "<!-- ai-review-verdict sha=%s verdict=%s blocking=%d -->" % (sha, verdict, blocking)
 
 
 def pick_backend_and_model(a, cfg, tier):
