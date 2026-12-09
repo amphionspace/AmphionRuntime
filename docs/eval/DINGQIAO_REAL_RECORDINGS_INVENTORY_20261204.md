@@ -1,6 +1,6 @@
 # 鼎桥真人验收录音总清单与缺项（AF-397 / AF-398）
 
-盘点日期 2026-12-04，2026-12-06 补 1202 批次与复核说明。逐文件明细见同目录
+盘点日期 2026-12-04，2026-12-06 补 1202 批次与复核说明，2026-12-09 补录 `human05` 第五轮复核版本。逐文件明细见同目录
 `dingqiao_real_recordings_local_20261204.csv`（批次、问题编号、来源、路径、时长、SHA-256、重复映射）。
 路径相对 `~/amphion-evidence/`。**本文件与 CSV 都不含音频**；客户原音只在获授权的内部存储与评测环境里使用。
 
@@ -18,8 +18,9 @@
 
 | test-eval 引用 | 条数 | 人工核验 | ae 登记 |
 | --- | --: | --: | --- |
-| `asr/dingqiao-asr-police-cmd@20261020-jyjy-v6-human04` | 137 | 39 | `evalhub/asr.dingqiao-asr-police-cmd@v1-20261028` |
-| `asr/dingqiao-asr-police-cmd@20261020-jyjy-v6-human01` | 166 | 46 | 同 ID 早期版本（ae 登记指向 human04） |
+| `asr/dingqiao-asr-police-cmd@20261020-jyjy-v6-human05` | 120 | 34 | `evalhub/asr.dingqiao-asr-police-cmd@v2-20261209`（配套 `-quality`：`evalhub/asr.dingqiao-asr-police-cmd-quality@v2-20261209`） |
+| `asr/dingqiao-asr-police-cmd@20261020-jyjy-v6-human04` | 137 | 39 | `evalhub/asr.dingqiao-asr-police-cmd@v1-20261028`（历史版本，不可变保留） |
+| `asr/dingqiao-asr-police-cmd@20261020-jyjy-v6-human01` | 166 | 46 | 同 ID 早期版本（v1 登记指向 human04，v2 指向 human05） |
 | `asr/dingqiao-jyjy-customer-retest@v1-20261118` | 65 | 30 | `evalhub/asr.dingqiao-jyjy-customer-retest@v1-20261118` |
 | `asr/dingqiao-android-source-types@v1-20261118` | 78 | 75 | `evalhub/asr.dingqiao-android-source-types@v1-20261118` |
 
@@ -38,6 +39,16 @@ asr 共 40+ 个数据集版本（含 `dingqiao-asr-police-cmd@…human01~04`、`
 另外记一条口径差异：Flow「评测平台」的只读目录 `evalhub_list_published_datasets` 只返回 1 个 ASR 数据集
 （`aishell1-zh-regression-100@20261021-official01`），范围比 COS 里的实际数据集窄得多，**不能用它判断是否已入库**，
 要查就用 `ab ls anfeiweng-audiollm-resource-1373259071:amphion-eval/datasets/<分类>/`。
+
+**12-09 第五轮复核更新（human05）**：在 `human04`（137 条、39 条人工核验）基础上剔除 17 条问题音频
+（16 条录音不清或被截断，含 5 条原标人工核验 `dq-16227f19f94ab992`、`dq-259ed43f2206f509`、`dq-fd91d52c7d607899`、
+`dq-5c2428a554f55665`、`dq-e09a4510ba66884a`；另 1 条末尾有旁人说话 `dq-21f2b941d0a6bbd9`），
+按不可变版本规范新发布 `asr/dingqiao-asr-police-cmd@20261020-jyjy-v6-human05`（120 条、34 条人工核验、`0.047 h`）
+及复测副本 `asr/dingqiao-asr-police-cmd-quality@20261020-jyjy-v6-human05`，对应登记
+`evalhub/asr.dingqiao-asr-police-cmd@v2-20261209` 与 `evalhub/asr.dingqiao-asr-police-cmd-quality@v2-20261209`。
+原有 `human04` 与 `v1-20261028` 保持不动；`asr/dingqiao-jyjy-customer-retest@v1-20261118` 中 5 条「两卡」已核对均为
+`verified`，按参考说明保留未剔除。上述 COS 远端文件已回读完成 SHA-256 逐字节核对，并同步本机证据目录
+`20261120-scene-eval/data/{cmd,cmd16}/asr/dingqiao-asr-police-cmd@20261020-jyjy-v6-human05`。
 
 ## 三、端侧本机持有、未入 test-eval 的录音
 
