@@ -116,6 +116,29 @@ class DingqiaoEngineConfigTest {
     }
 
     @Test
+    fun sysGeneralLexiconStripsTabAndToneMarkedPinyinColumns() {
+        val fromText = DingqiaoEngineConfig.sysGeneralLexicon(
+            CreateEngineParams(
+                "zh-CN",
+                extraParams = mapOf(
+                    "sysGeneralLexicon" to "倪凯\tní kāi\r\n刘洋\tliú yáng\t\r\n李楠 lǐ nán\n\tignored\nAndroid Auto\n警务 5G\n华为 mate",
+                ),
+            ),
+        )
+        assertEquals(listOf("倪凯", "刘洋", "李楠", "Android Auto", "警务 5G", "华为 mate"), fromText)
+
+        val fromList = DingqiaoEngineConfig.sysGeneralLexicon(
+            CreateEngineParams(
+                "zh-CN",
+                extraParams = mapOf(
+                    "sysGeneralLexicon" to listOf("倪凯\tní kāi", "刘洋\tliú yáng\t", "蓝妮 lán nī", "  \t only-col2", "OK Google"),
+                ),
+            ),
+        )
+        assertEquals(listOf("倪凯", "刘洋", "蓝妮", "OK Google"), fromList)
+    }
+
+    @Test
     fun buildAsrConfig_usesTwoRecognizerThreads() {
         val config = DingqiaoEngineConfig.buildAsrConfig(
             CreateEngineParams(

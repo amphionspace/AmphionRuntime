@@ -90,6 +90,7 @@ export class PersonNameMatcher {
   normalize(text: string, personSpans: PersonSpan[], trace?: PoliceTextTrace): string {
     if (text.length === 0 ||
       (this.candidates.length === 0 && this.fuzzyCandidates.length === 0)) return text;
+    const protectedSpans = this.collectProtectedSpans(text, personSpans);
     const replacements: Replacement[] = [];
     for (let i = 0; i < this.candidates.length; i++) {
       const target = this.candidates[i];
@@ -101,21 +102,24 @@ export class PersonNameMatcher {
         if (!overlapsPerson && width < 3) continue;
         const source = text.substring(start, end);
         if (source === target.value || this.signatureOf(source) !== target.signature) continue;
+        if (PersonNameMatcher.overlapsPerson(start, end, protectedSpans)) continue;
         if (PersonNameMatcher.overlapsReplacement(start, end, replacements)) continue;
         replacements.push(new Replacement(start, end, target.value));
       }
     }
     // 精确通道没能命中的，再走有界模糊：声母 n↔l 归一 + 忽略声调。证据比精确弱，所以
-    // 每个长度都必须压在 LAC 人名区间上，且不碰本身就是配置名的文本。
+    // 每个长度都必须完整对齐 LAC 人名区间（不能只靠部分重叠跨词切片，如「别为难李楠了」
+    // 里滑窗「难李」吃掉已正确识别的「李楠」），且不碰本身就是配置名或受保护的区间。
     for (let i = 0; i < this.fuzzyCandidates.length; i++) {
       const target = this.fuzzyCandidates[i];
       const width = target.value.length;
       if (width > text.length) continue;
       for (let start = 0; start + width <= text.length; start++) {
         const end = start + width;
-        if (!PersonNameMatcher.overlapsPerson(start, end, personSpans)) continue;
+        if (!PersonNameMatcher.matchesPersonSpan(start, end, personSpans)) continue;
         const source = text.substring(start, end);
         if (source === target.value || this.configured.has(source)) continue;
+        if (PersonNameMatcher.overlapsPerson(start, end, protectedSpans)) continue;
         if (this.fuzzySignatureOf(source) !== target.signature) continue;
         if (PersonNameMatcher.overlapsReplacement(start, end, replacements)) continue;
         replacements.push(new Replacement(start, end, target.value));
@@ -132,6 +136,18 @@ export class PersonNameMatcher {
     }
     trace?.step(text, output, edits);
     return output;
+  }
+
+  private collectProtectedSpans(text: string, spans: PersonSpan[]): PersonSpan[] {
+    const out: PersonSpan[] = [];
+    for (let i = 0; i < spans.length; i++) {
+      const span = spans[i];
+      if (span.start < 0 || span.end > text.length || span.start >= span.end) continue;
+      if (this.configured.has(text.substring(span.start, span.end))) {
+        out.push(span);
+      }
+    }
+    return out;
   }
 
   /** 去声调 + 声母按 INITIAL_CONFUSIONS 归一；任一字查不到拼音就放弃整条签名。 */
@@ -166,6 +182,13 @@ export class PersonNameMatcher {
       syllables.push(value);
     }
     return syllables.join('|');
+  }
+
+  private static matchesPersonSpan(start: number, end: number, spans: PersonSpan[]): boolean {
+    for (let i = 0; i < spans.length; i++) {
+      if (spans[i].start === start && spans[i].end === end) return true;
+    }
+    return false;
   }
 
   private static overlapsPerson(start: number, end: number, spans: PersonSpan[]): boolean {

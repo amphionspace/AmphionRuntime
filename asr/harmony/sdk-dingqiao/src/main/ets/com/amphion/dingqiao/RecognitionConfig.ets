@@ -8,6 +8,7 @@ import {
 import { PoliceEngineConfig } from 'amphion_police';
 import { compatibleBooleanParam } from './BooleanParam';
 import { longFormMaxUtteranceSec, rule3Policy } from './EndpointRulePolicy';
+import { parseLexiconValue } from './LexiconParser';
 import { finiteNumberParam } from './NumericParam';
 import {
   CreateEngineParams,
@@ -53,11 +54,7 @@ export function languageOf(language: string): AsrLanguage {
 }
 
 export function parseLexicon(value: Object | undefined): string[] {
-  if (value === undefined) return [];
-  if (Array.isArray(value)) return objectArrayToStrings(value as Object[]);
-  if (typeof value !== 'string' || value.length === 0) return [];
-  return value.split(/[\n,，]/).map((s: string): string => s.trim())
-    .filter((s: string): boolean => s.length > 0);
+  return parseLexiconValue(value);
 }
 
 function objectArrayToStrings(arr: Object[]): string[] {

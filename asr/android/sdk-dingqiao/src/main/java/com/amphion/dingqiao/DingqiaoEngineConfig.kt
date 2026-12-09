@@ -89,8 +89,27 @@ internal object DingqiaoEngineConfig {
         return builder.build()
     }
 
+    private val TONE_MARKED_PINYIN_TAIL = Regex(
+        "^([\\u4e00-\\u9fff]+)\\s+([^\\u4e00-\\u9fff]*[āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜĀÁǍÀĒÉĚÈĪÍǏÌŌÓǑÒŪÚǓÙǕǗǙǛ][^\\u4e00-\\u9fff]*)$",
+    )
+
     fun sysGeneralLexicon(params: CreateEngineParams): List<String> {
-        return stringList(params.extraParams["sysGeneralLexicon"])
+        return rawLexiconEntries(params.extraParams["sysGeneralLexicon"])
+            .map(::sanitizeLexiconEntry)
+            .filter(String::isNotEmpty)
+    }
+
+    internal fun sanitizeLexiconEntry(raw: String): String {
+        val firstColumn = raw.substringBefore('\t').trim()
+        if (firstColumn.isEmpty()) return ""
+        val match = TONE_MARKED_PINYIN_TAIL.matchEntire(firstColumn)
+        return match?.groupValues?.get(1) ?: firstColumn
+    }
+
+    private fun rawLexiconEntries(raw: Any?): List<String> = when (raw) {
+        is List<*> -> raw.mapNotNull { it?.toString() }
+        is String -> raw.split('\r', '\n', ',', '，')
+        else -> emptyList()
     }
 
     /**
