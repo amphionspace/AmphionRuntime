@@ -48,4 +48,44 @@ class PersonNameMatcherTest {
         )
         assertEquals("请联系三颗真诚", matcher.normalize("请联系三颗真诚", listOf(PersonSpan(3, 7))))
     }
+
+    @Test
+    fun fuzzyChannelRewritesExactPersonSpanAndMatchesHarmony() {
+        val pinyin = mapOf(
+            "倪" to "ni2", "李" to "li3", "凯" to "kai3", "军" to "jun1",
+            "在" to "zai4", "办" to "ban4", "公" to "gong1", "室" to "shi4",
+        )
+        val only = PersonNameMatcher(pinyin, listOf("倪凯"))
+        assertEquals("倪凯", only.normalize("李凯", listOf(PersonSpan(0, 2))))
+        assertEquals("倪凯在办公室", only.normalize("李凯在办公室", listOf(PersonSpan(0, 2))))
+        assertEquals("李凯", only.normalize("李凯", emptyList()))
+        assertEquals("倪凯", only.normalize("倪凯", listOf(PersonSpan(0, 2))))
+
+        val both = PersonNameMatcher(pinyin, listOf("倪凯", "李凯"))
+        assertEquals("李凯", both.normalize("李凯", listOf(PersonSpan(0, 2))))
+
+        val three = PersonNameMatcher(pinyin, listOf("倪凯军"))
+        assertEquals("李凯军", three.normalize("李凯军", emptyList()))
+        assertEquals("倪凯军", three.normalize("李凯军", listOf(PersonSpan(0, 3))))
+    }
+
+    @Test
+    fun fuzzyChannelDoesNotSliceAcrossPersonBoundaryOrConfiguredName() {
+        val pinyin = mapOf(
+            "再" to "zai4", "次" to "ci4", "别" to "bie2", "为" to "wei2",
+            "难" to "nan2", "李" to "li3", "楠" to "nan2", "了" to "le5",
+            "蓝" to "lan2", "妮" to "ni1", "明" to "ming2",
+        )
+        val matcher = PersonNameMatcher(pinyin, listOf("李楠", "蓝妮"))
+        // 回归 #99：LAC 标出 [5, 7)「李楠」，滑窗 [4, 6)「难李」不得靠部分重叠切坏成「蓝妮楠」。
+        assertEquals(
+            "再次别为难李楠了",
+            matcher.normalize("再次别为难李楠了", listOf(PersonSpan(5, 7))),
+        )
+        // 即使被部分重叠的 PER 区间本身不是配置人名，模糊通道也必须完整对齐区间才允许改写。
+        assertEquals(
+            "再次别为难李明了",
+            matcher.normalize("再次别为难李明了", listOf(PersonSpan(5, 7))),
+        )
+    }
 }

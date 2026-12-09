@@ -162,6 +162,36 @@ class HarmonyPersonNameMatcherTest(unittest.TestCase):
             """
         )
 
+    def test_fuzzy_channel_does_not_slice_across_person_boundary_or_configured_name(self) -> None:
+        """回归 #99：模糊通道必须完整对齐 LAC 人名区间，不得跨窗切坏「别为难李楠了」。"""
+        self.run_node(
+            """
+            const pinyin = new Map([
+              ['再', 'zai4'], ['次', 'ci4'], ['别', 'bie2'], ['为', 'wei2'],
+              ['难', 'nan2'], ['李', 'li3'], ['楠', 'nan2'], ['了', 'le5'],
+              ['蓝', 'lan2'], ['妮', 'ni1'], ['明', 'ming2'],
+              ['倪', 'ni2'], ['凯', 'kai3'], ['在', 'zai4'], ['办', 'ban4'],
+              ['公', 'gong1'], ['室', 'shi4'],
+            ]);
+            const matcher = new PersonNameMatcher(pinyin, ['倪凯', '李楠', '蓝妮']);
+            assert.equal(
+              matcher.normalize('再次别为难李楠了', [{ start: 5, end: 7 }]),
+              '再次别为难李楠了',
+              'sliding window 难李 must not slice into configured person span 李楠'
+            );
+            assert.equal(
+              matcher.normalize('再次别为难李明了', [{ start: 5, end: 7 }]),
+              '再次别为难李明了',
+              'fuzzy channel must require exact PER span alignment rather than partial overlap'
+            );
+            assert.equal(
+              matcher.normalize('李凯在办公室', [{ start: 0, end: 2 }]),
+              '倪凯在办公室',
+              'exact PER span match still rewrites 李凯 to 倪凯'
+            );
+            """
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
