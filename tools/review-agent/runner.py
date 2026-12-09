@@ -285,6 +285,14 @@ def platform_of(a):
     return None, None, None
 
 
+def should_skip_draft(a, info):
+    """是否跳过草稿 PR/MR：默认不跳过（经 Flow 发起的 MR 初始一律为草稿，取消草稿时 GitLab 不重跑流水线）；
+    仅在显式传 --skip-draft 或设 REVIEW_SKIP_DRAFT=1 时跳过。"""
+    if not info.get("draft"):
+        return False
+    return bool(getattr(a, "skip_draft", False) or os.environ.get("REVIEW_SKIP_DRAFT") == "1")
+
+
 def cmd_pr_review(a):
     cwd = os.path.abspath(a.repo_root)
     rules_root = resolve_rules_root(getattr(a, "rules_root", None), getattr(a, "repo_root", None))
@@ -297,7 +305,7 @@ def cmd_pr_review(a):
     if plat and not a.dry_run:
         info = plat.pr_info(proj, num)
         meta.update({"title": info["title"], "body": info["body"], "branch": info["branch"]})
-        if info.get("draft"):
+        if should_skip_draft(a, info):
             log("draft，跳过")
             return 0
         if info.get("fork"):
@@ -449,6 +457,7 @@ def main():
     p.add_argument("--dry-run", action="store_true", help="只打印，不发评论")
     p.add_argument("--out", help="报告 json 路径（同名 .md 一并写出）")
     p.add_argument("--fail-on-blocking", action="store_true")
+    p.add_argument("--skip-draft", action="store_true", help="跳过草稿 PR/MR（默认不跳过；也可设 REVIEW_SKIP_DRAFT=1）")
     p.set_defaults(func=cmd_pr_review)
     c = sub.add_parser("context-docs", help="打印要随审查给模型的仓库规则文档路径")
     c.add_argument("--config")

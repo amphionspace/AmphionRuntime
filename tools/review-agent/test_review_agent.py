@@ -1,4 +1,4 @@
-"""标准库 unittest：python3 -m unittest tools/review-agent/test_review_agent.py"""
+"""标准库 unittest：python3 -m unittest test_review_agent"""
 import io
 import types
 import json
@@ -139,7 +139,7 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual(checks.check_pr_metadata("feat: x", "鸿蒙与安卓真机回归通过", "full", CFG), [])
         self.assertIn("PR 说明未写验证方式", [f["title"] for f in checks.check_pr_metadata("feat: x", "鸿蒙侧未做测试，安卓尚未验证", "full", CFG)])
         self.assertEqual(checks.check_pr_metadata("docs: x", "", "light", CFG), [])
-        only_tools = checks.check_pr_metadata("feat: x", "单测通过", "full", CFG, ["tools/review-agent/runner.py"])
+        only_tools = checks.check_pr_metadata("feat: x", "单测通过", "full", CFG, ["runner.py"])
         self.assertNotIn("PR 说明未写受影响平台", [f["title"] for f in only_tools])
         sdk = checks.check_pr_metadata("feat: x", "单测通过", "full", CFG, ["asr/android/sdk/src/main/java/X.kt"])
         self.assertIn("PR 说明未写受影响平台", [f["title"] for f in sdk])
@@ -626,6 +626,25 @@ class PromptContextTest(unittest.TestCase):
         self.assertEqual(runner.platform_of(ns)[0].__name__, "platform_github")
         ns = type("A", (), {"gitlab_project": None, "mr": None, "github_repo": None, "pr": None})()
         self.assertEqual(runner.platform_of(ns), (None, None, None))
+
+    def test_draft_mr_reviewed_by_default_and_skippable_by_flag(self):
+        """默认不跳过草稿 MR（Flow 新建的 MR 默认草稿），仅 --skip-draft 或 REVIEW_SKIP_DRAFT=1 时跳过。"""
+        import runner
+        draft_info = {"draft": True}
+        ready_info = {"draft": False}
+        default_args = type("A", (), {"skip_draft": False})()
+        skip_args = type("A", (), {"skip_draft": True})()
+        env = dict(os.environ)
+        env.pop("REVIEW_SKIP_DRAFT", None)
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertFalse(runner.should_skip_draft(default_args, draft_info))
+            self.assertTrue(runner.should_skip_draft(skip_args, draft_info))
+            self.assertFalse(runner.should_skip_draft(skip_args, ready_info))
+        with mock.patch.dict(os.environ, {"REVIEW_SKIP_DRAFT": "1"}):
+            self.assertTrue(runner.should_skip_draft(default_args, draft_info))
+            self.assertFalse(runner.should_skip_draft(default_args, ready_info))
+        with mock.patch.dict(os.environ, {"REVIEW_SKIP_DRAFT": "0"}):
+            self.assertFalse(runner.should_skip_draft(default_args, draft_info))
 
 
 if __name__ == "__main__":

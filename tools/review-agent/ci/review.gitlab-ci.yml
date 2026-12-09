@@ -39,9 +39,12 @@
 
 variables:
   # 镜像在 TCR 的 ci/ 下：推送凭据只允许推 ci/，推 amphion/ 会被拒（有意如此）
-  REVIEW_AGENT_IMAGE: amphion-cn-test.tencentcloudcr.com/ci/amphionreview:latest
+  # 固定到具体发布 tag（不用 :latest），避免 IfNotPresent 节点复用旧缓存镜像
+  REVIEW_AGENT_IMAGE: amphion-cn-test.tencentcloudcr.com/ci/amphionreview:20261209
   # 阻断项是否让作业失败（设为 required check 之后再开，并同时在项目侧覆盖 review-agent.allow_failure: false）
   REVIEW_FAIL_ON_BLOCKING: "0"
+  # 是否跳过草稿 MR：默认 0（经 Flow 发起的 MR 初始均为草稿，且取消草稿不会重跑流水线）；要跳过可在项目侧设为 "1"
+  REVIEW_SKIP_DRAFT: "0"
 
 review-agent:
   stage: test
