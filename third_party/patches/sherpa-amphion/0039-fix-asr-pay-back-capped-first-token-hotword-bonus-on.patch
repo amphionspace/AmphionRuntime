@@ -1,0 +1,264 @@
+From c1afefaeacff24235657d0f2c448dd139dcfc9dc Mon Sep 17 00:00:00 2001
+From: Amphion <dev@amphion.local>
+Date: Tue, 8 Dec 2026 18:40:54 +0800
+Subject: [PATCH] fix(asr): pay back capped first-token hotword bonus on full
+ match
+
+0037 capped a multi-token hotword's first token at 1.0 to stop a large
+caller score from hijacking a single character (e.g. turning spoken digits
+into a hotword prefix), and discarded the withheld (score - 1.0). For
+two-token hotwords this cut the total phrase bonus by 33% at score 3.0 and
+40% at score 5.0, leaving two-character hotwords systematically weaker than
+longer phrases.
+
+Keep the first-token cap at 1.0 unchanged and store the full phrase score
+(node_score + withheld) in ContextState::end_score on terminal nodes without
+mutating shared prefix token_score/node_score values. When the full phrase
+matches, the withheld bonus is paid back via end_score; partial prefixes
+that mismatch or expire via Finalize still return strictly 0.0, and
+overlapping prefixes (e.g. AB and ABCD in either insertion order) never
+double-pay or corrupt descendant node_score values.
+---
+ sherpa-onnx/csrc/context-graph-test.cc | 88 ++++++++++++++++++++++++++
+ sherpa-onnx/csrc/context-graph.cc      | 82 ++++++++++++++----------
+ sherpa-onnx/csrc/context-graph.h       |  5 +-
+ 3 files changed, 139 insertions(+), 36 deletions(-)
+
+diff --git a/sherpa-onnx/csrc/context-graph-test.cc b/sherpa-onnx/csrc/context-graph-test.cc
+index 2da44ac4..56319d7f 100644
+--- a/sherpa-onnx/csrc/context-graph-test.cc
++++ b/sherpa-onnx/csrc/context-graph-test.cc
+@@ -100,4 +100,92 @@ TEST(ContextGraph, Benchmark) {
+   }
+ }
+ 
++static float RunSequence(const ContextGraph &graph, const std::string &seq,
++                         bool strict_mode,
++                         std::vector<float> *step_scores = nullptr) {
++  float total = 0.0f;
++  auto state = graph.Root();
++  for (char c : seq) {
++    auto res = graph.ForwardOneStep(state, static_cast<int32_t>(c), strict_mode);
++    float s = std::get<0>(res);
++    if (step_scores) step_scores->push_back(s);
++    total += s;
++    state = std::get<1>(res);
++  }
++  auto fin = graph.Finalize(state);
++  EXPECT_EQ(fin.second->token, -1);
++  total += fin.first;
++  return total;
++}
++
++TEST(ContextGraph, FirstTokenCappedAndPaidBackOnMatch) {
++  std::vector<std::vector<int32_t>> contexts = {{'A', 'B'}, {'C', 'D', 'E', 'F'}};
++  std::vector<float> scores = {3.0f, 5.0f};
++  ContextGraph g(contexts, 1.0f, scores);
++
++  // Two-token phrase: first token capped at 1.0, second pays back withheld 2.0.
++  std::vector<float> steps;
++  EXPECT_FLOAT_EQ(RunSequence(g, "AB", false, &steps), 6.0f);
++  ASSERT_EQ(steps.size(), 2u);
++  EXPECT_FLOAT_EQ(steps[0], 1.0f);
++  EXPECT_FLOAT_EQ(steps[1], 5.0f);
++
++  // Four-token phrase: 1.0 + 5.0 + 5.0 + 9.0 = 20.0; middle tokens stay at 5.0.
++  steps.clear();
++  EXPECT_FLOAT_EQ(RunSequence(g, "CDEF", false, &steps), 20.0f);
++  ASSERT_EQ(steps.size(), 4u);
++  EXPECT_FLOAT_EQ(steps[0], 1.0f);
++  EXPECT_FLOAT_EQ(steps[1], 5.0f);
++  EXPECT_FLOAT_EQ(steps[2], 5.0f);
++  EXPECT_FLOAT_EQ(steps[3], 9.0f);
++
++  // Abandoned prefixes return strictly 0.0 (both via mismatch and Finalize).
++  EXPECT_FLOAT_EQ(RunSequence(g, "A", false), 0.0f);
++  EXPECT_FLOAT_EQ(RunSequence(g, "AX", false), 0.0f);
++  EXPECT_FLOAT_EQ(RunSequence(g, "CDE", false), 0.0f);
++  EXPECT_FLOAT_EQ(RunSequence(g, "CDEX", false), 0.0f);
++}
++
++TEST(ContextGraph, OverlappingPrefixNoDoublePaybackOrLeak) {
++  for (bool short_first : {true, false}) {
++    std::vector<std::vector<int32_t>> contexts =
++        short_first
++            ? std::vector<std::vector<int32_t>>{{'A', 'B'}, {'A', 'B', 'C', 'D'}}
++            : std::vector<std::vector<int32_t>>{{'A', 'B', 'C', 'D'}, {'A', 'B'}};
++    std::vector<float> scores = {3.0f, 3.0f};
++    ContextGraph g(contexts, 1.0f, scores);
++
++    // Non-strict: "AB" matches and resets to root with full 6.0.
++    EXPECT_FLOAT_EQ(RunSequence(g, "AB", false), 6.0f);
++    // Strict: "AB" matches (6.0) AND "ABCD" matches (12.0) -> total 18.0, no double payback.
++    EXPECT_FLOAT_EQ(RunSequence(g, "ABCD", true), 18.0f);
++    // Strict partial continuation after "AB": only "AB" (6.0) kept, "C" refunded cleanly.
++    EXPECT_FLOAT_EQ(RunSequence(g, "ABC", true), 6.0f);
++    EXPECT_FLOAT_EQ(RunSequence(g, "ABCX", true), 6.0f);
++    // Prefix mismatch before end yields 0.0.
++    EXPECT_FLOAT_EQ(RunSequence(g, "AX", true), 0.0f);
++  }
++}
++
++TEST(ContextGraph, SuffixOutputArcConservesPayback) {
++  std::vector<std::vector<int32_t>> contexts = {{'A', 'B'}, {'X', 'A', 'B', 'C'}};
++  std::vector<float> scores = {3.0f, 3.0f};
++  ContextGraph g(contexts, 1.0f, scores);
++
++  // "XAB" abandons prefix "X" and triggers suffix output arc to "AB" -> exact 6.0.
++  EXPECT_FLOAT_EQ(RunSequence(g, "XAB", false), 6.0f);
++  // "XABX" also nets exact 6.0.
++  EXPECT_FLOAT_EQ(RunSequence(g, "XABX", false), 6.0f);
++}
++
++TEST(ContextGraph, PresetScoreAndSingleTokenUnchanged) {
++  std::vector<std::vector<int32_t>> contexts = {{'Z'}, {'P', 'Q'}};
++  std::vector<float> scores = {5.0f, 1.0f};
++  ContextGraph g(contexts, 1.0f, scores);
++
++  EXPECT_FLOAT_EQ(RunSequence(g, "Z", false), 5.0f);
++  EXPECT_FLOAT_EQ(RunSequence(g, "PQ", false), 2.0f);
++  EXPECT_FLOAT_EQ(RunSequence(g, "P", false), 0.0f);
++}
++
+ }  // namespace sherpa_onnx
+diff --git a/sherpa-onnx/csrc/context-graph.cc b/sherpa-onnx/csrc/context-graph.cc
+index bf2f307e..27f697ed 100644
+--- a/sherpa-onnx/csrc/context-graph.cc
++++ b/sherpa-onnx/csrc/context-graph.cc
+@@ -20,7 +20,8 @@ namespace sherpa_onnx {
+ // Most a phrase's first token may add on its own. 1.0 is the weight every
+ // hotword carried before per-word scores were introduced; it keeps a weak but
+ // correct first character competitive in the beam without letting a large
+-// caller score decide a single character by itself.
++// caller score decide a single character by itself. What is withheld here is
++// paid back via end_score when the full phrase matches, see Build().
+ static constexpr float kFirstTokenMaxContextScore = 1.0f;
+ 
+ void ContextGraph::Build(const std::vector<std::vector<int32_t>> &token_ids,
+@@ -50,42 +51,53 @@ void ContextGraph::Build(const std::vector<std::vector<int32_t>> &token_ids,
+       // The bonus on a phrase's first token is paid before anything shows that
+       // the phrase is being spoken, so one boosted character can outrank the
+       // correct one on its own: a caller hotword "遣返" turned "幺" into "遣"
+-      // and the digits that followed were lost. Cap what the first token may
+-      // collect and defer the remainder onto the second token, which arrives
+-      // only once a second character of the same phrase has been decoded. The
+-      // first token therefore carries a bounded bonus no matter how large the
+-      // caller's score is. The withheld amount is not paid back later: moving
+-      // it onto the second token would let a phrase whose first character is
+-      // common ("观" of "观音桥派出所") decide the second character with more
+-      // weight than the caller asked for, which is the same failure one
+-      // position to the right. Every token keeps its own score as the ceiling,
+-      // so a matched phrase is worth (length - 1) * score + min(score, cap)
+-      // and a leaving path pays back exactly what it collected. Scores at or
+-      // below the cap, including the calibrated preset pools, are untouched,
+-      // and a one-token phrase keeps its bonus because matching it is already
+-      // the whole evidence.
+-      float token_bonus =
+-          j == 0 && phrase_length > 1
+-              ? std::min(score, kFirstTokenMaxContextScore)
+-              : score;
++      // and the digits that followed were lost. Keep the first token capped at
++      // kFirstTokenMaxContextScore, and pay the withheld (score - cap) back on
++      // the phrase's terminal node via end_score rather than inflating any
++      // node's token_score/node_score. Keeping token_score/node_score pure
++      // guarantees that:
++      //   1. A matched phrase receives the full length * score (crucial for
++      //      two-token hotwords, which previously lost 40% of their budget at
++      //      score 5.0).
++      //   2. A partial prefix that fails or expires via Finalize pays back
++      //      exactly what it collected (zero score leak).
++      //   3. Overlapping prefixes (e.g. "情指" and "情指中心") neither double-
++      //      pay the longer phrase nor corrupt descendant node_score values,
++      //      regardless of insertion order.
++      //   4. Scores <= cap (preset pools) and one-token phrases are unchanged.
++      const float first_token_bonus =
++          phrase_length > 1 ? std::min(score, kFirstTokenMaxContextScore)
++                            : score;
++      const float withheld =
++          phrase_length > 1 ? std::max(0.0f, score - first_token_bonus) : 0.0f;
++      const float token_bonus = j == 0 ? first_token_bonus : score;
++      const bool phrase_ends_here = j == (phrase_length - 1);
+       if (0 == node->next.count(token)) {
+-        bool is_end = j == (phrase_length - 1);
++        float node_score = node->node_score + token_bonus;
++        float end_score = phrase_ends_here ? node_score + withheld : 0.0f;
+         node->next[token] = std::make_unique<ContextState>(
+-            token, token_bonus, node->node_score + token_bonus,
+-            is_end ? node->node_score + token_bonus : 0, j + 1,
+-            is_end ? ac_threshold : 0.0f, is_end,
+-            is_end ? phrase : std::string());
++            token, token_bonus, node_score, end_score, j + 1,
++            phrase_ends_here ? ac_threshold : 0.0f, phrase_ends_here,
++            phrase_ends_here ? phrase : std::string(), end_score);
+       } else {
+-        float token_score = std::max(token_bonus, node->next[token]->token_score);
+-        node->next[token]->token_score = token_score;
++        auto &child = node->next[token];
++        float token_score = std::max(token_bonus, child->token_score);
++        child->token_score = token_score;
+         float node_score = node->node_score + token_score;
+-        node->next[token]->node_score = node_score;
+-        bool is_end = (j == phrase_length - 1) || node->next[token]->is_end;
+-        node->next[token]->output_score = is_end ? node_score : 0.0f;
+-        node->next[token]->is_end = is_end;
+-        if (j == phrase_length - 1) {
+-          node->next[token]->phrase = phrase;
+-          node->next[token]->ac_threshold = ac_threshold;
++        child->node_score = node_score;
++        bool is_end = phrase_ends_here || child->is_end;
++        float end_score = child->end_score;
++        if (phrase_ends_here) {
++          end_score = std::max(end_score, node_score + withheld);
++        } else if (child->is_end) {
++          end_score = std::max(end_score, node_score);
++        }
++        child->end_score = is_end ? end_score : 0.0f;
++        child->output_score = child->end_score;
++        child->is_end = is_end;
++        if (phrase_ends_here) {
++          child->phrase = phrase;
++          child->ac_threshold = ac_threshold;
+         }
+       }
+       node = node->next[token].get();
+@@ -125,8 +137,8 @@ ContextGraph::ForwardOneStep(const ContextState *state, int32_t token,
+   if (!strict_mode && node->output_score != 0) {
+     SHERPA_ONNX_CHECK(nullptr != matched_node);
+     float output_score =
+-        node->is_end ? node->node_score
+-                     : (node->output != nullptr ? node->output->node_score
++        node->is_end ? node->end_score
++                     : (node->output != nullptr ? node->output->end_score
+                                                 : node->node_score);
+     return std::make_tuple(score + output_score - node->node_score, root_.get(),
+                            matched_node);
+diff --git a/sherpa-onnx/csrc/context-graph.h b/sherpa-onnx/csrc/context-graph.h
+index e16fc4d3..0db92268 100644
+--- a/sherpa-onnx/csrc/context-graph.h
++++ b/sherpa-onnx/csrc/context-graph.h
+@@ -24,6 +24,7 @@ struct ContextState {
+   float token_score;
+   float node_score;
+   float output_score;
++  float end_score;
+   int32_t level;
+   float ac_threshold;
+   bool is_end;
+@@ -35,11 +36,13 @@ struct ContextState {
+   ContextState() = default;
+   ContextState(int32_t token, float token_score, float node_score,
+                float output_score, int32_t level = 0, float ac_threshold = 0.0f,
+-               bool is_end = false, const std::string &phrase = {})
++               bool is_end = false, const std::string &phrase = {},
++               float end_score = 0.0f)
+       : token(token),
+         token_score(token_score),
+         node_score(node_score),
+         output_score(output_score),
++        end_score(end_score),
+         level(level),
+         ac_threshold(ac_threshold),
+         is_end(is_end),
+-- 
+2.54.0 (Apple Git-157)
+
