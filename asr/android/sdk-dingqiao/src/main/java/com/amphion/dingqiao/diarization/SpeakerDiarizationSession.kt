@@ -238,8 +238,11 @@ internal class SpeakerDiarizationSession(
                 inferenceMs += event.inferenceMs.toLong()
                 if (event.preview) {
                     // 预览只刷新临时角色：不推进身份、不推进提交时钟、不动已发布边界。
+                    // 声纹身份模式下预览轨道尚未经声纹解析，显式标为 UNRESOLVED，避免回落到原始
+                    // 模型槽位向时间线注入声纹体系中不存在的幽灵角色（缺陷 #29/#36）。
+                    val previewIdentity = if (identityResolver != null) SpeakerIdentityResolver.UNRESOLVED else null
                     previewTracks = event.runs.flatMapIndexed { slot, spans ->
-                        spans.map { SortformerTrack(it.begin, it.end, slot) }
+                        spans.map { SortformerTrack(it.begin, it.end, slot, previewIdentity) }
                     }
                     if (diagnostic != null) recordDecision("DIARIZATION_SORTFORMER_PREVIEW", mapOf(
                         "jobId" to result.jobId, "beginTime" to event.beginTime, "endTime" to event.endTime,

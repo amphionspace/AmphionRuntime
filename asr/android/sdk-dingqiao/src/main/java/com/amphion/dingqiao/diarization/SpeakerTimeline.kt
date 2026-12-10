@@ -67,7 +67,10 @@ internal fun timelineTurns(
         val primary = if (ids.contains(previous)) previous else ids.first()
         val secondary = ids.filter { it != primary }
         val modelPrimary = modelIds.first()
-        val overlap = covering.size > 1
+        // 同一已知说话人被分割模型同时拆进多个槽位且声纹解析为同一身份时，不标为多人重叠：
+        // 否则在多说话人会话里会被转写状态当成"来源不明的重叠"并抹成 UNKNOWN（缺陷 #29/#36）。
+        val overlap = ids.size > 1 ||
+            (ids.size == 1 && ids[0] == "UNKNOWN" && covering.size > 1)
         val last = result.lastOrNull()
         // 合并相邻片段时也要比 modelSpeakerId：否则一个 turn 会横跨不同的模型槽位，
         // 那个字段就失去对比价值了。
