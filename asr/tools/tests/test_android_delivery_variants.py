@@ -94,11 +94,112 @@ dingqiao_verify_aar_asr_models() { :; }
         self.assertNotEqual(0, result.returncode)
         self.assertIn('sdk-dingqiao-diagnostics.aar', result.stderr)
 
+    def test_demo_source_contains_only_public_inputs_and_never_issues_a_license(self):
+        scripts = self.script.parent
+        source = ROOT / 'asr/tools/delivery/pack_dingqiao_demo_source_delivery.sh'
+        shutil.copy2(source, scripts / source.name)
+        (scripts / 'verify_dingqiao_delivery.sh').write_text('exit 0\n')
+        with (scripts / 'dingqiao_build_provenance.sh').open('a') as f:
+            f.write('dingqiao_issue_demo_license() { return 99; }\n'
+                    'dingqiao_stage_customer_docs() { touch "$1/DINGQIAO_INTEGRATION.md"; }\n')
+        demo = self.ar / 'samples/dingqiao-demo'
+        main = 'src/main/java/com/amphion/dingqiao/demo/MainActivity.kt'
+        for name in [main, 'src/main/AndroidManifest.xml', 'src/main/res/values/strings.xml',
+                     'src/main/assets/demo.lic', 'src/main/res/raw/recording.wav',
+                     'src/androidTest/assets/test.lic', 'src/debug/java/Internal.kt',
+                     'local.properties', 'keystore/test.jks', 'scratch.apk', 'build/intermediates/cached.bin']:
+            path = demo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('fixture\n')
+        for name in ['gradlew', 'gradlew.bat', 'gradle/libs.versions.toml',
+                     'gradle/wrapper/gradle-wrapper.jar', 'gradle/wrapper/gradle-wrapper.properties']:
+            path = self.ar / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        for args in [['init', '-q'], ['add', 'asr/android/samples/dingqiao-demo']]:
+            subprocess.run(['git', *args], cwd=self.root, check=True, capture_output=True)
+        (demo / 'src/main/java/Local.kt').write_text('untracked fixture')
+        out = self.root / 'package'
+        public_aar = self.ar / 'sdk/build/outputs/aar/sdk-release.aar'
+        result = subprocess.run(['bash', str(scripts / source.name), '0.3.5'], env=dict(self.env,
+            DINGQIAO_FAT_AAR=str(public_aar), DINGQIAO_DEMO_SRC_OUT_ROOT=str(out),
+            DINGQIAO_DEMO_SRC_SKIP_ZIP='1'), text=True, capture_output=True)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertTrue((out / 'sample-dingqiao-demo' / main).is_file())
+        self.assertEqual([public_aar.read_bytes()], [f.read_bytes() for f in out.rglob('*.aar')])
+        actual = [f.relative_to(out).as_posix() for f in out.rglob('*') if f.is_file()]
+        for forbidden in ('.apk', '.lic', '.jks', '.wav', '/androidTest/', '/debug/', 'Local.kt', 'local.properties'):
+            self.assertFalse(any(forbidden in f and f != 'local.properties.example' for f in actual), forbidden)
+        gradle = (out / 'sample-dingqiao-demo/build.gradle.kts').read_text()
+        self.assertIn('implementation(files(rootProject.file(sdkAar)))', gradle)
+        self.assertNotIn('dingqiaoEvalAudioDir', gradle)
+        self.assertNotIn('orElse("demo")', gradle)
+
+    def test_customer_changelog_is_not_an_internal_commit_ledger(self):
+        script = PACKER.read_text()
+        self.assertNotRegex(script, r'(?m)^\s*changelog\s*\\\\')
+        self.assertIn('UPGRADE_', script)
+
     def test_staging_rejects_preview_or_existing_directory(self):
         for args in [['--preview', '--stage-release', str(self.root / 'new')], ['--stage-release', str(self.root)]]:
             result = subprocess.run(['bash', str(PACKER), *args], text=True, capture_output=True)
             self.assertEqual(2, result.returncode, result.stdout + result.stderr)
             self.assertIn('new absolute directory', result.stderr)
+
+
+class DemoTrialAndSourceBoundaryTest(unittest.TestCase):
+    def test_trial_requires_trusted_signature_match_and_limited_current_scope(self):
+        import base64
+        import json
+        from datetime import date
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from asr.tools.delivery.verify_dingqiao_demo_trial import APP, Rejected, check_trial
+
+        # Ephemeral synthetic trust root and signed bytes never leave process memory.
+        key = ec.generate_private_key(ec.SECP256R1())
+        roots = base64.b64encode(key.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode()
+        cert = 'ab' * 32
+        today = date(2026, 1, 15)
+        def trial(**change):
+            c = dict(applicationId=APP, signingCertDigest=cert, issuedAt='2026-01-01',
+                     expiresAt='2026-02-01', features=['ASR'], sdkMajor=1)
+            c.update(change)
+            p = json.dumps(c).encode()
+            return json.dumps(dict(payload_b64=base64.b64encode(p).decode(), sig_b64=base64.b64encode(
+                key.sign(p, ec.ECDSA(hashes.SHA256()))).decode())).encode()
+        def check(value, trust=roots, signer=cert):
+            return check_trial(value, trust, signer, 1, today, today)
+        check(trial())
+        for change in [dict(issuedAt='2026-01-16'), dict(expiresAt='2026-01-14'),
+                       dict(features=['ASR', 'TTS']), dict(sdkMajor=2),
+                       dict(maintenanceUntil='2026-01-14'), dict(signingCertDigest=''),
+                       dict(authorizedDeviceHashes=['synthetic']), dict(applicationId='other'),
+                       dict(applicationBindingMode='allowlist', applicationIds=['other'])]:
+            with self.subTest(field=next(iter(change))), self.assertRaises(Rejected):
+                check(trial(**change))
+        with self.assertRaises(Rejected):
+            check(trial(), signer='cd' * 32)
+        with self.assertRaises(Rejected):
+            check(trial(), trust='')
+        env = json.loads(trial())
+        env['sig_b64'] = base64.b64encode(b'invalid signature').decode()
+        with self.assertRaises(Rejected):
+            check(json.dumps(env))
+
+    def test_thermal_instrumentation_is_debug_only(self):
+        import xml.etree.ElementTree as ET
+        module = ROOT / 'asr/android/samples/dingqiao-demo/src'
+        name = '{http://schemas.android.com/apk/res/android}name'
+        for source, expected in [('main', False), ('debug', True)]:
+            manifest = ET.parse(module / source / 'AndroidManifest.xml')
+            self.assertEqual(expected, any(s.get(name) == '.ThermalQualificationService'
+                                          for s in manifest.findall('.//service')))
+            self.assertEqual(expected, bool(list((module / source).rglob('ThermalQualificationService.kt'))))
+            permissions = {p.get(name) for p in manifest.findall('uses-permission')}
+            for perm in ('FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_DATA_SYNC', 'WAKE_LOCK'):
+                self.assertEqual(expected, 'android.permission.' + perm in permissions)
 
 
 class AndroidItnVerbalizerTest(unittest.TestCase):

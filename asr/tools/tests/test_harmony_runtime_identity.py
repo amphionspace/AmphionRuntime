@@ -104,6 +104,8 @@ class HarmonyRuntimeIdentityTest(unittest.TestCase):
             "asr/harmony/sdk-police/oh-package.json5",
             "asr/harmony/sdk-dingqiao/oh-package.json5",
             "asr/harmony/sdk/src/main/cpp/types/libamphion_asr/oh-package.json5",
+            "delivery/harmony-dingqiao/oh-package.json5",
+            "delivery/harmony-dingqiao/samples/dingqiao-demo/entry/oh-package.json5",
         ):
             manifest = json.loads((REPO_ROOT / relative).read_text(encoding="utf-8"))
             self.assertEqual(manifest["version"], SDK_VERSION, relative)
