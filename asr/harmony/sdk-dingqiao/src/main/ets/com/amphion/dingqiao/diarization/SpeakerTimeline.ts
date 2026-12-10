@@ -58,7 +58,11 @@ export function timelineTurns(tracks: number[][], mapping: number[],
     const primary = ids.includes(previous) ? previous : ids[0];
     const secondary = ids.filter(id => id !== primary);
     const modelPrimary = modelIds.length > 0 ? modelIds[0] : 'UNKNOWN';
-    const overlap = tracks.filter(track => track[0] < end && track[1] > begin).length > 1;
+    const coveringCount = tracks.filter(track => track[0] < end && track[1] > begin).length;
+    // 同一已知说话人被分割模型同时拆进多个槽位且声纹解析为同一身份时，不标为多人重叠：
+    // 否则在多说话人会话里会被转写状态当成"来源不明的重叠"并抹成 UNKNOWN（缺陷 #29/#36）。
+    const overlap = ids.length > 1 ||
+      (ids.length === 1 && ids[0] === 'UNKNOWN' && coveringCount > 1);
     const last = result[result.length - 1];
     // 合并相邻片段时也要比 modelSpeakerId：否则一个 turn 会横跨不同的模型槽位，
     // 那个字段就失去对比价值了。

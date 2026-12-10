@@ -4,7 +4,8 @@ import {
   DiarizedUtterance, SpeakerDiarizationDegradedReason, SpeakerDiarizationResult,
   SpeakerDiarizationUpdate, SpeakerTurn, SpeakerTextSpan, SpeechRecognitionResult
 } from '../DingqiaoModels';
-import { SpeakerIdentityResolver, SpeakerEmbedFn, SpeechEvidenceFn } from './SpeakerIdentityResolver';
+import { SpeakerIdentityResolver, SpeakerEmbedFn, SpeechEvidenceFn,
+  IDENTITY_UNRESOLVED } from './SpeakerIdentityResolver';
 import { SortformerLocalClient, SortformerLocalObserver, SortformerLocalClientOptions,
   SortformerLocalFeedResult } from './SortformerLocalClient';
 import { SortformerSpeakerIdentity } from './SortformerSpeakerIdentity';
@@ -402,8 +403,17 @@ export class SpeakerDiarizationSession implements SortformerLocalObserver,
         }
       } else {
         const tracks: SortformerTrack[] = [];
+        const unresolvedPreview = this.identityResolver !== undefined;
         for (let slot = 0; slot < event.runs.length && slot < 4; slot++) {
-          for (const run of event.runs[slot]) tracks.push([run[0], run[1], slot]);
+          for (const run of event.runs[slot]) {
+            // 声纹身份模式下预览轨道尚未经声纹解析，显式标为未解析（-1），
+            // 避免回落到原始模型槽位向时间线注入声纹体系中不存在的幽灵角色（缺陷 #29/#36）。
+            if (unresolvedPreview) {
+              tracks.push([run[0], run[1], slot, IDENTITY_UNRESOLVED]);
+            } else {
+              tracks.push([run[0], run[1], slot]);
+            }
+          }
         }
         this.previewTracks = tracks;
         changed = true;

@@ -90,6 +90,13 @@ class HarmonyRule3EndpointTransitionTest(unittest.TestCase):
             async_finalize,
         )
         self.assertIn("this.recognizer.commitRule3Segment(this.stream)", source)
+        commit_method = source[
+            source.index("private commitRule3Segment(") : source.index(
+                "private restartStreamAfterUtterance("
+            )
+        ]
+        self.assertIn("this.streamStartSample = this.publicSamplesFed;", commit_method)
+        self.assertIn("this.resetStablePrefixSchedule();", commit_method)
         self.assertNotIn("nativeStreamSamplesAccepted", source)
 
     def test_sherpa_patch_exposes_internal_endpoint_reason(self) -> None:

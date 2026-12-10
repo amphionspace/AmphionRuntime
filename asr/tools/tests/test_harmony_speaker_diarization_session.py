@@ -1100,6 +1100,71 @@ class HarmonySpeakerDiarizationSessionTest(unittest.TestCase):
             """
         )
 
+    def test_same_identity_multi_slot_overlap_does_not_demote_utterances_to_unknown(self) -> None:
+        """客户 #29/#36：双人会话中，同一说话人被 Sortformer 拆入两个重叠槽位且声纹均解析为
+        同一身份时，SpeakerTimeline 不得将其标为未知来源重叠，否则第 2 人出现后整句退化为 UNKNOWN。
+        同时保护真实不同人重叠与双 UNKNOWN 重叠仍标记 overlap=true。"""
+        speaker_timeline = DIARIZATION / "SpeakerTimeline.ts"
+        run_node(
+            f"""
+            import assert from 'node:assert/strict';
+            import {{ timelineTurns }} from {speaker_timeline.as_uri()!r};
+            import {{ SpeakerDiarizationTranscriptState }} from {TIMELINE.as_uri()!r};
+
+            const turns = timelineTurns(
+              [
+                [1000, 5000, 0, 0],   // 说话人 1（槽位 0）-> S1
+                [3500, 6000, 1, 0],   // 说话人 1（槽位 1，与槽位 0 重叠 1.5 s）-> 声纹仍为 S1
+                [7000, 10000, 1, 1],  // 说话人 2 -> S2
+                [11000, 13000, 0, 0], // 真正不同人重叠：S1 + S2
+                [11500, 13500, 1, 1],
+                [14000, 16000, 0, -1], // 双 UNKNOWN 重叠
+                [14500, 16500, 1, -1],
+              ],
+              [0, 1, -1, -1],
+              0,
+              18000,
+            );
+            const sameOverlap = turns.find(t => t.beginTime <= 3500 && t.endTime >= 5000);
+            assert.ok(sameOverlap, '应存在覆盖同人双槽重叠区间的连续段');
+            assert.equal(sameOverlap.speakerId, 'S1');
+            assert.deepEqual(sameOverlap.secondarySpeakerIds, []);
+            assert.equal(sameOverlap.overlap, false, '同人多槽解析为同一已知身份不是多人重叠');
+
+            const realOverlap = turns.find(t => t.beginTime === 11500 && t.endTime === 13000);
+            assert.ok(realOverlap, '应存在真双人重叠区间');
+            assert.equal(realOverlap.overlap, true, '不同已知身份重叠必须保持 overlap=true');
+
+            const unknownOverlap = turns.find(t => t.beginTime === 14500 && t.endTime === 16000);
+            assert.ok(unknownOverlap, '应存在双 UNKNOWN 重叠区间');
+            assert.equal(unknownOverlap.overlap, true, '双 UNKNOWN 重叠必须保持 overlap=true');
+
+            const state = new SpeakerDiarizationTranscriptState();
+            state.addUtterance({{
+              rawText: '我是赵明汇报值班情况', text: '我是赵明汇报值班情况。',
+              tokens: ['我', '是', '赵', '明', '汇', '报', '值', '班', '情', '况'],
+              tokenTimesMs: [1500, 1800, 2100, 2400, 2800, 3200, 3800, 4200, 4600, 5200],
+              beginTime: 1500, endTime: 5200,
+            }});
+            state.addUtterance({{
+              rawText: '我是孙丽补充情况', text: '我是孙丽补充情况。',
+              tokens: ['我', '是', '孙', '丽', '补', '充', '情', '况'],
+              tokenTimesMs: [7200, 7500, 7800, 8100, 8400, 8700, 9000, 9400],
+              beginTime: 7200, endTime: 9400,
+            }});
+            state.applySpeakerTurns(turns, true);
+            assert.equal(state.currentAssignment('u1').speakerId, 'S1',
+              '第 2 人出现后 u1 必须保持 S1，不得因同人多槽重叠退化为 UNKNOWN');
+            assert.equal(state.currentAssignment('u2').speakerId, 'S2');
+            """
+        )
+
+    def test_voiceprint_preview_tracks_do_not_inject_raw_slot_identities(self) -> None:
+        """客户 #29/#36：声纹身份模式下，preview 轨道必须标为未解析而非回落到原始模型槽位。"""
+        session_src = SESSION.read_text(encoding="utf-8")
+        self.assertIn("const unresolvedPreview = this.identityResolver !== undefined;", session_src)
+        self.assertIn("tracks.push([run[0], run[1], slot, IDENTITY_UNRESOLVED]);", session_src)
+
 
 if __name__ == "__main__":
     unittest.main()

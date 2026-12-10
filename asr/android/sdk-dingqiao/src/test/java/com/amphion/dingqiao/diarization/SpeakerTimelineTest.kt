@@ -85,6 +85,17 @@ class SpeakerTimelineTest {
     }
 
     @Test
+    fun sameResolvedIdentityAcrossMultipleSlotsDoesNotMarkOverlap() {
+        val tracks = listOf(
+            SortformerTrack(0, 3_000, slot = 0, identity = 0),
+            SortformerTrack(1_000, 2_000, slot = 1, identity = 0),
+        )
+        val turns = timelineTurns(tracks, intArrayOf(-1, -1, -1, -1), 0, 3_000)
+        assertEquals(listOf(listOf(0, 3_000, "S1", false)), shape(turns))
+        assertEquals(emptyList<String>(), turns[0].secondarySpeakerIds)
+    }
+
+    @Test
     fun noTracksMeansNoTurns() {
         assertTrue(timelineTurns(emptyList(), intArrayOf(-1, -1, -1, -1), 0, 9_920).isEmpty())
     }

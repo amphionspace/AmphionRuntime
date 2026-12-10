@@ -1446,6 +1446,7 @@ export class AsrSession {
   private svPreparedPrefixSamples: number = 0;
   private svPreparedPrefixDecodeMs: number = 0;
   private svPreparedPrefixTask?: Promise<void>;
+  private svInFlightPrefixTasks: Promise<void>[] = [];
   /**
    * 切分已决定后禁止再给预解码前缀流挂扩展任务。M5 崩溃（2026-12-03 Mate 80 三次复现）：声学解析器每轮打分前
    * 把扩展挂在 pending 的预解码任务后面，commitCleanSpeakerTurnAsync 只 await 一次就拿流去解码，同一 tick 里
@@ -1809,6 +1810,9 @@ export class AsrSession {
   private async settlePreparedSpeakerTurnPrefixAsync(): Promise<void> {
     this.svPrefixExtensionFrozen = true;
     while (this.svPreparedPrefixTask !== undefined) await this.svPreparedPrefixTask;
+    while (this.svInFlightPrefixTasks.length > 0) {
+      await Promise.all(this.svInFlightPrefixTasks.slice());
+    }
   }
 
   private async commitSpeakerTurnAtFinishAsync(): Promise<boolean> {
@@ -2119,7 +2123,8 @@ export class AsrSession {
     }
     if (isFinal) {
       if (!await this.drainSpeakerInferenceAsync()) return;
-      if (!await this.prepareVadEndpointSpeakerScoreAsync()) return;
+      if ((isLastFinal || this.hasCurrentStreamAsrEvidence()) &&
+        !await this.prepareVadEndpointSpeakerScoreAsync()) return;
     }
     this.processDecodedResult(isFinal, restartAfterFinal, isLastFinal, decodeDurationMs);
   }
@@ -2308,6 +2313,13 @@ export class AsrSession {
         `totalPcmBytes=${this.totalPcmBytes} utterancePcmBytes=${this.pcmBytesAccepted} ` +
         `hasEvidence=${hasEvidence} textChars=${native.text.length} tokens=${native.tokens.length}`);
       if (this.speakerVadEnabled) this.speakerPcmBuffers.clearNativeSegment();
+      // 纯静音空端点（无 ASR 证据且本句未检出任何 VAD 语音）：清掉静音累积，防止
+      // fallbackSamples 随静音时长无限滚雪球（缺陷 #98）。token-only 端点（hasEvidence=true）
+      // 或已有 VAD 语音时保留回退缓冲，满足声纹跨 native 边界契约。
+      if (!hasEvidence && !this.vadSpeechActive &&
+        !this.effectiveSpeechBuffer.hasVadSpeechEvidence()) {
+        this.speakerPcmBuffers.clearAll();
+      }
       return hasEvidence;
     }
     const targetConfig = this.config.targetSpeaker;
@@ -2737,6 +2749,22 @@ export class AsrSession {
       return;
     }
     if (vadAdvance.vadEndpoint) {
+      if (this.svSilentDeparturePending && !this.svRejectCurrentUtterance && !this.vadEndpointPending) {
+        const activeEpMs = this.sessionConfig.endpointSilenceMs ??
+          this.config.vadConfig.activeEndpointSilenceMs;
+        const waitSeconds = await this.recognizer.getVadEndpointWaitSecondsAsync(
+          this.stream, activeEpMs / 1000);
+        if (this.callbackGate.isClosed()) return;
+        if (waitSeconds > 0) {
+          this.vadEndpointRecheckSample = this.publicSamplesFed +
+            Math.ceil(waitSeconds * ASR_SAMPLE_RATE_HZ);
+          return;
+        }
+        if (!await this.drainSpeakerInferenceAsync()) return;
+        if (await this.commitCleanSpeakerTurnAsync(false, false)) return;
+        if (this.callbackGate.isClosed()) return;
+        this.svSilentDeparturePending = false;
+      }
       if (!await this.confirmVadEndpointAsync()) {
         if (!this.callbackGate.isClosed() && this.svEndpointReady) {
           await this.finalizeReadySpeakerEndpointAsync();
@@ -2842,6 +2870,12 @@ export class AsrSession {
     return true;
   }
 
+  private hasCurrentStreamAsrEvidence(): boolean {
+    if (this.recognizer === undefined || this.stream === undefined) return true;
+    const current = this.recognizer.getResult(this.stream);
+    return current.text.length > 0 || current.tokens.length > 0;
+  }
+
   private async prepareVadEndpointSpeakerScoreAsync(): Promise<boolean> {
     while (!this.callbackGate.isClosed()) {
       if ((!this.targetSpeakerEnabled && !this.speakerVadEnabled) ||
@@ -2905,8 +2939,17 @@ export class AsrSession {
 
   private async runSpeculativeFinalScoreAsync(samples: Float32Array): Promise<number | undefined> {
     this.svSpeculativeScorePending += 1;
-    const startedAtMs = Date.now();
+    const generation = this.svSpeculativeScoreGeneration;
     try {
+      // 若滑窗声纹推理正在跑，先等当前跳完成再启动整句投机嵌入，避免两路 8 线程 ONNX
+      // 并发争抢同一 extractor 线程池引发 5x 延迟尖峰（缺陷 #98）。
+      if (this.svInferenceLoopActive) {
+        await this.speakerInferenceLane.drain(generation);
+        if (this.callbackGate.isClosed() || !this.speakerInferenceLane.isCurrent(generation)) {
+          return undefined;
+        }
+      }
+      const startedAtMs = Date.now();
       const score = await this.scoreSamplesAsync(samples, true);
       Logger.metric(`kind=SPEAKER_FINAL_SCORE sessionId=${this.sessionId} phase=speculated ` +
         `pcmMs=${Math.round(samples.length * 1000 / ASR_SAMPLE_RATE_HZ)} ` +
@@ -2995,7 +3038,8 @@ export class AsrSession {
         await this.commitCleanSpeakerTurnAsync(stopAtEndpoint, true)) return;
       // A supported live Speaker VAD reset can invalidate clean-turn work while it is awaiting
       // native inference. Re-prepare under the new generation before falling back to the full final.
-      if (!await this.prepareVadEndpointSpeakerScoreAsync()) return;
+      if ((stopAtEndpoint || this.hasCurrentStreamAsrEvidence()) &&
+        !await this.prepareVadEndpointSpeakerScoreAsync()) return;
       this.dispatchFinal(true, decodeDurationMs, stopAtEndpoint);
       if (this.callbackGate.isClosed()) return;
       if (stopAtEndpoint) {
@@ -3091,6 +3135,9 @@ export class AsrSession {
       this.recognizerResetGeneration += 1;
       return;
     }
+    // Native CommitRule3Segment calls s->Reset(), restarting segment timestamps at 0.
+    this.streamStartSample = this.publicSamplesFed;
+    this.resetStablePrefixSchedule();
     Logger.metric(`kind=STREAM_TRANSITION sessionId=${this.sessionId} action=native-checkpoint ` +
       `reason=${reason} streamGeneration=${this.streamGeneration} totalPcmBytes=${this.totalPcmBytes}`);
     this.lastPartialText = '';
@@ -3314,7 +3361,7 @@ export class AsrSession {
     }
     if (state === 'target-active' || state === 'target-confirmed') {
       this.discardPreparedSpeakerTurnPrefix();
-    } else if (state === 'below' || state === 'departure') {
+    } else if ((state === 'below' || state === 'departure') && this.vadSpeechActive) {
       this.prepareSpeakerTurnPrefix(finalizer);
     }
     if (state === 'departure' && this.vadSpeechActive) {
@@ -3392,13 +3439,26 @@ export class AsrSession {
     const scheduler = this.speakerVadScoreScheduler(sv);
     if (!scheduler.observe(samplesInChunk) ||
       this.targetExtractor === undefined || this.targetSpeaker === undefined) return;
+    const speechWasActive = this.speakerVadSpeechWasActive();
+    // 纯静音空等期间（未确认机主、非离场后待确认、当前与本句均无 VAD 语音且 ASR 无字/token），
+    // pre-target 静音打分本就会被 evaluateSpeakerVadInferenceAsync 忽略；直接跳过避免每 500 ms
+    // 跑一次 8 线程 eres2net 并阻塞 SessionAudioDispatcher（缺陷 #98/#87）。
+    if (!this.svTargetConfirmed && !this.svAwaitingTargetAfterDeparture &&
+      !speechWasActive && !this.vadSpeechActive &&
+      !(this.effectiveSpeechBuffer?.hasVadSpeechEvidence() ?? false)) {
+      const current = this.recognizer !== undefined && this.stream !== undefined ?
+        this.recognizer.getResult(this.stream) : undefined;
+      if (current === undefined || (current.text.length === 0 && current.tokens.length === 0)) {
+        return;
+      }
+    }
     const winSamples = Math.max(1, Math.round(sv.winSec * ASR_SAMPLE_RATE_HZ));
     const request = new SpeakerVadInferenceRequest(
       this.speakerPcmBuffers.speakerVadTail(winSamples).slice(),
       scheduler.totalSamples(),
       // An open utterance includes vadEnd silence. Only acoustic speech can establish a
       // speaker-change boundary; low scores on silence must not launch turn refinement.
-      this.speakerVadSpeechWasActive());
+      speechWasActive);
     if (this.svInferenceLoopActive) {
       // Score hops are ordered state-machine inputs. Dropping an intermediate low hop can merge a
       // rejected speaker directly into the returning target before the rejection boundary closes.
@@ -3471,7 +3531,9 @@ export class AsrSession {
       this.svSilentDeparturePending = false;
       this.discardPreparedSpeakerTurnPrefix();
     } else if (state === 'below') {
-      this.startSpeakerTurnPrefixPreparationAsync(finalizer);
+      if (request.speechWasActive) {
+        this.startSpeakerTurnPrefixPreparationAsync(finalizer);
+      }
     }
     if (state !== 'departure') return false;
     if (!request.speechWasActive) {
@@ -3596,14 +3658,18 @@ export class AsrSession {
     this.resetVadGateState();
   }
 
-  private async triggerSpeakerVadEndpointAsync(): Promise<void> {
+  private emitSpeakerVadEndpoint(): boolean {
     Logger.metric(`kind=ENDPOINT sessionId=${this.sessionId} source=speaker-vad ` +
       `streamGeneration=${this.streamGeneration} totalPcmBytes=${this.totalPcmBytes} ` +
       `utterancePcmBytes=${this.pcmBytesAccepted}`);
     this.endpointAtMs = Date.now();
-    if (!this.callbackGate.invoke((): void => { this.callback.onEndpoint?.(); })) return;
-    const stopAtEndpoint = this.reentryQueue.consumeStopAtEndpoint();
+    return this.callbackGate.invoke((): void => { this.callback.onEndpoint?.(); });
+  }
+
+  private async triggerSpeakerVadEndpointAsync(): Promise<void> {
     if (this.svRejectCurrentUtterance) {
+      if (!this.emitSpeakerVadEndpoint()) return;
+      const stopAtEndpoint = this.reentryQueue.consumeStopAtEndpoint();
       const rejected = new AsrResult();
       rejected.speakerScore = this.lastSpeakerVadScore;
       rejected.isTargetSpeaker = false;
@@ -3618,7 +3684,10 @@ export class AsrSession {
       this.restartRejectedSpeakerTurn('speaker-vad-rejected');
       return;
     } else {
-      if (await this.commitCleanSpeakerTurnAsync(stopAtEndpoint, true)) return;
+      if (await this.commitCleanSpeakerTurnAsync(false, false)) return;
+      if (this.callbackGate.isClosed()) return;
+      if (!this.emitSpeakerVadEndpoint()) return;
+      const stopAtEndpoint = this.reentryQueue.consumeStopAtEndpoint();
       if (!await this.prepareVadEndpointSpeakerScoreAsync()) return;
       this.dispatchFinal(true, 0, stopAtEndpoint);
       if (this.callbackGate.isClosed()) return;
@@ -3730,9 +3799,12 @@ export class AsrSession {
       Logger.w(`speaker turn async prefix preparation failed; using full clean decode: ${e}`);
     }).finally((): void => {
       this.svPrefixPreparationPending -= 1;
+      const idx = this.svInFlightPrefixTasks.indexOf(task);
+      if (idx >= 0) this.svInFlightPrefixTasks.splice(idx, 1);
       if (this.svPreparedPrefixTask === task) this.svPreparedPrefixTask = undefined;
       this.releaseStreamIfClosed();
     });
+    this.svInFlightPrefixTasks.push(task);
     this.svPreparedPrefixTask = task;
   }
 
@@ -3742,6 +3814,9 @@ export class AsrSession {
     if (this.svPrefixExtensionFrozen) return;
     const safeEnd = finalizer.candidatePrefixEndSample();
     if (safeEnd <= this.svPreparedPrefixSamples) return;
+    // 小于一个完整编码块（640 ms）的微幅扩展几乎解不出新块，但一旦声学精化失败退回保守切分，
+    // svPreparedPrefixSamples > safePrefixEndSample 会让整条预解码流作废并从头重解。
+    if (safeEnd - this.svPreparedPrefixSamples < Math.round(ASR_SAMPLE_RATE_HZ * 0.64)) return;
     const pending = this.svPreparedPrefixTask;
     if (pending !== undefined) {
       const generation = this.svPreparedPrefixGeneration;
@@ -3785,9 +3860,12 @@ export class AsrSession {
       Logger.w(`speaker turn async prefix extension failed; using full clean decode: ${e}`);
     }).finally((): void => {
       this.svPrefixPreparationPending -= 1;
+      const idx = this.svInFlightPrefixTasks.indexOf(task);
+      if (idx >= 0) this.svInFlightPrefixTasks.splice(idx, 1);
       if (this.svPreparedPrefixTask === task) this.svPreparedPrefixTask = undefined;
       this.releaseStreamIfClosed();
     });
+    this.svInFlightPrefixTasks.push(task);
     this.svPreparedPrefixTask = task;
   }
 
@@ -4136,13 +4214,12 @@ export class AsrSession {
       this.svTargetConfirmed = true;
       this.svRejectCurrentUtterance = false;
       speculativeStream.close();
-      if (finishTriggered && !endpointTriggered) {
-        this.endpointAtMs = Date.now();
-        if (!this.callbackGate.invoke((): void => { this.callback.onEndpoint?.(); })) return true;
-        this.reentryQueue.consumeStopAtEndpoint();
+      if (!endpointTriggered) {
+        if (!this.emitSpeakerVadEndpoint()) return true;
+        if (this.reentryQueue.consumeStopAtEndpoint()) isLast = true;
       }
       const prefixIsLast = isLast && !finishTriggered;
-      this.dispatchFinal(endpointTriggered || finishTriggered,
+      this.dispatchFinal(true,
         preparedDecodeMs + decodeDurationMs, prefixIsLast,
         speculativeStreamStartSample + split.cutSample);
       if (this.callbackGate.isClosed()) return true;

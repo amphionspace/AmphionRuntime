@@ -347,6 +347,8 @@ const SPEAKER_DIARIZATION_SALVAGE_RESERVE_MS: number = 3000;
 let runtimeLogLevel: AmphionLogLevel = AmphionLogLevel.WARN;
 
 class DingqiaoRecognitionEngineImpl implements SpeechRecognitionEngine {
+  /** 处于 finish 期间被 shutdown() 推迟释放的旧引擎；新引擎启动会话时立即中止它们，防止阻塞全局音频队列或串发回调（缺陷 #98/#87）。 */
+  private static pendingShutdownEngines: Set<DingqiaoRecognitionEngineImpl> = new Set<DingqiaoRecognitionEngineImpl>();
   private context: Context;
   private params: CreateEngineParams;
   private listener?: RecognitionListener;
@@ -492,6 +494,7 @@ class DingqiaoRecognitionEngineImpl implements SpeechRecognitionEngine {
       this.listener?.onError?.(params.sessionId, DingqiaoErrorCode.ENGINE_BUSY, 'engine is busy');
       return;
     }
+    DingqiaoRecognitionEngineImpl.abortPendingShutdownEngines(this);
     const audioError = validateAudioInfo(params.audioInfo);
     if (audioError.length > 0) {
       this.listener?.onError?.(params.sessionId, DingqiaoErrorCode.START_LISTENING_FAILED, audioError);
@@ -999,10 +1002,29 @@ class DingqiaoRecognitionEngineImpl implements SpeechRecognitionEngine {
     if (this.destroyed) return;
     this.destroyed = true;
     this.diagnostic(this.currentSessionId, 'SHUTDOWN_REQUESTED');
-    if (this.finishShutdownGate.request(this.busy && this.finishRequested)) return;
+    if (this.finishShutdownGate.request(this.busy && this.finishRequested)) {
+      DingqiaoRecognitionEngineImpl.pendingShutdownEngines.add(this);
+      return;
+    }
+  }
+
+  private static abortPendingShutdownEngines(exclude?: DingqiaoRecognitionEngineImpl): void {
+    if (DingqiaoRecognitionEngineImpl.pendingShutdownEngines.size === 0) return;
+    const stale = Array.from(DingqiaoRecognitionEngineImpl.pendingShutdownEngines);
+    for (let i = 0; i < stale.length; i++) {
+      if (stale[i] === exclude) continue;
+      stale[i].abortDeferredShutdown();
+    }
+  }
+
+  private abortDeferredShutdown(): void {
+    DingqiaoRecognitionEngineImpl.pendingShutdownEngines.delete(this);
+    this.listener = undefined;
+    this.finishShutdownGate.forceRelease();
   }
 
   private releaseEngineResources(): void {
+    DingqiaoRecognitionEngineImpl.pendingShutdownEngines.delete(this);
     this.tearDownSession();
     this.asrEngine.close();
     this.enhancePipeline?.close();
