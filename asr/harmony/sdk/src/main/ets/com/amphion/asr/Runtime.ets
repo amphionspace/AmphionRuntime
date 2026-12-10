@@ -2119,7 +2119,8 @@ export class AsrSession {
     }
     if (isFinal) {
       if (!await this.drainSpeakerInferenceAsync()) return;
-      if (!await this.prepareVadEndpointSpeakerScoreAsync()) return;
+      if ((isLastFinal || this.hasCurrentStreamAsrEvidence()) &&
+        !await this.prepareVadEndpointSpeakerScoreAsync()) return;
     }
     this.processDecodedResult(isFinal, restartAfterFinal, isLastFinal, decodeDurationMs);
   }
@@ -2308,6 +2309,13 @@ export class AsrSession {
         `totalPcmBytes=${this.totalPcmBytes} utterancePcmBytes=${this.pcmBytesAccepted} ` +
         `hasEvidence=${hasEvidence} textChars=${native.text.length} tokens=${native.tokens.length}`);
       if (this.speakerVadEnabled) this.speakerPcmBuffers.clearNativeSegment();
+      // 纯静音空端点（无 ASR 证据且本句未检出任何 VAD 语音）：清掉静音累积，防止
+      // fallbackSamples 随静音时长无限滚雪球（缺陷 #98）。token-only 端点（hasEvidence=true）
+      // 或已有 VAD 语音时保留回退缓冲，满足声纹跨 native 边界契约。
+      if (!hasEvidence && !this.vadSpeechActive &&
+        !this.effectiveSpeechBuffer.hasVadSpeechEvidence()) {
+        this.speakerPcmBuffers.clearAll();
+      }
       return hasEvidence;
     }
     const targetConfig = this.config.targetSpeaker;
@@ -2842,6 +2850,12 @@ export class AsrSession {
     return true;
   }
 
+  private hasCurrentStreamAsrEvidence(): boolean {
+    if (this.recognizer === undefined || this.stream === undefined) return true;
+    const current = this.recognizer.getResult(this.stream);
+    return current.text.length > 0 || current.tokens.length > 0;
+  }
+
   private async prepareVadEndpointSpeakerScoreAsync(): Promise<boolean> {
     while (!this.callbackGate.isClosed()) {
       if ((!this.targetSpeakerEnabled && !this.speakerVadEnabled) ||
@@ -2905,8 +2919,17 @@ export class AsrSession {
 
   private async runSpeculativeFinalScoreAsync(samples: Float32Array): Promise<number | undefined> {
     this.svSpeculativeScorePending += 1;
-    const startedAtMs = Date.now();
+    const generation = this.svSpeculativeScoreGeneration;
     try {
+      // 若滑窗声纹推理正在跑，先等当前跳完成再启动整句投机嵌入，避免两路 8 线程 ONNX
+      // 并发争抢同一 extractor 线程池引发 5x 延迟尖峰（缺陷 #98）。
+      if (this.svInferenceLoopActive) {
+        await this.speakerInferenceLane.drain(generation);
+        if (this.callbackGate.isClosed() || !this.speakerInferenceLane.isCurrent(generation)) {
+          return undefined;
+        }
+      }
+      const startedAtMs = Date.now();
       const score = await this.scoreSamplesAsync(samples, true);
       Logger.metric(`kind=SPEAKER_FINAL_SCORE sessionId=${this.sessionId} phase=speculated ` +
         `pcmMs=${Math.round(samples.length * 1000 / ASR_SAMPLE_RATE_HZ)} ` +
@@ -2995,7 +3018,8 @@ export class AsrSession {
         await this.commitCleanSpeakerTurnAsync(stopAtEndpoint, true)) return;
       // A supported live Speaker VAD reset can invalidate clean-turn work while it is awaiting
       // native inference. Re-prepare under the new generation before falling back to the full final.
-      if (!await this.prepareVadEndpointSpeakerScoreAsync()) return;
+      if ((stopAtEndpoint || this.hasCurrentStreamAsrEvidence()) &&
+        !await this.prepareVadEndpointSpeakerScoreAsync()) return;
       this.dispatchFinal(true, decodeDurationMs, stopAtEndpoint);
       if (this.callbackGate.isClosed()) return;
       if (stopAtEndpoint) {
@@ -3392,13 +3416,26 @@ export class AsrSession {
     const scheduler = this.speakerVadScoreScheduler(sv);
     if (!scheduler.observe(samplesInChunk) ||
       this.targetExtractor === undefined || this.targetSpeaker === undefined) return;
+    const speechWasActive = this.speakerVadSpeechWasActive();
+    // 纯静音空等期间（未确认机主、非离场后待确认、当前与本句均无 VAD 语音且 ASR 无字/token），
+    // pre-target 静音打分本就会被 evaluateSpeakerVadInferenceAsync 忽略；直接跳过避免每 500 ms
+    // 跑一次 8 线程 eres2net 并阻塞 SessionAudioDispatcher（缺陷 #98/#87）。
+    if (!this.svTargetConfirmed && !this.svAwaitingTargetAfterDeparture &&
+      !speechWasActive && !this.vadSpeechActive &&
+      !(this.effectiveSpeechBuffer?.hasVadSpeechEvidence() ?? false)) {
+      const current = this.recognizer !== undefined && this.stream !== undefined ?
+        this.recognizer.getResult(this.stream) : undefined;
+      if (current === undefined || (current.text.length === 0 && current.tokens.length === 0)) {
+        return;
+      }
+    }
     const winSamples = Math.max(1, Math.round(sv.winSec * ASR_SAMPLE_RATE_HZ));
     const request = new SpeakerVadInferenceRequest(
       this.speakerPcmBuffers.speakerVadTail(winSamples).slice(),
       scheduler.totalSamples(),
       // An open utterance includes vadEnd silence. Only acoustic speech can establish a
       // speaker-change boundary; low scores on silence must not launch turn refinement.
-      this.speakerVadSpeechWasActive());
+      speechWasActive);
     if (this.svInferenceLoopActive) {
       // Score hops are ordered state-machine inputs. Dropping an intermediate low hop can merge a
       // rejected speaker directly into the returning target before the rejection boundary closes.

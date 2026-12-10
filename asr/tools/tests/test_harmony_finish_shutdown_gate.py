@@ -55,11 +55,37 @@ class HarmonyFinishShutdownGateTest(unittest.TestCase):
             cwd=REPO_ROOT,
         )
 
+    def test_force_release_aborts_deferred_shutdown_immediately_and_idempotently(self) -> None:
+        script = textwrap.dedent(
+            f"""
+            import assert from 'node:assert/strict';
+            import {{ FinishShutdownGate }} from {GATE.as_uri()!r};
+
+            const events = [];
+            const gate = new FinishShutdownGate(() => events.push('release'));
+            assert.equal(gate.request(true), true);
+            assert.equal(gate.isPending(), true);
+            assert.deepEqual(events, []);
+            gate.forceRelease();
+            gate.forceRelease();
+            gate.settle();
+            assert.equal(gate.isPending(), false);
+            assert.deepEqual(events, ['release']);
+            """
+        )
+        subprocess.run(
+            ["node", "--experimental-strip-types", "--input-type=module", "-e", script],
+            check=True,
+            cwd=REPO_ROOT,
+        )
+
     def test_adapter_uses_gate_without_publishing_idle_before_complete(self) -> None:
         adapter = ADAPTER.read_text(encoding="utf-8")
         self.assertIn("new FinishShutdownGate", adapter)
         self.assertIn("this.busy && this.finishRequested", adapter)
         self.assertIn("this.finishShutdownGate.settle()", adapter)
+        self.assertIn("abortPendingShutdownEngines(this)", adapter)
+        self.assertIn("this.finishShutdownGate.forceRelease()", adapter)
         self.assertIn("isBusy(): boolean { return this.busy; }", adapter)
 
 

@@ -176,6 +176,74 @@ for (const cleanSplit of [true, false]) {{
             subprocess.run(['node', '--experimental-strip-types', str(harness)],
                            check=True, cwd=ROOT)
 
+    def test_pure_silence_skips_unconfirmed_speaker_vad_and_empty_endpoint_scoring(self):
+        """客户 #98/#87：未确认机主且无 VAD/ASR 语音证据的纯静音期不得每 500 ms 跑 eres2net，
+        非末条空端点也不得触发全缓冲声纹评分；一旦有 VAD 语音、ASR 证据或已确认机主，照常评分。"""
+        source = RUNTIME.read_text()
+        request = 'class SpeakerVadInferenceRequest' + SUPPORT.read_text().split(
+            'class SpeakerVadInferenceRequest', 1)[1].split('\nexport ', 1)[0]
+        enqueue = method_body(source, 'enqueueSpeakerVadInference')
+        speech_active = method_body(source, 'speakerVadSpeechWasActive')
+        has_evidence = method_body(source, 'hasCurrentStreamAsrEvidence')
+        script = f"""
+import assert from 'node:assert/strict';
+import {{ SpeakerInferenceLane }} from {LANE.as_uri()!r};
+const ASR_SAMPLE_RATE_HZ = 16000;
+const Logger = {{ metric() {{}}, w() {{}} }};
+{request}
+class Session {{
+  speakerVadEnabled = true; svTurnFailOpen = false; svInferenceLoopActive = false;
+  svTargetConfirmed = false; svAwaitingTargetAfterDeparture = false;
+  targetExtractor = {{}}; targetSpeaker = {{}}; vadSpeechActive = false;
+  vadEndpointPending = false; svQueuedInferences = [];
+  speakerInferenceLane = new SpeakerInferenceLane();
+  callbackGate = {{ isClosed: () => false }};
+  detected = false; hasVadRun = false; text = ''; tokens = [];
+  scoreCalls = 0;
+  vad = {{ isDetected: () => this.detected }};
+  effectiveSpeechBuffer = {{ hasVadSpeechEvidence: () => this.hasVadRun }};
+  recognizer = {{ getResult: () => ({{ text: this.text, tokens: this.tokens }}) }};
+  stream = {{}};
+  config = {{ threshold: 0.35, winSec: 1.5, hopSec: 0.5, consecutiveBelow: 2 }};
+  sample = 16000;
+  scheduler = {{ observe: n => {{ this.sample += n; return true; }},
+    totalSamples: () => this.sample, hopSamples: 8000 }};
+  speakerPcmBuffers = {{ speakerVadTail: () => new Float32Array(24000) }};
+  effectiveSpeakerVad() {{ return this.config; }}
+  speakerVadScoreScheduler() {{ return this.scheduler; }}
+  speakerVadSpeechWasActive() {{ {speech_active} }}
+  hasCurrentStreamAsrEvidence() {{ {has_evidence} }}
+  async evaluateSpeakerVadInferenceAsync() {{ this.scoreCalls += 1; return false; }}
+  enqueueSpeakerVadInference(samplesInChunk) {{ {enqueue} }}
+}}
+const s = new Session();
+// 纯静音：无 VAD、无 ASR 文本/token、未确认机主 -> 跳过滑窗评分
+s.enqueueSpeakerVadInference(8000);
+await s.speakerInferenceLane.drain();
+assert.equal(s.scoreCalls, 0, 'pure silence before speech must not run Speaker VAD ONNX');
+assert.equal(s.hasCurrentStreamAsrEvidence(), false);
+
+// 仅有 ASR 文本（例如远场低音量未触发 VAD）-> 必须照常评分
+s.text = '喂';
+assert.equal(s.hasCurrentStreamAsrEvidence(), true);
+s.enqueueSpeakerVadInference(8000);
+await s.speakerInferenceLane.drain();
+assert.equal(s.scoreCalls, 1, 'ASR text evidence must still trigger Speaker VAD scoring');
+
+// 有 VAD 语音活动 -> 必须照常评分
+s.text = '';
+s.detected = true;
+s.enqueueSpeakerVadInference(8000);
+await s.speakerInferenceLane.drain();
+assert.equal(s.scoreCalls, 2, 'VAD speech must still trigger Speaker VAD scoring');
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            harness = Path(directory) / 'pure-silence-skip.mts'
+            harness.write_text(script)
+            subprocess.run(['node', '--experimental-strip-types', '--experimental-loader',
+                            (ROOT / 'asr/tools/tests/ts_extension_loader.mjs').as_uri(), str(harness)],
+                           check=True, cwd=ROOT)
+
 
 if __name__ == '__main__':
     unittest.main()

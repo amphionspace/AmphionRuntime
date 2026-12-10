@@ -19,7 +19,19 @@ export class FinishShutdownGate {
     return finishing;
   }
 
+  isPending(): boolean {
+    return this.requested && !this.released;
+  }
+
   settle(): void {
+    if (this.requested) this.releaseOnce();
+  }
+
+  /**
+   * 立即终止已挂起的推迟释放（例如新引擎已开始 startListening，不能再让旧会话继续占着
+   * 共享执行队列或向调用方串发迟到回调）。未曾 request 或已释放时为空操作。
+   */
+  forceRelease(): void {
     if (this.requested) this.releaseOnce();
   }
 
