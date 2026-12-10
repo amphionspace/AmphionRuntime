@@ -343,15 +343,25 @@ export class SpeakerTurnFinalizer {
     // the strongest hints even when clustering collapses both voices to one label; otherwise rank
     // the cheap acoustic/token candidates by sustained left/right waveform contrast. Verify at
     // most two candidates with the real target-speaker model, bounding this path to four inferences.
+    const contrastIndex = buildTransitionContrastIndex(
+      all, Math.max(0, searchStart - refineSamples), Math.min(all.length, searchEnd + refineSamples));
     const hinted = candidates.slice(0, hintedCandidateCount);
+    const hintedContrast = new Map<number, number>();
+    for (let index = 0; index < hinted.length; index++) {
+      const candidate = hinted[index];
+      hintedContrast.set(candidate, contrastIndex.contrast(candidate, refineSamples));
+    }
     hinted.sort((left: number, right: number): number =>
-      this.transitionContrast(all, right, refineSamples) -
-      this.transitionContrast(all, left, refineSamples));
+      (hintedContrast.get(right) ?? 0) - (hintedContrast.get(left) ?? 0));
     const preferred = candidates.slice(hintedCandidateCount, preferredCandidateCount);
     const acoustic = candidates.slice(preferredCandidateCount);
+    const acousticContrast = new Map<number, number>();
+    for (let index = 0; index < acoustic.length; index++) {
+      const candidate = acoustic[index];
+      acousticContrast.set(candidate, contrastIndex.contrast(candidate, refineSamples));
+    }
     acoustic.sort((left: number, right: number): number =>
-      this.transitionContrast(all, right, refineSamples) -
-      this.transitionContrast(all, left, refineSamples));
+      (acousticContrast.get(right) ?? 0) - (acousticContrast.get(left) ?? 0));
     // 词边界比能量对比更接近真实换人点：先按"离搜索区间中心最近"排两个 token 候选，
     // 再补保守前缀与能量对比候选；校验上限 4 个（每次两次 embedding，仍有界）。
     const center = (searchStart + searchEnd) / 2;
@@ -665,6 +675,63 @@ function rangeZeroCrossingRate(samples: Float32Array, start: number, end: number
       (samples[index - 1] >= 0 && samples[index] < 0)) crossings += 1;
   }
   return crossings / (end - start - 1);
+}
+
+class TransitionContrastIndex {
+  private readonly base: number;
+  private readonly limit: number;
+  private readonly sqPrefix: Float64Array;
+  private readonly zcrPrefix: Int32Array;
+
+  constructor(base: number, limit: number, sqPrefix: Float64Array, zcrPrefix: Int32Array) {
+    this.base = base;
+    this.limit = limit;
+    this.sqPrefix = sqPrefix;
+    this.zcrPrefix = zcrPrefix;
+  }
+
+  contrast(candidate: number, span: number): number {
+    const leftStart = Math.max(this.base, candidate - span);
+    const rightEnd = Math.min(this.limit, candidate + span);
+    const leftRms = this.rms(leftStart, candidate);
+    const rightRms = this.rms(candidate, rightEnd);
+    const rawRmsContrast = Math.abs(Math.log((leftRms + 1e-6) / (rightRms + 1e-6)));
+    const rmsContrast = rawRmsContrast < 1e-9 ? 0 : rawRmsContrast;
+    const leftZcr = this.zcr(leftStart, candidate);
+    const rightZcr = this.zcr(candidate, rightEnd);
+    return rmsContrast + Math.abs(leftZcr - rightZcr);
+  }
+
+  private rms(start: number, end: number): number {
+    if (end <= start) return 0;
+    const sum = this.sqPrefix[end - this.base] - this.sqPrefix[start - this.base];
+    return Math.sqrt(Math.max(0, sum) / (end - start));
+  }
+
+  private zcr(start: number, end: number): number {
+    if (end - start < 2) return 0;
+    const crossings = this.zcrPrefix[end - this.base] - this.zcrPrefix[start + 1 - this.base];
+    return crossings / (end - start - 1);
+  }
+}
+
+function buildTransitionContrastIndex(samples: Float32Array, base: number,
+  limit: number): TransitionContrastIndex {
+  const safeBase = Math.max(0, Math.min(samples.length, base));
+  const safeLimit = Math.max(safeBase, Math.min(samples.length, limit));
+  const length = safeLimit - safeBase;
+  const sqPrefix = new Float64Array(length + 1);
+  const zcrPrefix = new Int32Array(length + 1);
+  for (let i = 0; i < length; i++) {
+    const v = samples[safeBase + i];
+    sqPrefix[i + 1] = sqPrefix[i] + v * v;
+    if (i > 0) {
+      const prev = samples[safeBase + i - 1];
+      const crossed = (prev < 0 && v >= 0) || (prev >= 0 && v < 0) ? 1 : 0;
+      zcrPrefix[i + 1] = zcrPrefix[i] + crossed;
+    }
+  }
+  return new TransitionContrastIndex(safeBase, safeLimit, sqPrefix, zcrPrefix);
 }
 
 function concatFloat32(parts: Float32Array[], total: number): Float32Array {

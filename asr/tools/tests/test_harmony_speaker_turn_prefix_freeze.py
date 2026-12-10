@@ -67,6 +67,30 @@ class HarmonySpeakerTurnPrefixFreezeTest(unittest.TestCase):
         self.assertIn("this.svPrefixExtensionFrozen = false;", start)
         self.assertIn("this.svPrefixExtensionFrozen = false;", discard)
 
+    def test_discarded_in_flight_prefix_tasks_are_settled_before_finish(self) -> None:
+        """discardPreparedSpeakerTurnPrefix 清掉当前句柄后，仍在飞的 decodeAsync 仍须在 finish 收尾时等完。"""
+        start = method_body(self.source, "startSpeakerTurnPrefixPreparationAsync")
+        extend = method_body(self.source, "extendSpeakerTurnPrefixPreparationAsync")
+        settle = method_body(self.source, "settlePreparedSpeakerTurnPrefixAsync")
+        self.assertIn("this.svInFlightPrefixTasks.push(task);", start)
+        self.assertIn("this.svInFlightPrefixTasks.push(task);", extend)
+        self.assertIn("this.svInFlightPrefixTasks.splice(idx, 1);", start)
+        self.assertIn("this.svInFlightPrefixTasks.splice(idx, 1);", extend)
+        self.assertIn("while (this.svInFlightPrefixTasks.length > 0)", settle)
+        self.assertIn("await Promise.all(this.svInFlightPrefixTasks.slice());", settle)
+
+    def test_clean_turn_emits_endpoint_after_prefix_decode_and_skips_subchunk_extension(self) -> None:
+        trigger = method_body(self.source, "triggerSpeakerVadEndpointAsync")
+        commit = method_body(self.source, "commitCleanSpeakerTurnAsync")
+        extend = method_body(self.source, "extendSpeakerTurnPrefixPreparationAsync")
+        self.assertIn("await this.commitCleanSpeakerTurnAsync(false, false)", trigger)
+        self.assertLess(
+            commit.index("await Promise.all([cleanPrefixScoreTask, decodeTask]);"),
+            commit.index("this.emitSpeakerVadEndpoint()"),
+            "clean split must emit onEndpoint only after prefix decode finishes",
+        )
+        self.assertIn("safeEnd - this.svPreparedPrefixSamples < Math.round(ASR_SAMPLE_RATE_HZ * 0.64)", extend)
+
 
 if __name__ == "__main__":
     unittest.main()

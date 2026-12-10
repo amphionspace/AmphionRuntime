@@ -505,11 +505,18 @@ internal class SpeakerTurnFinalizer(
 
         // Rank cheap candidates by sustained left/right waveform contrast and verify at most two with
         // the real target-speaker model, bounding this path to four embedding inferences.
+        val contrastIndex = buildTransitionContrastIndex(
+            all,
+            max(0, searchStart - refineSamples),
+            min(all.size, searchEnd + refineSamples),
+        )
         val hinted = candidates.subList(0, hintedCandidateCount).toMutableList()
-        hinted.sortByDescending { transitionContrast(all, it, refineSamples) }
+        val hintedContrast = hinted.associateWith { contrastIndex.contrast(it, refineSamples) }
+        hinted.sortByDescending { hintedContrast[it] ?: 0f }
         val preferred = candidates.subList(hintedCandidateCount, preferredCandidateCount).toList()
         val acoustic = candidates.subList(preferredCandidateCount, candidates.size).toMutableList()
-        acoustic.sortByDescending { transitionContrast(all, it, refineSamples) }
+        val acousticContrast = acoustic.associateWith { contrastIndex.contrast(it, refineSamples) }
+        acoustic.sortByDescending { acousticContrast[it] ?: 0f }
         // 词边界比能量对比更接近真实换人点：先按"离搜索区间中心最近"排两个 token 候选，
         // 再补保守前缀与能量对比候选，最多校验四个（每个两次 embedding，仍有界）。
         val center = (searchStart + searchEnd) / 2
@@ -660,6 +667,59 @@ internal class SpeakerTurnFinalizer(
                 ) crossings += 1
             }
             return crossings.toFloat() / (end - start - 1)
+        }
+
+        private class TransitionContrastIndex(
+            private val base: Int,
+            private val limit: Int,
+            private val sqPrefix: DoubleArray,
+            private val zcrPrefix: IntArray,
+        ) {
+            fun contrast(candidate: Int, span: Int): Float {
+                val leftStart = max(base, candidate - span)
+                val rightEnd = min(limit, candidate + span)
+                val leftRms = rms(leftStart, candidate)
+                val rightRms = rms(candidate, rightEnd)
+                val rawRmsContrast = abs(ln((leftRms + 1e-6f) / (rightRms + 1e-6f)))
+                val rmsContrast = if (rawRmsContrast < 1e-6f) 0f else rawRmsContrast
+                val leftZcr = zcr(leftStart, candidate)
+                val rightZcr = zcr(candidate, rightEnd)
+                return rmsContrast + abs(leftZcr - rightZcr)
+            }
+
+            private fun rms(start: Int, end: Int): Float {
+                if (end <= start) return 0f
+                val sum = sqPrefix[end - base] - sqPrefix[start - base]
+                return sqrt(max(0.0, sum) / (end - start)).toFloat()
+            }
+
+            private fun zcr(start: Int, end: Int): Float {
+                if (end - start < 2) return 0f
+                val crossings = zcrPrefix[end - base] - zcrPrefix[start + 1 - base]
+                return crossings.toFloat() / (end - start - 1)
+            }
+        }
+
+        private fun buildTransitionContrastIndex(
+            samples: FloatArray,
+            base: Int,
+            limit: Int,
+        ): TransitionContrastIndex {
+            val safeBase = max(0, min(samples.size, base))
+            val safeLimit = max(safeBase, min(samples.size, limit))
+            val length = safeLimit - safeBase
+            val sqPrefix = DoubleArray(length + 1)
+            val zcrPrefix = IntArray(length + 1)
+            for (i in 0 until length) {
+                val v = samples[safeBase + i]
+                sqPrefix[i + 1] = sqPrefix[i] + v.toDouble() * v
+                if (i > 0) {
+                    val prev = samples[safeBase + i - 1]
+                    val crossed = if ((prev < 0f && v >= 0f) || (prev >= 0f && v < 0f)) 1 else 0
+                    zcrPrefix[i + 1] = zcrPrefix[i] + crossed
+                }
+            }
+            return TransitionContrastIndex(safeBase, safeLimit, sqPrefix, zcrPrefix)
         }
 
         fun concat(parts: List<FloatArray>, total: Int): FloatArray {
