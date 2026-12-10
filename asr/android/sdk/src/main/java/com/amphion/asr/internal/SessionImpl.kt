@@ -1088,6 +1088,8 @@ internal class SessionImpl(
         when (NativeEndpointTransitionPolicy.decide(endpointReason, hasEvidence, isFinalFlush)) {
             NativeEndpointTransition.NATIVE_CHECKPOINT -> {
                 if (recognizer.commitRule3Segment(stream)) {
+                    // Native CommitRule3Segment calls s->Reset(), restarting segment timestamps at 0.
+                    streamStartSample = publicSamplesFed
                     Logger.metric(
                         "kind=STREAM_TRANSITION sessionId=$sessionId action=native-checkpoint " +
                             "reason=${endpointReason.metricName()} evidence=$hasEvidence",

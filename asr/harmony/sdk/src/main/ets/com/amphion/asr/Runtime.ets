@@ -3135,6 +3135,9 @@ export class AsrSession {
       this.recognizerResetGeneration += 1;
       return;
     }
+    // Native CommitRule3Segment calls s->Reset(), restarting segment timestamps at 0.
+    this.streamStartSample = this.publicSamplesFed;
+    this.resetStablePrefixSchedule();
     Logger.metric(`kind=STREAM_TRANSITION sessionId=${this.sessionId} action=native-checkpoint ` +
       `reason=${reason} streamGeneration=${this.streamGeneration} totalPcmBytes=${this.totalPcmBytes}`);
     this.lastPartialText = '';

@@ -58,6 +58,12 @@ class AndroidRule3EndpointTransitionTest(unittest.TestCase):
         self.assertIn("recognizer.getEndpointReason(stream)", session)
         self.assertIn("transitionAfterNativeEndpoint(endpointReason, hasEvidence, isFinal)", session)
         self.assertIn("recognizer.commitRule3Segment(stream)", session)
+        checkpoint_branch = session[
+            session.index("NativeEndpointTransition.NATIVE_CHECKPOINT ->") : session.index(
+                "NativeEndpointTransition.HARD_RESTART ->"
+            )
+        ]
+        self.assertIn("streamStartSample = publicSamplesFed", checkpoint_branch)
         self.assertIn('"hard-restart"', session)
         self.assertIn('"soft-reset-fallback"', session)
         self.assertIn("evidence=$hasEvidence", session)
