@@ -1470,6 +1470,9 @@ export class AsrSession {
   private speakerInferenceLane: SpeakerInferenceLane = new SpeakerInferenceLane();
   private svInferenceLoopActive: boolean = false;
   private svQueuedInferences: SpeakerVadInferenceRequest[] = [];
+  // The scheduler clock may start later than PCM capture (vadBegin / live enable).
+  private svDeferredQuietEnd?: number;
+  private svDeferredQuietPcmEnd: number = 0;
   private svSilentDeparturePending: boolean = false;
   private svEndpointReady: boolean = false;
   private pendingVadStopAtEndpoint: boolean = false;
@@ -2009,6 +2012,7 @@ export class AsrSession {
   close(): void {
     if (!this.callbackGate.close()) return;
     this.speakerInferenceLane.invalidate();
+    this.svDeferredQuietEnd = undefined;
     this.svInferenceLoopActive = false;
     this.svQueuedInferences = [];
     this.speakerInferenceLane.whenIdle().then((): void => {
@@ -3437,42 +3441,51 @@ export class AsrSession {
     const sv = this.effectiveSpeakerVad();
     if (sv === undefined) return;
     const scheduler = this.speakerVadScoreScheduler(sv);
-    if (!scheduler.observe(samplesInChunk) ||
-      this.targetExtractor === undefined || this.targetSpeaker === undefined) return;
+    if (!scheduler.observe(samplesInChunk)) return;
+    if (this.targetExtractor === undefined || this.targetSpeaker === undefined) {
+      this.svDeferredQuietEnd = undefined;
+      return;
+    }
+    const endSample = scheduler.totalSamples();
     const speechWasActive = this.speakerVadSpeechWasActive();
-    // 纯静音空等期间（未确认机主、非离场后待确认、当前与本句均无 VAD 语音且 ASR 无字/token），
-    // pre-target 静音打分本就会被 evaluateSpeakerVadInferenceAsync 忽略；直接跳过避免每 500 ms
-    // 跑一次 8 线程 eres2net 并阻塞 SessionAudioDispatcher（缺陷 #98/#87）。
+    // Quiet pre-target hops need no ONNX or PCM copy. Their scores would not trigger a quiet
+    // endpoint, but the immediately preceding low hop matters at the next speech-bearing deadline.
     if (!this.svTargetConfirmed && !this.svAwaitingTargetAfterDeparture &&
       !speechWasActive && !this.vadSpeechActive &&
       !(this.effectiveSpeechBuffer?.hasVadSpeechEvidence() ?? false)) {
       const current = this.recognizer !== undefined && this.stream !== undefined ?
         this.recognizer.getResult(this.stream) : undefined;
       if (current === undefined || (current.text.length === 0 && current.tokens.length === 0)) {
+        this.svDeferredQuietEnd = endSample;
+        this.svDeferredQuietPcmEnd = this.speakerPcmBuffers.speakerVadLength();
         return;
       }
     }
     const winSamples = Math.max(1, Math.round(sv.winSec * ASR_SAMPLE_RATE_HZ));
-    const request = new SpeakerVadInferenceRequest(
-      this.speakerPcmBuffers.speakerVadTail(winSamples).slice(),
-      scheduler.totalSamples(),
-      // An open utterance includes vadEnd silence. Only acoustic speech can establish a
-      // speaker-change boundary; low scores on silence must not launch turn refinement.
-      speechWasActive);
+    const deferredEnd = this.svDeferredQuietEnd;
+    this.svDeferredQuietEnd = undefined;
+    const gap = deferredEnd === undefined ? 0 : endSample - deferredEnd;
+    // The capped PCM buffer must have advanced by exactly the same amount as the clock.
+    // Otherwise it cannot supply the previous original window. speakerVadTail owns its copy.
+    const backfill = deferredEnd !== undefined && this.svDeferredQuietPcmEnd >= winSamples &&
+      this.speakerPcmBuffers.speakerVadLength() - this.svDeferredQuietPcmEnd === gap;
+    const tail = this.speakerPcmBuffers.speakerVadTail(winSamples + (backfill ? gap : 0));
+    const deferred = backfill && deferredEnd !== undefined ?
+      new SpeakerVadInferenceRequest(tail.subarray(0, winSamples), deferredEnd, false, true) : undefined;
+    const request = new SpeakerVadInferenceRequest(tail.subarray(-winSamples), endSample, speechWasActive);
     if (this.svInferenceLoopActive) {
-      // Score hops are ordered state-machine inputs. Dropping an intermediate low hop can merge a
-      // rejected speaker directly into the returning target before the rejection boundary closes.
-      // The utterance buffer is already capped, so retaining these immutable windows is bounded.
+      if (deferred !== undefined) this.svQueuedInferences.push(deferred);
       this.svQueuedInferences.push(request);
       Logger.metric(`kind=SPEAKER_VAD sessionId=${this.sessionId} decision=queue ` +
         `endSample=${request.endSample} queued=${this.svQueuedInferences.length} ` +
         `pending=${this.speakerInferenceLane.pending()}`);
       return;
     }
+    if (deferred !== undefined) this.svQueuedInferences.push(request);
     this.svInferenceLoopActive = true;
     const generation = this.speakerInferenceLane.generation();
     this.speakerInferenceLane.submit(generation, async (): Promise<boolean> => {
-      let current = request;
+      let current = deferred ?? request;
       try {
         while (this.speakerInferenceLane.isCurrent(generation) && !this.svTurnFailOpen) {
           const endpointReady = await this.evaluateSpeakerVadInferenceAsync(
@@ -3505,6 +3518,9 @@ export class AsrSession {
     const score = await this.scoreSamplesAsync(request.samples);
     if (!this.speakerInferenceLane.isCurrent(generation) || this.svTurnFailOpen ||
       score === undefined) return false;
+    // A deferred hop had neither VAD nor ASR evidence. Restore only a measured low to the
+    // pre-target history; a high on that hop cannot confirm the owner or raise the best score.
+    if (request.deferredQuiet && !(score < sv.threshold)) return false;
     const finalizer = this.speakerTurnFinalizer(sv);
     const state = finalizer.observeScore(
       request.endSample, score, sv.threshold, request.speechWasActive);
@@ -3703,6 +3719,7 @@ export class AsrSession {
 
   private resetSpeakerVadState(): void {
     this.speakerInferenceLane.invalidate();
+    this.svDeferredQuietEnd = undefined;
     this.svInferenceLoopActive = false;
     this.svQueuedInferences = [];
     this.svScoreScheduler?.reset();

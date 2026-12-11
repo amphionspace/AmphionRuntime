@@ -14,6 +14,212 @@ LANE = RUNTIME.with_name('SpeakerInferenceLane.ts')
 
 
 class HarmonySpeakerVadSilenceTest(unittest.TestCase):
+    def run_unconfirmed_hops(self, scenario):
+        # Only native inference, VAD detection and the recognizer sink are fixtures. Exercise the
+        # real deadline clock, PCM buffers, async feed, FIFO, finalizer and rejection/reset path.
+        source = RUNTIME.read_text()
+        request = 'class SpeakerVadInferenceRequest' + SUPPORT.read_text().split(
+            'class SpeakerVadInferenceRequest', 1)[1].split('\nexport ', 1)[0]
+        methods = [
+            ('speakerVadSpeechWasActive()', 'speakerVadSpeechWasActive'),
+            ('enqueueSpeakerVadInference(samplesInChunk)', 'enqueueSpeakerVadInference'),
+            ('async evaluateSpeakerVadInferenceAsync(request, sv, scheduler, generation)',
+             'evaluateSpeakerVadInferenceAsync'),
+            ('syncSpeakerTurnState(finalizer)', 'syncSpeakerTurnState'),
+            ('resetSpeakerVadState()', 'resetSpeakerVadState'),
+            ('async drainSpeakerInferenceAsync()', 'drainSpeakerInferenceAsync'),
+            ('async finalizeReadySpeakerEndpointAsync()', 'finalizeReadySpeakerEndpointAsync'),
+            ('async triggerSpeakerVadEndpointAsync()', 'triggerSpeakerVadEndpointAsync'),
+            ('restartRejectedSpeakerTurn(reason)', 'restartRejectedSpeakerTurn'),
+            ('async feedChunkAndDecodeAsync(rawSamples, processedSamples, replay = false)',
+             'feedChunkAndDecodeAsync'),
+        ]
+        runtime_methods = '\n'.join(sig + ' {' + method_body(source, name) + '}'
+                                    for sig, name in methods)
+        script = f"""
+import assert from 'node:assert/strict';
+import {{ SpeakerInferenceLane, shouldSettleSpeakerInferenceBeforeNextSlice }} from {LANE.as_uri()!r};
+import {{ SpeakerPcmBuffers }} from {RUNTIME.with_name('SpeakerPcmBuffers.ts').as_uri()!r};
+import {{ SpeakerVadScoreScheduler }} from {RUNTIME.with_name('SpeakerVadScoreScheduler.ts').as_uri()!r};
+import {{ SpeakerTurnFinalizer }} from {FINALIZER.as_uri()!r};
+const ASR_SAMPLE_RATE_HZ = 16000;
+const Logger = {{ metric() {{}}, w(message) {{ throw new Error(message); }} }};
+class AsrResult {{}}
+{request}
+class Session {{
+  speakerVadEnabled = true; svAwaitingTargetAfterDeparture = false;
+  speakerInferenceLane = new SpeakerInferenceLane();
+  svScoreScheduler = new SpeakerVadScoreScheduler(24000, 8000);
+  svTurnFinalizer = new SpeakerTurnFinalizer(16000, 24000, 8000, 2, 400000);
+  speakerPcmBuffers = new SpeakerPcmBuffers(400000);
+  effectiveSpeechBuffer = {{ observe() {{}}, reset() {{}}, hasVadSpeechEvidence: () => this.vadSpeechActive }};
+  targetExtractor = {{}}; targetSpeaker = {{}}; stream = {{}};
+  config = {{ threshold: 0.35, winSec: 1.5, hopSec: 0.5, consecutiveBelow: 2 }};
+  callbackGate = {{ isClosed: () => false, invoke: f => {{ f(); return true; }} }};
+  reentryQueue = {{ consumeStopAtEndpoint: () => false }};
+  callback = {{ onFinalRejected: () => this.rejected.push(this.publicSamplesFed) }};
+  detected = false; vad = {{ isDetected: () => this.detected }};
+  recognizer = {{ getResult: () => ({{ text: '', tokens: [] }}) }};
+  initialSilenceTracker = {{ isArmed: () => false, hasTimedOut: () => false, observeAcousticSamples() {{}} }};
+  scored = []; rejected = []; decoded = 0;
+  constructor(start, byEnd) {{ this.byEnd = byEnd; this.startAt(start); }}
+  startAt(start) {{
+    this.publicSamplesFed = start; this.decoded = 0; this.speakerPcmBuffers.clearAll();
+    this.resetSpeakerVadState(); this.resetVadGateState();
+  }}
+  resetVadGateState() {{ this.vadSpeechActive = false; }}
+  effectiveSpeakerVad() {{ return this.config; }}
+  speakerVadScoreScheduler() {{ return this.svScoreScheduler; }}
+  speakerTurnFinalizer() {{ return this.svTurnFinalizer; }}
+  discardPreparedSpeakerTurnPrefix() {{}}
+  emitSpeakerVadEndpoint() {{ return true; }}
+  restartStreamAfterUtterance() {{ this.decoded = 0; }}
+  async advanceVadGateAsync() {{ this.vadSpeechActive ||= this.detected; return {{ vadEndpoint: false }}; }}
+  async feedRecognizerAsync(samples) {{ this.decoded += samples.length; }}
+  async scoreSamplesAsync(samples) {{
+    // Synthetic PCM encodes absolute sample indices, NOT speech or a score. Look up a score only
+    // if the original window reached the extractor with exactly its recorded endpoints.
+    const end = 1 + samples.at(-1) * 524288;
+    assert.equal(samples.length, 24000);
+    assert.equal(samples[0] * 524288, end - 24000);
+    assert.ok(this.byEnd.has(end), `unexpected score window ending at ${{end}}`);
+    this.scored.push(end);
+    return this.byEnd.get(end);
+  }}
+  async feedUntil(end, detected, size = 320) {{
+    this.detected = detected;
+    while (this.publicSamplesFed < end) {{
+      const start = this.publicSamplesFed;
+      const n = Math.min(size, end - start, this.svScoreScheduler.samplesUntilNextScore());
+      const pcm = Float32Array.from({{length: n}}, (_, i) => (start + i) / 524288);
+      await this.feedChunkAndDecodeAsync(pcm, pcm);
+    }}
+    await this.speakerInferenceLane.drain();
+  }}
+  {runtime_methods}
+}}
+{scenario}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            harness = Path(directory) / 'unconfirmed-hops.mts'
+            harness.write_text(script)
+            subprocess.run(['node', '--experimental-strip-types', '--experimental-loader',
+                            (ROOT / 'asr/tools/tests/ts_extension_loader.mjs').as_uri(), str(harness)],
+                           check=True, cwd=ROOT)
+
+    def test_af709_first_quiet_low_anchors_rejection_before_the_returning_owner(self):
+        self.run_unconfirmed_hops("""
+// AF-709 case 2: frozen real model scores for both forks of the same input. VAD is not
+// simulated: select the next recorded natural endpoint by the actual first rejection sample.
+const scores = new Map([[166720, 0.02613], [174720, 0.15064], [182720, 0.07536],
+                        [240320, 0.33174], [248320, 0.36995],
+                        [241600, 0.31920], [249600, 0.34457]]);
+const vadEndAfterReject = new Map([[174720, 216320], [182720, 217600]]);
+for (const size of [320, 3101, 32000]) {
+  const s = new Session(142720, scores);
+  await s.feedUntil(166720, false, size);
+  assert.deepEqual(s.scored, [], 'quiet waiting must not run an embedding');
+  await s.feedUntil(174720, true, size);
+  if (!s.rejected.length) await s.feedUntil(182720, true, size);
+  const ownerStart = vadEndAfterReject.get(s.rejected[0]);
+  assert.notEqual(ownerStart, undefined, 'the preceding non-owner must be rejected');
+  s.startAt(ownerStart);
+  await s.feedUntil(ownerStart + 32000, true, size);
+  assert.deepEqual({ scored: s.scored, rejected: s.rejected, ownerStart,
+                     confirmed: s.svTargetConfirmed, ownerSamplesInAsr: s.decoded },
+                   { scored: [166720, 174720, 240320, 248320], rejected: [174720],
+                     ownerStart: 216320, confirmed: true, ownerSamplesInAsr: 32000 },
+                   'do not discard the first two seconds of the returning owner');
+}
+""")
+
+    def test_unconfirmed_quiet_and_non_owner_do_not_emit_target_audio(self):
+        self.run_unconfirmed_hops("""
+const silence = new Session(0, new Map());
+await silence.feedUntil(96000, false);
+assert.deepEqual(silence.scored, []);
+assert.deepEqual(silence.rejected, []);
+assert.equal(silence.svTargetConfirmed, false);
+// Only the immediately preceding quiet hop can be needed (two-low configuration).
+// A genuine owner on the first speech hop must win; silence alone cannot reject them.
+silence.byEnd = new Map([[96000, 0.02613], [104000, 0.547]]);
+await silence.feedUntil(104000, true);
+assert.deepEqual(silence.scored, [96000, 104000]);
+assert.deepEqual(silence.rejected, []);
+assert.equal(silence.svTargetConfirmed, true);
+const other = new Session(0, new Map([[24000, 0.15064], [32000, 0.07536]]));
+await other.feedUntil(32000, true);
+assert.deepEqual(other.scored, [24000, 32000]);
+assert.deepEqual(other.rejected, [32000]);
+assert.equal(other.svTargetConfirmed, false);
+assert.equal(other.decoded, 0, 'no non-owner prefix survives the rejection');
+""")
+
+    def test_deferred_quiet_high_cannot_confirm_a_following_non_owner(self):
+        self.run_unconfirmed_hops("""
+// Counterfactual high score on the same kind of evidence-free window, not an AF-709 model score.
+for (const quietScore of [0.35, 0.71]) {
+  const s = new Session(0, new Map([[24000, quietScore], [32000, 0.15064], [40000, 0.07536]]));
+  s.startSpeakerTurnPrefixPreparationAsync = () => {};
+  await s.feedUntil(24000, false);
+  await s.feedUntil(32000, true);
+  assert.deepEqual({ confirmed: s.svTargetConfirmed, best: s.svBestTargetScore, below: s.svBelowCount,
+                     rejected: s.rejected, last: s.lastSpeakerVadScore },
+                   { confirmed: false, best: undefined, below: 1, rejected: [], last: 0.15064 },
+                   'an evidence-free high score is neither a target confirmation nor a made-up low');
+  await s.feedUntil(40000, true);
+  assert.deepEqual(s.scored, [24000, 32000, 40000]);
+  assert.deepEqual(s.rejected, [40000], 'two actual speech lows reject the non-owner');
+  assert.equal(s.svTargetConfirmed, false);
+  assert.equal(s.decoded, 0);
+}
+// A genuine first speech hop still confirms, including when ASR tokens alone establish speech.
+for (const vad of [true, false]) {
+  const s = new Session(0, new Map([[24000, 0.71], [32000, 0.36995]]));
+  await s.feedUntil(24000, false);
+  if (!vad) s.recognizer.getResult = () => ({text: '', tokens: [1]});
+  await s.feedUntil(32000, vad);
+  assert.deepEqual(s.scored, [24000, 32000]);
+  assert.equal(s.svTargetConfirmed, true);
+  assert.equal(s.svBestTargetScore, 0.36995, 'only the current, evidence-bearing high may confirm');
+  assert.deepEqual(s.rejected, []);
+}
+""")
+
+    def test_reset_drops_unscored_quiet_window_instead_of_scoring_old_pcm(self):
+        self.run_unconfirmed_hops("""
+const s = new Session(0, new Map([[56000, 0.15064]]));
+await s.feedUntil(32000, false);
+s.startAt(32000);
+await s.feedUntil(56000, true);
+assert.deepEqual(s.scored, [56000]);
+assert.deepEqual(s.rejected, []);
+assert.equal(s.svBelowCount, 1, 'a low hop from the previous generation cannot close this one');
+""")
+
+    def test_reset_during_quiet_backfill_discards_result_and_queued_speech(self):
+        self.run_unconfirmed_hops("""
+const s = new Session(0, new Map([[24000, 0.02613], [56000, 0.547]]));
+await s.feedUntil(24000, false);
+const original = s.scoreSamplesAsync.bind(s);
+let started, release;
+const scoring = new Promise(r => { started = r; });
+const blocked = new Promise(r => { release = r; });
+s.scoreSamplesAsync = async pcm => { const score = await original(pcm); started(); await blocked; return score; };
+const onset = s.feedUntil(32000, true, 8000);
+await scoring;
+s.resetSpeakerVadState();  // Live reconfiguration while the old native score is in flight.
+release();
+await onset;
+assert.deepEqual(s.scored, [24000], 'do not even score the old queued speech after reset');
+assert.equal(s.lastSpeakerVadScore, undefined);
+assert.deepEqual(s.rejected, []);
+s.scoreSamplesAsync = original;
+await s.feedUntil(56000, true);
+assert.deepEqual(s.scored, [24000, 56000]);
+assert.equal(s.svTargetConfirmed, true);
+""")
+
     def test_departure_evidence_requires_a_speech_bearing_low_hop(self):
         """离场证据必须有声学依据：至少一跳低分窗口带 VAD 语音。
 
@@ -199,7 +405,7 @@ class Session {{
   speakerInferenceLane = new SpeakerInferenceLane();
   callbackGate = {{ isClosed: () => false }};
   detected = false; hasVadRun = false; text = ''; tokens = [];
-  scoreCalls = 0;
+  scoredEnds = [];
   vad = {{ isDetected: () => this.detected }};
   effectiveSpeechBuffer = {{ hasVadSpeechEvidence: () => this.hasVadRun }};
   recognizer = {{ getResult: () => ({{ text: this.text, tokens: this.tokens }}) }};
@@ -208,19 +414,19 @@ class Session {{
   sample = 16000;
   scheduler = {{ observe: n => {{ this.sample += n; return true; }},
     totalSamples: () => this.sample, hopSamples: 8000 }};
-  speakerPcmBuffers = {{ speakerVadTail: () => new Float32Array(24000) }};
+  speakerPcmBuffers = {{ speakerVadTail: n => new Float32Array(n), speakerVadLength: () => this.sample }};
   effectiveSpeakerVad() {{ return this.config; }}
   speakerVadScoreScheduler() {{ return this.scheduler; }}
   speakerVadSpeechWasActive() {{ {speech_active} }}
   hasCurrentStreamAsrEvidence() {{ {has_evidence} }}
-  async evaluateSpeakerVadInferenceAsync() {{ this.scoreCalls += 1; return false; }}
+  async evaluateSpeakerVadInferenceAsync(request) {{ this.scoredEnds.push(request.endSample); return false; }}
   enqueueSpeakerVadInference(samplesInChunk) {{ {enqueue} }}
 }}
 const s = new Session();
 // 纯静音：无 VAD、无 ASR 文本/token、未确认机主 -> 跳过滑窗评分
 s.enqueueSpeakerVadInference(8000);
 await s.speakerInferenceLane.drain();
-assert.equal(s.scoreCalls, 0, 'pure silence before speech must not run Speaker VAD ONNX');
+assert.deepEqual(s.scoredEnds, [], 'pure silence before speech must not run Speaker VAD ONNX');
 assert.equal(s.hasCurrentStreamAsrEvidence(), false);
 
 // 仅有 ASR 文本（例如远场低音量未触发 VAD）-> 必须照常评分
@@ -228,14 +434,14 @@ s.text = '喂';
 assert.equal(s.hasCurrentStreamAsrEvidence(), true);
 s.enqueueSpeakerVadInference(8000);
 await s.speakerInferenceLane.drain();
-assert.equal(s.scoreCalls, 1, 'ASR text evidence must still trigger Speaker VAD scoring');
+assert.deepEqual(s.scoredEnds, [24000, 32000], 'first ASR evidence must also settle the preceding quiet hop');
 
 // 有 VAD 语音活动 -> 必须照常评分
 s.text = '';
 s.detected = true;
 s.enqueueSpeakerVadInference(8000);
 await s.speakerInferenceLane.drain();
-assert.equal(s.scoreCalls, 2, 'VAD speech must still trigger Speaker VAD scoring');
+assert.deepEqual(s.scoredEnds, [24000, 32000, 40000], 'VAD speech must still trigger exactly its own hop');
 """
         with tempfile.TemporaryDirectory() as directory:
             harness = Path(directory) / 'pure-silence-skip.mts'
