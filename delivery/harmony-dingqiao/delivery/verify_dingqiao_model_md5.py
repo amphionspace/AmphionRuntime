@@ -19,6 +19,11 @@ RUNTIME_TO_ONNX_SOURCE = {
     "joiner.int8.ort": "joiner.onnx",
 }
 MD5_RE = re.compile(r"[0-9a-f]{32}")
+# 策略文件只允许同一架构与精度布局（enc-int8 / dec-fp32 / join-fp32 / chunk32-lc256）的源包，
+# 版本号由策略自己声明；换模型（如 police-70m 0.2.0 候选）只需换策略文件，不改校验器。
+SOURCE_BUNDLE_RE = re.compile(
+    r"edge-transducer-enc-int8-dec-fp32-join-fp32-chunk32-lc256-\d+\.\d+\.\d+\.tar\.gz"
+)
 
 
 class ModelIdentityError(RuntimeError):
@@ -56,7 +61,7 @@ def load_policy(path: Path = DEFAULT_POLICY_PATH) -> tuple[str, dict[str, str]]:
     source_bundle = policy.get("source_bundle")
     if (
         not isinstance(source_bundle, dict)
-        or source_bundle.get("name") != "edge-transducer-enc-int8-dec-fp32-join-fp32-chunk32-lc256-1.4.0.tar.gz"
+        or SOURCE_BUNDLE_RE.fullmatch(str(source_bundle.get("name", ""))) is None
         or not isinstance(source_bundle.get("md5"), str)
         or MD5_RE.fullmatch(source_bundle["md5"]) is None
     ):
