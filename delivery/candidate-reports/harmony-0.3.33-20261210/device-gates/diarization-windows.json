@@ -1,0 +1,321 @@
+{
+  "mode": "diarization-windows",
+  "overall_status": "PASS",
+  "build_identity": {
+    "artifacts": {
+      "amphion_asr.har": {
+        "path": "asr/harmony/sdk/build/default/outputs/default/amphion_asr.har",
+        "sha256": "3df1d21b71263470749d14b313426fc94920cc5c28a7cb55be894cf74fc6a304",
+        "size_bytes": 219979677
+      },
+      "amphion_asr_demo.hap": {
+        "path": "delivery/harmony-dingqiao/samples/dingqiao-demo/entry/build/default/outputs/default/amphion_asr_demo-default-signed.hap",
+        "sha256": "ba2133ad05edda558c612dc28ac571332c093b147ef22edf10a8b46e78c601b3",
+        "size_bytes": 487110811
+      },
+      "amphion_dingqiao.har": {
+        "path": "asr/harmony/sdk-dingqiao/build/default/outputs/default/amphion_dingqiao.har",
+        "sha256": "f922bbf30a2d9377face38bf6fd298b5095c820226d76ba900cdeeaba651cb8d",
+        "size_bytes": 132045056
+      },
+      "amphion_police.har": {
+        "path": "asr/harmony/sdk-police/build/default/outputs/default/amphion_police.har",
+        "sha256": "9b6db751b5e4c7290896814206b33abc22683718943eb5e13e3b9bdfad16bb3d",
+        "size_bytes": 30213824
+      },
+      "sherpa_onnx.har": {
+        "path": "third_party/.derived/sherpa-onnx/harmony-os/SherpaOnnxHar/sherpa_onnx/build/default/outputs/default/sherpa_onnx.har",
+        "sha256": "990d843de29596904545cd4dd01ae4115eb9846b500efb8a781b9ee4e9e13ca0",
+        "size_bytes": 7185076
+      }
+    },
+    "build_mode": "diagnostics",
+    "created_at": "2026-12-10T09:36:01.559675+00:00",
+    "git_commit": "79cde5906a79ca39f8d2c5f8bb95d96f44ab56f8",
+    "model_manifest_sha256": "e6fd3fbd4155d644752721af4dd006f05a3156177f88c519f8fc54e7859996ed",
+    "native_sha256": {
+      "libamphion_audio_processing.so": "f193d11d24a89eaf357eb8bc7a4c5d3fd42bb6e3fa7f9f00b3cd4ee9c52dd00a",
+      "libonnxruntime.so": "57abce89eeb123a5e9ff4c1eaaa3225c78d07d8e39c114f9b915279f04ca69a7",
+      "libsherpa-onnx-c-api.so": "292b131b4aba9415923d3e5999dd2f42c3f1c573f74ddeb9ff35bb0851e6c2df"
+    },
+    "optional_models": {
+      "sortformer_encoder_layers_int8": {
+        "hap_path": "resources/rawfile/amphion-dingqiao/sortformer-66M-4spk/encoder_layers.int8.ort",
+        "sha256": "2afb40a2f503b1dd7127122cf06a64be564669a3f8e0441a087caaa4f939d3e4",
+        "size_bytes": 69971216
+      },
+      "sortformer_learnable_sil_emb": {
+        "hap_path": "resources/rawfile/amphion-dingqiao/sortformer-66M-4spk/learnable_sil_emb.npy",
+        "sha256": "574896c455412b3250db88c85947476dea7ae13ef6642f0909612094710217d9",
+        "size_bytes": 2176
+      },
+      "sortformer_mel_filterbank": {
+        "hap_path": "resources/rawfile/amphion-dingqiao/sortformer-66M-4spk/mel_filterbank_128x257_slaney.npy",
+        "sha256": "4280080f51e71f0e45143f36a02fa1e4010f6610f0460a13331668681a554d72",
+        "size_bytes": 131712
+      },
+      "sortformer_mel_window": {
+        "hap_path": "resources/rawfile/amphion-dingqiao/sortformer-66M-4spk/mel_window_hann400_periodic_false.npy",
+        "sha256": "9e462aa9689d858c4c2b7d70c565290249bedca2b227fc5738c5a0790dac5302",
+        "size_bytes": 1728
+      },
+      "sortformer_pre_encode": {
+        "hap_path": "resources/rawfile/amphion-dingqiao/sortformer-66M-4spk/pre_encode.ort",
+        "sha256": "c69cb8be2442a6b869f4b62141b4c5d984735984093387c12c8f9700465d53fc",
+        "size_bytes": 2113472
+      },
+      "sortformer_speaker_head": {
+        "hap_path": "resources/rawfile/amphion-dingqiao/sortformer-66M-4spk/speaker_head.ort",
+        "sha256": "3a1a73a3c9c1ae47eeb6c8342db326241812a2fdcb53f525b788c94e42ac653a",
+        "size_bytes": 4111384
+      },
+      "sortformer_spkcache_update": {
+        "hap_path": "resources/rawfile/amphion-dingqiao/sortformer-66M-4spk/spkcache_update.ort",
+        "sha256": "168e77ca9958d597093a77781a9b0d15efc79b987b0dfa9d194b3c4e52542d02",
+        "size_bytes": 535480
+      },
+      "speaker_complementary_embedding": {
+        "hap_path": "resources/rawfile/amphion-dingqiao/campplus.onnx",
+        "sha256": "f682b514c05d947ee3fa91cd6ec6c5c7543479a128373fa29b1faedccd21fd11",
+        "size_bytes": 28281138
+      },
+      "speaker_turn_segmentation": {
+        "hap_path": "resources/rawfile/amphion-dingqiao/pyannote-segmentation-3.0.onnx",
+        "sha256": "057ee564753071c0b09b5b611648b50ac188d50846bff5f01e9f7bbf1591ea25",
+        "size_bytes": 5986908
+      }
+    },
+    "schema_version": 3,
+    "source_fingerprint_algorithm": "build-inputs+sortformer-assets+isolated-sherpa-v1.13.1-diff-v4",
+    "source_fingerprint_sha256": "b047f8fea8404b15a8a942a1bfcbcb70d247ce131a5dcca22d46561780073b25",
+    "zh_en_only": true
+  },
+  "original_report_sha256": "783a03787196787dcbf449dacb77e04d43e52418c3bdce1ff5f89e51f559613b",
+  "configuration": {
+    "cycles": 4,
+    "settle_ms": 0,
+    "pace_ms": 20,
+    "target_content_check_enabled": true,
+    "enable_diarization": false,
+    "effective_enable_diarization": true,
+    "speaker_vad_vad_end_ms": 0,
+    "speaker_vad_verification": false,
+    "asr_num_threads": 4,
+    "sample_interval_seconds": 1.0,
+    "post_run_observe_seconds": 5.0
+  },
+  "inventory": {
+    "valid_wavs": 4,
+    "selected_wavs": 4,
+    "total_valid_duration_seconds": 704.14,
+    "selected_duration_seconds": 704.14,
+    "target_speaker_enrollment_wavs": 1
+  },
+  "application": {
+    "status": "PASS",
+    "requested": 4,
+    "completed": 4,
+    "failed": 0,
+    "emptyFinals": 0,
+    "starts": 4,
+    "partials": 908,
+    "finals": 58,
+    "completes": 4,
+    "errors": 0,
+    "elapsedMs": 715118
+  },
+  "cycles": [
+    {
+      "status": "PASS",
+      "index": 0,
+      "starts": 1,
+      "partials": 258,
+      "finals": 10,
+      "nonEmptyFinals": 10,
+      "completes": 1,
+      "errors": 0,
+      "finalChars": 938,
+      "speakerScores": 0,
+      "speakerDiarizationUpdates": 15,
+      "speakerDiarizationResults": 2,
+      "speakerDiarizationSpeakerCount": 1,
+      "speakerDiarizationDegraded": 0,
+      "speakerDiarizationRtf": 0.25689073333333323,
+      "finishToLastMs": 1197,
+      "finishToDiarizationResultMs": 1197,
+      "finishToCompleteMs": 1198,
+      "nonEmptySpeakerScores": 0,
+      "missingSpeakerScores": 10,
+      "firstNonEmptyFinalHasScore": 0,
+      "liveStreams": 0,
+      "requestedVadBeginMs": -1,
+      "effectiveMaxAudioDurationMs": -1,
+      "voiceprintIdCount": 0,
+      "fedFrames": 9000,
+      "lastFinalsBeforeFinish": 0,
+      "speechEndsBeforeFinish": -1,
+      "finishToFirstNonEmptyResultMs": -1,
+      "unexpectedCallbacks": 0,
+      "elapsedMs": 182398
+    },
+    {
+      "status": "PASS",
+      "index": 1,
+      "starts": 1,
+      "partials": 256,
+      "finals": 12,
+      "nonEmptyFinals": 12,
+      "completes": 1,
+      "errors": 0,
+      "finalChars": 819,
+      "speakerScores": 0,
+      "speakerDiarizationUpdates": 13,
+      "speakerDiarizationResults": 2,
+      "speakerDiarizationSpeakerCount": 4,
+      "speakerDiarizationDegraded": 0,
+      "speakerDiarizationRtf": 0.26000736111111106,
+      "finishToLastMs": 1497,
+      "finishToDiarizationResultMs": 1497,
+      "finishToCompleteMs": 1497,
+      "nonEmptySpeakerScores": 0,
+      "missingSpeakerScores": 12,
+      "firstNonEmptyFinalHasScore": 0,
+      "liveStreams": 0,
+      "requestedVadBeginMs": -1,
+      "effectiveMaxAudioDurationMs": -1,
+      "voiceprintIdCount": 0,
+      "fedFrames": 9000,
+      "lastFinalsBeforeFinish": 0,
+      "speechEndsBeforeFinish": -1,
+      "finishToFirstNonEmptyResultMs": -1,
+      "unexpectedCallbacks": 0,
+      "elapsedMs": 181528
+    },
+    {
+      "status": "PASS",
+      "index": 2,
+      "starts": 1,
+      "partials": 219,
+      "finals": 11,
+      "nonEmptyFinals": 11,
+      "completes": 1,
+      "errors": 0,
+      "finalChars": 579,
+      "speakerScores": 0,
+      "speakerDiarizationUpdates": 14,
+      "speakerDiarizationResults": 2,
+      "speakerDiarizationSpeakerCount": 4,
+      "speakerDiarizationDegraded": 0,
+      "speakerDiarizationRtf": 0.25483571666666666,
+      "finishToLastMs": 1709,
+      "finishToDiarizationResultMs": 1709,
+      "finishToCompleteMs": 1710,
+      "nonEmptySpeakerScores": 0,
+      "missingSpeakerScores": 11,
+      "firstNonEmptyFinalHasScore": 0,
+      "liveStreams": 0,
+      "requestedVadBeginMs": -1,
+      "effectiveMaxAudioDurationMs": -1,
+      "voiceprintIdCount": 0,
+      "fedFrames": 9000,
+      "lastFinalsBeforeFinish": 0,
+      "speechEndsBeforeFinish": -1,
+      "finishToFirstNonEmptyResultMs": -1,
+      "unexpectedCallbacks": 0,
+      "elapsedMs": 181742
+    },
+    {
+      "status": "PASS",
+      "index": 3,
+      "starts": 1,
+      "partials": 175,
+      "finals": 25,
+      "nonEmptyFinals": 24,
+      "completes": 1,
+      "errors": 0,
+      "finalChars": 374,
+      "speakerScores": 0,
+      "speakerDiarizationUpdates": 35,
+      "speakerDiarizationResults": 2,
+      "speakerDiarizationSpeakerCount": 4,
+      "speakerDiarizationDegraded": 0,
+      "speakerDiarizationRtf": 0.26012245034726456,
+      "finishToLastMs": 2481,
+      "finishToDiarizationResultMs": 2481,
+      "finishToCompleteMs": 2481,
+      "nonEmptySpeakerScores": 0,
+      "missingSpeakerScores": 25,
+      "firstNonEmptyFinalHasScore": 0,
+      "liveStreams": 0,
+      "requestedVadBeginMs": -1,
+      "effectiveMaxAudioDurationMs": -1,
+      "voiceprintIdCount": 0,
+      "fedFrames": 8207,
+      "lastFinalsBeforeFinish": 0,
+      "speechEndsBeforeFinish": -1,
+      "finishToFirstNonEmptyResultMs": -1,
+      "unexpectedCallbacks": 0,
+      "elapsedMs": 166651
+    }
+  ],
+  "official_failures_count": 0,
+  "memory": {
+    "status": "INCONCLUSIVE",
+    "generic_status": "PASS",
+    "rss_growth_status": "PASS",
+    "thread_growth_status": "PASS",
+    "sample_count": 90,
+    "observation_seconds": 719.964,
+    "head_rss_mb": 745.113,
+    "tail_rss_mb": 794.867,
+    "rss_growth_mb": 49.754,
+    "rss_slope_mb_per_minute": -0.601,
+    "peak_rss_mb": 809.453,
+    "thread_growth": 0,
+    "max_rss_growth_mb": 64.0,
+    "max_thread_growth": 2,
+    "rss_growth_limit_enforced": false
+  },
+  "cpu": {
+    "status": "MEASURED",
+    "sample_count": 89,
+    "interval_count": 88,
+    "observation_seconds": 712.767,
+    "logical_cpus": 12,
+    "p50_single_core_equivalent_percent": 189.137,
+    "p95_single_core_equivalent_percent": 222.847,
+    "peak_single_core_equivalent_percent": 270.283
+  },
+  "native_streams": {
+    "status": "PASS",
+    "observed_cycles": 4,
+    "nonzero_cycles": 0,
+    "max_live_streams": 0
+  },
+  "empty_finals": {
+    "status": "PASS",
+    "count": 0,
+    "rate": 0.0,
+    "max_rate": 0.05
+  },
+  "target_speaker_realtime": {
+    "status": "NOT_APPLICABLE",
+    "chunk_count": 0
+  },
+  "customer_stop_latency": {
+    "status": "PASS",
+    "limit_ms": 15000,
+    "max_ms": 2481
+  },
+  "diarization_lifecycle": {
+    "status": "PASS",
+    "completed_sessions": 4
+  },
+  "diagnostics": {
+    "status": "NOT_REQUESTED"
+  },
+  "target_speaker_content": {
+    "status": "NOT_APPLICABLE",
+    "cases": []
+  }
+}

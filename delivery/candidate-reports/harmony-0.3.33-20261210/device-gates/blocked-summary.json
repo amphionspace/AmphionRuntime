@@ -1,0 +1,55 @@
+{
+  "artifact_kind": "INTERNAL_BLOCKER_NOT_ACCEPTANCE_MANIFEST",
+  "version": "0.3.33",
+  "source_commit": "79cde5906a79ca39f8d2c5f8bb95d96f44ab56f8",
+  "overall_status": "FAIL",
+  "published": false,
+  "explicitly_not_eligible_for_complete_package": true,
+  "device_scope": "Three explicitly requested tests on one unchanged installed Diagnostics build; no network-setting changes or network observation. No exhaustive SDK matrix or customer Windows certification.",
+  "diagnostics_sdk_sha256": "8a9c026252d95f901510980fb36bc5dce537d1c03be4d0ced6ab9aae9e8880af",
+  "signed_diagnostics_hap_sha256": "ba2133ad05edda558c612dc28ac571332c093b147ef22edf10a8b46e78c601b3",
+  "install_proof_sha256": "093f11d424f7992517c06b4739014a343a41cb70b2f3984390ed1e7b44eb9cd0",
+  "protected_installed_file_readback": "OS-permission-denied",
+  "install_evidence": "USB-staged file SHA checked; same-path package manager replace succeeded; signer, module, version, updated install instance verified before and after each test.",
+  "report_projection": "Original log, callback outputs, input mapping, recording/corpus fingerprints and raw reports are retained locally. Excludes speech, identifiers, recording/corpus fingerprints, full traces and local filesystem details. Product failures and resource advisory statuses are unchanged.",
+  "device_gates": [
+    {
+      "mode": "customer-ptt",
+      "overall_status": "PASS",
+      "completed": 12,
+      "requested": 12,
+      "memory_status": "PASS",
+      "rss_generic_status": null,
+      "raw_report_sha256": "113d36cce4bd8f173610f62d7ec2980b6c66330c08531ddf37c14039f34009c7",
+      "redacted_report": "customer-ptt.json",
+      "redacted_report_sha256": "09e23c4bfab85475d289fd1803700e0a3543ce3f837a5322827f5116c2f93541"
+    },
+    {
+      "mode": "speaker-vad-turn",
+      "overall_status": "FAIL",
+      "completed": 2,
+      "requested": 2,
+      "memory_status": "PASS",
+      "rss_generic_status": null,
+      "raw_report_sha256": "200c90aa2caa171400a88198185eb7f8f9575562ad39350cd75e2b5a53a03ad2",
+      "redacted_report": "speaker-vad-turn.json",
+      "redacted_report_sha256": "2e6439645aab47934d586e49b99cb11da670394d843aa44141be1ab83692a7b5"
+    },
+    {
+      "mode": "diarization-windows",
+      "overall_status": "PASS",
+      "completed": 4,
+      "requested": 4,
+      "memory_status": "INCONCLUSIVE",
+      "rss_generic_status": "PASS",
+      "raw_report_sha256": "783a03787196787dcbf449dacb77e04d43e52418c3bdce1ff5f89e51f559613b",
+      "redacted_report": "diarization-windows.json",
+      "redacted_report_sha256": "46cd21e017a08018470f058d36d10722c8258def0ee5f4cd783499e94bc3cb84"
+    }
+  ],
+  "comparison": {
+    "path": "case-comparison.json",
+    "sha256": "57edf6f3370e99548520c71d9bde9ea1f61013fcf3ad3456b1e2ad1c68afbf45"
+  },
+  "created_utc": "2026-12-10T09:56:47.461714+00:00"
+}

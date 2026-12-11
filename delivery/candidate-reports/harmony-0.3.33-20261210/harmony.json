@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "product": "asr",
+  "platform": "harmony",
+  "version": "0.3.33",
+  "source_commit": "79cde5906a79ca39f8d2c5f8bb95d96f44ab56f8",
+  "published": false,
+  "status": "BLOCKED_BY_DEVICE_GATE",
+  "complete_package_generated": false,
+  "waivers": [],
+  "release_sdk": {
+    "artifact": "amphion-harmony-asr-sdk-v0.3.33-20261210.zip",
+    "sha256": "3316c830baf385cd2f944c83d710248e2eafe62c77b9b104627e7f0bf117436a",
+    "size_bytes": 390503630,
+    "public_har_sha256": "9aa3275bfc0d6c7681a33ccf881c26b78c5b5cc708bed0b8a8bd3d8b75bf3835",
+    "public_har_api23_ts_files_passed": 56,
+    "clean_consumer_build": "PASS"
+  },
+  "diagnostics_sdk": {
+    "artifact": "Amphion-ASR-Diagnostics-SDK.zip",
+    "sha256": "8a9c026252d95f901510980fb36bc5dce537d1c03be4d0ced6ab9aae9e8880af",
+    "size_bytes": 774027561,
+    "signed_demo_hap_sha256": "ba2133ad05edda558c612dc28ac571332c093b147ef22edf10a8b46e78c601b3",
+    "demo_license": "与上批 0.3.32 签名 Diagnostics Demo 中用户选定的既有授权字节一致；未新签授权。",
+    "install": "包内签名 HAP 源文件 SHA 已在 USB 测试机核对，完成同包覆盖安装；受保护的安装路径无法读回。"
+  },
+  "device_gates": {
+    "customer-ptt": {
+      "status": "PASS",
+      "raw_report_sha256": "113d36cce4bd8f173610f62d7ec2980b6c66330c08531ddf37c14039f34009c7",
+      "memory_status": "PASS"
+    },
+    "speaker-vad-turn": {
+      "status": "FAIL",
+      "raw_report_sha256": "200c90aa2caa171400a88198185eb7f8f9575562ad39350cd75e2b5a53a03ad2",
+      "memory_status": "PASS",
+      "business_cases": [
+        {
+          "position": 1,
+          "status": "PASS",
+          "required_texts_missing": 0,
+          "forbidden_texts_observed": 0,
+          "expected_nonempty_public_finals": 1,
+          "observed_nonempty_public_finals": 1
+        },
+        {
+          "position": 2,
+          "status": "FAIL",
+          "required_texts_missing": 1,
+          "forbidden_texts_observed": 0,
+          "expected_nonempty_public_finals": 2,
+          "observed_nonempty_public_finals": 2
+        }
+      ]
+    },
+    "diarization-windows": {
+      "status": "PASS",
+      "raw_report_sha256": "783a03787196787dcbf449dacb77e04d43e52418c3bdce1ff5f89e51f559613b",
+      "memory_status": "INCONCLUSIVE"
+    }
+  },
+  "decision": "机主换人第2项业务必含短语在同身份报告中缺失；不能以返回条数、延迟或构建成功替代内容验收。未生成通过清单或完整外包。",
+  "comparison_to_previous_frozen_candidate": "0.3.32 在同一测试设备、相同配置、同一个验收脚本下此用例通过。3 个注册和 2 个测试文件及其喂入 PCM 的哈希一致。第 2 项规范化转写从 22 字符变为 16 字符，中段少连续 6 字，非标点差异；未定位到声纹选择还是底层识别。",
+  "not_covered": [
+    "最终完整 ZIP 的独立 Demo 源码重编与安装（外包未生成）",
+    "完整发布生命周期矩阵、识别/身份精度、真实用户体验及断网网络观测",
+    "正式发布、归档及外发"
+  ]
+}
