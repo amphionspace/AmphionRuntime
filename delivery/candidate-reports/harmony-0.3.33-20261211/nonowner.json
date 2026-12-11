@@ -1,0 +1,39 @@
+{
+  "empty_public_final_transcript": true,
+  "expected_cycles": 1,
+  "memory_status": "INCONCLUSIVE",
+  "negative_expectation": "Nonowner speech must not produce a nonempty public final at frozen parameters. Positive endpoint/word predicates are not negative-case scoring.",
+  "observed_counts": {
+    "completes": 1,
+    "errors": 0,
+    "fedFrames": 119,
+    "finalChars": 0,
+    "finals": 2,
+    "firstNonEmptyResultMs": 1117,
+    "lastFinalsBeforeFinish": 0,
+    "liveStreams": 0,
+    "nonEmptyFinals": 0,
+    "partials": 2,
+    "starts": 1,
+    "unexpectedCallbacks": 0,
+    "voiceprintIdCount": 1
+  },
+  "observed_cycles": 1,
+  "official_process_returncode": 1,
+  "official_status_unchanged": "FAIL",
+  "other_failures_absent": true,
+  "prior_standalone_pass_claimed": false,
+  "public_partial_callbacks_observed": 2,
+  "raw_positive_harness_failure_reasons": [
+    "target-speaker processing did not keep up with real-time input",
+    "target-speaker content accuracy assertion failed"
+  ],
+  "raw_report_sha256": "002bf7362cd19d382c54d57d016b43795d01afbb090228b1d60dda3ca69da46a",
+  "same_configuration_except_cycle_count": true,
+  "schema3_sha256": "111b2c6c3ceb08c2198976cdd14b55a2b774f2d944a7a7cf9e7ad566c408746c",
+  "scope": "nonowner",
+  "scoped_status": "PASS",
+  "source_commit": "36c0d9756ad142bccfeb9626bcfccc7985bbaf10",
+  "unique_last_then_complete_after_finish": true,
+  "verified_signed_hap_sha256": "be9cea9ba4266581bab25315892d41fe69e8f9be8da5972839588fd8818b0e97"
+}

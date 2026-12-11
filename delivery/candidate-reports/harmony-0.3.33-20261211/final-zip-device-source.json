@@ -1,0 +1,58 @@
+{
+  "status": "PASS",
+  "source_commit": "36c0d9756ad142bccfeb9626bcfccc7985bbaf10",
+  "outer_sha256": "674c1e02d96e6d5026a657fff5989dc75acafc2c480755ae57eb7ef01e6627e5",
+  "public_har_sha256": "361fc676cedf313e8e783f345c908d2bc9a2f259118d7b97604d86d09df32658",
+  "source_files_count": 41,
+  "published": false,
+  "zip_member_identity": "PASS",
+  "diagnostics_from_final_zip": {
+    "status": "PASS",
+    "sha256": "be9cea9ba4266581bab25315892d41fe69e8f9be8da5972839588fd8818b0e97",
+    "same_instance_update": true,
+    "signing_and_profile": "PASS",
+    "staged_bytes_sha_match": true,
+    "installed_readback": "OS-permission-denied",
+    "same_original_usb_target": true,
+    "default_zh_en_model_ready": true,
+    "process_alive_after_ready": true,
+    "ready_elapsed_s": 2.67,
+    "receipt_utc": "2026-12-11T03:13:15.284867+00:00"
+  },
+  "standalone_demo_build": {
+    "status": "PASS",
+    "input": "final ZIP demo-source and its public HAR only",
+    "buildMode": "release",
+    "no_egress_except_loopback": true,
+    "release_signature_and_original_license_verified": true,
+    "locked_test_dev_dependency_verified": true,
+    "fresh_signed_sha256": "7fa2ceb73dca393af6de5d0d82222a3968fa676b0356917a03a2ef22158f5fc5",
+    "fresh_unsigned_sha256": "1e71027357c5ef554e45ffe282f8f323a6b45a8fc1de28b94b069c0b6d356464",
+    "signing_method": "existing authorized release signing material via official CLT Hvigor default@SignHap",
+    "initial_noncanonical_attempt": "Manual signing helper failed; preserved and no failed output installed.",
+    "signed_payload_audit": "all original uncompressed archive members bit-identical; only signing pages metadata added",
+    "unsigned_members": 60,
+    "signed_members": 61,
+    "input_profile_restored": true
+  },
+  "source_build_install": {
+    "status": "PASS",
+    "sha256": "7fa2ceb73dca393af6de5d0d82222a3968fa676b0356917a03a2ef22158f5fc5",
+    "same_instance_update": true,
+    "signing_and_profile": "PASS",
+    "staged_bytes_sha_match": true,
+    "installed_readback": "OS-permission-denied",
+    "same_original_usb_target": true,
+    "default_zh_en_model_ready": true,
+    "process_alive_after_ready": true,
+    "ready_elapsed_s": 4.7,
+    "receipt_utc": "2026-12-11T03:22:20.714668+00:00"
+  },
+  "failure": null,
+  "limits": [
+    "Same-device replacement and foreground default-model-ready only; not functional regression, cold clean-host certification, or release approval.",
+    "Protected installed HAP readback reported according to actual OS access; only the on-device installation input hash and same-instance update are unconditional after a passing install.",
+    "Build uses independently installed local JDK and CLT, pinned tool cache/lock, authorized matching license, and existing local release signing configuration; not a stock empty machine.",
+    "No repeated functional gates, uninstall, package-data clearing or device network-settings changes."
+  ]
+}
