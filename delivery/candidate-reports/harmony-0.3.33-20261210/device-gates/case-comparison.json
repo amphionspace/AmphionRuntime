@@ -1,0 +1,28 @@
+{
+  "reference_version": "0.3.32",
+  "reference_commit": "395e277ddbc8fbdc44f571be3edcec3f87644c9f",
+  "reference_raw_report_sha256": "c67bb79c48654d9438845d122737ce876900826b9df9dc8381fba647bbd22c9e",
+  "reference_overall_status": "PASS",
+  "same_test_hardware_verified_privately": true,
+  "same_run_configuration": true,
+  "same_inventory": true,
+  "same_assertion_script_at_both_commits": true,
+  "same_target_case_assertions": true,
+  "enrollment_files": 3,
+  "test_files": 2,
+  "every_input_wav_hash_and_fed_pcm_hash_match": true,
+  "case_ordinal": 2,
+  "normalized_prior_char_count": 22,
+  "normalized_current_char_count": 16,
+  "normalized_edit_spans": [
+    {
+      "type": "delete",
+      "prior_characters": 6,
+      "current_characters": 0,
+      "location": "interior"
+    }
+  ],
+  "required_phrase_misses_after_normalization": 1,
+  "forbidden_phrase_hits_after_normalization": 0,
+  "classification": "A target-content omission survives case/width/punctuation normalization; no forbidden-phrase hit. Root cause within the recognition/selection pipeline is not established."
+}

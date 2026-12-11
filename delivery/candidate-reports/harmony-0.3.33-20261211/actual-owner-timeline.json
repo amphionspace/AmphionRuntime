@@ -1,0 +1,70 @@
+{
+  "source_commit": "36c0d9756ad142bccfeb9626bcfccc7985bbaf10",
+  "scope": "Fresh Diagnostics HAP, AF-709 case 2; only actual device metrics, no speech or identifiers.",
+  "source_hilog_sha256": "964c7d39d836d46bbfd1a0e7f563d09608612354561597473aeace4ef437f14c",
+  "scored_windows": [
+    {
+      "input_end": 166720,
+      "local_end": 24000,
+      "score": 0.026,
+      "state": "waiting-target",
+      "below": 1,
+      "line": 1193
+    },
+    {
+      "input_end": 174720,
+      "local_end": 32000,
+      "score": 0.151,
+      "state": "pre-target",
+      "below": 2,
+      "line": 1194
+    },
+    {
+      "input_end": 240320,
+      "local_end": 24000,
+      "score": 0.332,
+      "state": "waiting-target",
+      "below": 1,
+      "line": 1313
+    },
+    {
+      "input_end": 248320,
+      "local_end": 32000,
+      "score": 0.37,
+      "state": "target-confirmed",
+      "below": 0,
+      "line": 1317
+    }
+  ],
+  "stream_transitions": [
+    {
+      "public_sample_end": 142720,
+      "reason": "speaker-vad-rejected",
+      "line": 1164
+    },
+    {
+      "public_sample_end": 174720,
+      "reason": "speaker-vad-rejected",
+      "line": 1198
+    },
+    {
+      "public_sample_end": 216320,
+      "reason": "vad-active-endpoint",
+      "line": 1293
+    },
+    {
+      "public_sample_end": 296320,
+      "reason": "vad-active-endpoint",
+      "line": 1439
+    }
+  ],
+  "published_utterance": [
+    {
+      "utterance_duration_ms": 5000,
+      "pcm_input_bytes": 160000,
+      "line": 1438
+    }
+  ],
+  "old_15_60_s_pretarget_rejection_present": false,
+  "16k_sample_clock": true
+}

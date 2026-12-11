@@ -6,8 +6,6 @@
 #
 # 环境变量（可选，供 pack_dingqiao_customer_delivery.sh 嵌入调用）:
 #   DINGQIAO_FAT_AAR           已构建的 fat AAR 路径（跳过 AAR 编译）
-#   DINGQIAO_DEMO_APK          已构建的 Demo APK 路径（跳过 Demo APK 编译）
-#   DINGQIAO_DEMO_LICENSE      与 DINGQIAO_DEMO_APK 同批次签发的 license 路径
 #   DINGQIAO_DEMO_SRC_OUT_ROOT 输出目录（默认 ../delivery/amphion-dingqiao-demo-src-v<版本>/）
 #   DINGQIAO_DEMO_SRC_SKIP_ZIP=1  不生成 zip
 #
@@ -51,78 +49,41 @@ if [[ -z "${DINGQIAO_FAT_AAR:-}" ]]; then
 fi
 [[ -f "$FAT_AAR" ]] || { echo "[ERROR] missing $FAT_AAR" >&2; exit 1; }
 
-if [[ -n "${DINGQIAO_DEMO_APK:-}" || -n "${DINGQIAO_DEMO_LICENSE:-}" ]]; then
-  echo "[0b/5] reuse Release Demo APK + license from parent delivery ..."
-  [[ -n "${DINGQIAO_DEMO_APK:-}" && -n "${DINGQIAO_DEMO_LICENSE:-}" ]] || {
-    echo "[ERROR] DINGQIAO_DEMO_APK and DINGQIAO_DEMO_LICENSE must be provided together" >&2
-    exit 1
-  }
-  DEMO_APK_SRC="$DINGQIAO_DEMO_APK"
-  DEMO_LIC_SRC="$DINGQIAO_DEMO_LICENSE"
-else
-  echo "[0b/5] issue demo license + build Release Demo APK (2-month trial, hotwords UI) ..."
-  dingqiao_issue_demo_license "$REPO_ROOT"
-  cd "$AR_ROOT"
-  ./gradlew :samples:dingqiao-demo:assembleRelease \
-    -PdingqiaoUseFatAar=true \
-    -PdingqiaoFatAarPath="$FAT_AAR"
-  DEMO_APK_SRC="$AR_ROOT/samples/dingqiao-demo/build/outputs/apk/release/dingqiao-demo-release.apk"
-  DEMO_LIC_SRC="$AR_ROOT/samples/dingqiao-demo/src/main/assets/amphion-license.lic"
-fi
-[[ -f "$DEMO_APK_SRC" ]] || { echo "[ERROR] missing $DEMO_APK_SRC" >&2; exit 1; }
-[[ -f "$DEMO_LIC_SRC" ]] || { echo "[ERROR] missing $DEMO_LIC_SRC" >&2; exit 1; }
-
-echo "[1/5] stage demo source tree ..."
-rm -rf "$OUT_ROOT"
-mkdir -p "$OUT_ROOT"/{libs,gradle/wrapper,sample-dingqiao-demo,docs,demo}
-
+echo "[1/5] stage public demo source tree ..."
+# 不覆盖其他批次、失败现场或已验收的文件。
+[[ ! -e "$OUT_ROOT" && ! -L "$OUT_ROOT" ]] || { echo '[ERROR] source output must be new' >&2; exit 1; }
+mkdir -p "$OUT_ROOT"/{libs,gradle/wrapper,sample-dingqiao-demo,docs}
 cp "$FAT_AAR" "$OUT_ROOT/libs/$AAR_NAME"
-cp "$DEMO_APK_SRC" "$OUT_ROOT/demo/sample-dingqiao-demo-release.apk"
-cp "$DEMO_LIC_SRC" "$OUT_ROOT/demo/amphion-license.lic"
-
-DEMO_LIC_EXPIRES="$("$REPO_ROOT/tools/license/.venv/bin/python" -c "
-import base64, json, sys
-env = json.load(open(sys.argv[1], encoding='utf-8'))
-payload = json.loads(base64.b64decode(env['payload_b64']).decode('utf-8'))
-print(payload.get('expiresAt') or '永久')
-" "$DEMO_LIC_SRC" 2>/dev/null || echo "见 amphion-license.lic")"
-
-cat > "$OUT_ROOT/demo/README.txt" <<EOF
-鼎桥 Demo 可安装包（com.amphion.dingqiao.demo）
-============================================
-
-  sample-dingqiao-demo-release.apk   可直接安装（内置 2 个月试用 license）
-  amphion-license.lic                与 APK 同批次签发的 Demo 授权（记录 Demo 包名，绑定 Demo 签名，不绑定 SN）
-
-试用到期：${DEMO_LIC_EXPIRES}（到期后需联系我方重签 Demo 或更换正式授权）
-
-安装后功能
-----------
-  - 离线 ASR + 警务增强（车牌/派出所/术语预设热词默认开启）
-  - 菜单「自定义热词」：追加 sysGeneralLexicon
-  - 声纹注册：声纹模型已内置于 SDK，首次运行自动准备
-
-说明
-----
-  本 Demo 包名 com.amphion.dingqiao.demo，仅供集成参考。
-  贵司正式 App（com.tdtech.tiassistant）请使用 SDK 交付包中的商用授权，勿混用本 license。正式授权可绑定设备 SN 清单。
-EOF
 
 # Gradle wrapper + version catalog（可独立编译的最小工程）
 cp "$AR_ROOT/gradlew" "$AR_ROOT/gradlew.bat" "$OUT_ROOT/"
-cp "$AR_ROOT/gradle/wrapper/"* "$OUT_ROOT/gradle/wrapper/"
+cp "$AR_ROOT/gradle/wrapper/"{gradle-wrapper.jar,gradle-wrapper.properties} "$OUT_ROOT/gradle/wrapper/"
 cp "$AR_ROOT/gradle/libs.versions.toml" "$OUT_ROOT/gradle/"
 
-# Demo 模块源码（排除 license、构建产物、macOS 垃圾文件）
-rsync -a \
-  --exclude 'build/' \
-  --exclude '.gradle/' \
-  --exclude 'src/main/assets/amphion-license.lic' \
-  --exclude '.DS_Store' \
-  --exclude '._*' \
-  "$DEMO_SRC/" "$OUT_ROOT/sample-dingqiao-demo/"
+# 仅导出 Git 跟踪的生产 Kotlin/Java 和界面资源。不要复制本机资产、debug、
+# androidTest、评测语料或签名材料；拒绝指向允许范围以外内容的符号链接。
+python3 - "$DEMO_SRC" "$OUT_ROOT/sample-dingqiao-demo" <<'PY'
+from pathlib import Path
+import shutil, subprocess, sys
 
-mkdir -p "$OUT_ROOT/sample-dingqiao-demo/src/main/assets"
+src, dst = (Path(arg).resolve() for arg in sys.argv[1:])
+entries = subprocess.check_output(['git', '-C', str(src), 'ls-files', '-z', '--', 'src/main'])
+for rel in entries.decode().split('\0'):
+    if not rel:
+        continue
+    path = Path(rel)
+    code = rel.startswith('src/main/java/com/amphion/dingqiao/demo/') and path.suffix in {'.kt', '.java'}
+    ui = (len(path.parts) == 5 and path.parts[:3] == ('src', 'main', 'res') and
+          path.parts[3].split('-')[0] in {'color', 'drawable', 'layout', 'menu', 'mipmap', 'values'} and
+          path.suffix == '.xml')
+    if rel != 'src/main/AndroidManifest.xml' and not (code or ui):
+        continue
+    file = src / rel
+    if file.resolve() != file or not file.is_file():
+        raise SystemExit('[ERROR] non-regular public source input')
+    (dst / rel).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(file, dst / rel)
+PY
 
 dingqiao_stage_customer_docs "$OUT_ROOT/docs" "$CUSTOMER_DOCS" "$DQ_ROOT"
 
@@ -194,8 +155,17 @@ val localProps = Properties().apply {
 val sdkAar = providers.gradleProperty("dingqiaoSdkAar").get()
 val demoVersion = providers.gradleProperty("dingqiaoDemoVersion").get()
 val versionParts = demoVersion.split('.').map(String::toInt)
-val demoAssetDir = providers.gradleProperty("dingqiaoDemoAssetDir").orElse("demo").get()
-val evalAudioDir = providers.gradleProperty("dingqiaoEvalAudioDir").orNull
+// 授权由调用方经安全渠道取得；不注入目录中的其他私有文件。
+val demoAssetDir = providers.gradleProperty("dingqiaoDemoAssetDir").orNull
+val runtimeLicense = layout.buildDirectory.dir("generated/demoRuntimeLicense")
+val stageDemoLicense by tasks.registering(Sync::class) {
+    if (demoAssetDir != null) {
+        val license = rootProject.file(demoAssetDir).resolve("amphion-license.lic")
+        require(license.isFile) { "指定的外部目录中未找到 amphion-license.lic" }
+        from(license)
+    }
+    into(runtimeLicense)
+}
 
 android {
     namespace = "com.amphion.dingqiao.demo"
@@ -207,7 +177,6 @@ android {
         targetSdk = 34
         versionCode = versionParts[0] * 10000 + versionParts[1] * 100 + versionParts[2]
         versionName = demoVersion
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
@@ -244,13 +213,12 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
 
-    sourceSets {
-        getByName("main").assets.srcDir(rootProject.file(demoAssetDir))
-        evalAudioDir
-            ?.takeIf { it.isNotBlank() }
-            ?.let { getByName("androidTest").assets.srcDir(it) }
+    if (demoAssetDir != null) {
+        sourceSets.getByName("main").assets.srcDir(runtimeLicense)
     }
 }
+
+if (demoAssetDir != null) tasks.named("preBuild") { dependsOn(stageDemoLicense) }
 
 dependencies {
     implementation(files(rootProject.file(sdkAar)))
@@ -260,9 +228,6 @@ dependencies {
     implementation(libs.androidx.constraintlayout)
     implementation(libs.androidx.recyclerview)
     implementation(libs.material)
-    testImplementation(libs.junit)
-    androidTestImplementation(libs.androidx.junit)
-    androidTestImplementation(libs.androidx.test.runner)
 }
 EOF
 
@@ -279,7 +244,7 @@ cat > "$OUT_ROOT/sample-dingqiao-demo/README.md" <<EOF
 
 - 集成说明见 \`docs/DINGQIAO_INTEGRATION.md\`
 - 声纹模型部署见 \`docs/DINGQIAO_VOICEPRINT_MODEL.md\`
-- 默认读取根目录 \`demo/amphion-license.lic\` 作为 Demo 授权；如需替换，使用 \`-PdingqiaoDemoAssetDir=/path/to/assets\`
+- 工程不附带授权。运行前经安全渠道取得匹配自有签名的 Demo 授权，使用 \`-PdingqiaoDemoAssetDir=/path/to/private/assets\` 指定其所在目录。
 - 工程级说明见根目录 \`README.txt\`
 EOF
 
@@ -300,15 +265,12 @@ cat > "$OUT_ROOT/README.txt" <<EOF
 
 交付状态：${DELIVERY_STATUS}
 
-本包为「纯 Demo 模块源码 + fat AAR + 可安装 Demo APK + 客户文档」的独立 Gradle 工程。
-不含 SDK 核心源码、警务规则资产、打包脚本或私钥。
+本包是仅依赖公开 fat AAR 的独立 Demo 工程，不含 APK、授权文件、签名材料、测试数据或 SDK 源码。
 
 保密：仅供贵司 com.tdtech.tiassistant 项目内部集成参考，请勿对外传播或二次分发。
 
 目录
 ----
-  demo/sample-dingqiao-demo-release.apk   可直接安装（内置 2 个月试用 license，到期 ${DEMO_LIC_EXPIRES}）
-  demo/amphion-license.lic               与 APK 同批 Demo 授权（不绑定 SN；自编译 Release 需同签名，见 demo/README.txt）
   sample-dingqiao-demo/                  Demo App 源码（含自定义热词 UI）
   libs/${AAR_NAME}                       与 SDK 交付包同版本的 fat AAR
   docs/                                  集成说明、声纹说明、第三方声明
@@ -316,14 +278,14 @@ cat > "$OUT_ROOT/README.txt" <<EOF
 
 快速体验（推荐）
 ----------------
-  1. 安装 demo/sample-dingqiao-demo-release.apk
-  2. 声纹：见 docs/DINGQIAO_VOICEPRINT_MODEL.md
+  签名 Demo 仅在 Release SDK 子包的 demo/ 目录内，本源码目录不另附安装包。
 
 自编译源码
 ----------
   1. 复制 local.properties.example → local.properties，填写 sdk.dir
-  2. Debug 联调：./gradlew :sample-dingqiao-demo:assembleDebug（默认使用 demo/amphion-license.lic；如本机签名不匹配，请向我方索取匹配授权或自配签名+license）
-  3. 声纹模型已内置于 libs/${AAR_NAME}，运行时自动准备，无需外置部署
+  2. 编译：./gradlew :sample-dingqiao-demo:assembleDebug。不提供授权也能编译，但不能运行受授权保护的 SDK。
+  3. 联调：使用安全渠道取得与应用签名匹配的授权，再以 -PdingqiaoDemoAssetDir=/path/to/private/assets 重新构建；只会读取该目录中的 amphion-license.lic。不要将授权或签名材料提交到代码库。
+  4. 声纹模型内置于 libs/${AAR_NAME}，无需外置部署。
 
 与正式 App 的区别
 -----------------
@@ -338,10 +300,10 @@ echo "[2/5] sanity check ..."
 [[ -f "$OUT_ROOT/sample-dingqiao-demo/src/main/java/com/amphion/dingqiao/demo/MainActivity.kt" ]]
 [[ -f "$OUT_ROOT/libs/$AAR_NAME" ]]
 [[ -f "$OUT_ROOT/docs/DINGQIAO_INTEGRATION.md" ]]
-[[ -f "$OUT_ROOT/demo/sample-dingqiao-demo-release.apk" ]]
-[[ -f "$OUT_ROOT/demo/amphion-license.lic" ]]
-[[ ! -f "$OUT_ROOT/sample-dingqiao-demo/src/main/assets/amphion-license.lic" ]]
-grep -rq ":sdk-dingqiao\|:sdk-police" "$OUT_ROOT" && {
+if [[ -n "$(find "$OUT_ROOT" \( -type l -o -iname '*.lic' -o -iname '*.apk' -o -iname '*.pem' -o -iname '*.jks' -o -name androidTest -o -name internal-eval \) -print -quit)" ]]; then
+  echo '[ERROR] non-public input in Demo source' >&2; exit 1
+fi
+grep -Eq 'project\(.*:sdk(-dingqiao|-police)?' "$OUT_ROOT/sample-dingqiao-demo/build.gradle.kts" && {
   echo "[ERROR] internal module reference leaked in demo-src package" >&2
   exit 1
 }

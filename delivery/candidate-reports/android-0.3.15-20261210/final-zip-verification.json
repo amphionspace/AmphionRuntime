@@ -1,0 +1,114 @@
+{
+  "report_schema": 1,
+  "platform": "android",
+  "source_commit": "79cde5906a79ca39f8d2c5f8bb95d96f44ab56f8",
+  "outer_zip": "Amphion-Android-ASR-Complete-0.3.15.zip",
+  "outer_sha256": "524ac739206f3c963e9ba7614fb14ceba9d89c919b086ec176a1cd06ede91bc8",
+  "outer_size_bytes": 2416250998,
+  "published": false,
+  "recorded_at": "2026-12-10T17:17:12+08:00",
+  "scope_status": "PASS_SCOPED: final ZIP Release Demo upgrade+ready and real independent build+install+ready",
+  "device": {
+    "count": 1,
+    "android_api": "31",
+    "device_identifier_recorded": false
+  },
+  "source_of_inputs": "Release APK streamed out of release-sdk/*.zip inside the verified outer ZIP. All 88 demo-source files, including the sole public AAR, extracted independently from the same outer ZIP. Only the existing Android/Gradle offline cache and explicitly authorized host signing/trial inputs supplied. No internal SDK project dependency.",
+  "qualified": {
+    "delivered_release_apk": {
+      "outer_sha256": "524ac739206f3c963e9ba7614fb14ceba9d89c919b086ec176a1cd06ede91bc8",
+      "apk_sha256": "e3941c238c7ab2ae39e4a4fa392e43d4ce7691ccdeb0c45c075641befe6d5b7b",
+      "device_id_recorded": false,
+      "apk_signature_and_trial": "PASS",
+      "before_version": [
+        "0.3.14",
+        314
+      ],
+      "device_api": "31",
+      "method": "adb install -r; no uninstall, no downgrade, no permission grant, no data/log clearing, no unlock, no network change",
+      "started_at": "2026-12-10T17:11:54+08:00",
+      "install_seconds": 14.4,
+      "install_rc": 0,
+      "install": "PASS",
+      "after_version": [
+        "0.3.15",
+        315
+      ],
+      "launch_rc": 0,
+      "launch_status_ok": true,
+      "app_process_present": true,
+      "screen_policy_observed_locked": false,
+      "ready_ui": "PASS",
+      "ui_hierarchy_observed": true,
+      "ui_contains_app": true,
+      "ui_shows_engine_error": false,
+      "ui_assertion": "UI status set from successful prepareRuntime callback: 默认中英模型已就绪",
+      "pid_filtered_metrics_cold_load_seen": true,
+      "pid_filtered_fatal_seen": false,
+      "no_raw_log_or_ui_retained": true,
+      "finished_at": "2026-12-10T17:12:12+08:00"
+    },
+    "rebuilt_signed_demo": {
+      "outer_sha256": "524ac739206f3c963e9ba7614fb14ceba9d89c919b086ec176a1cd06ede91bc8",
+      "independent_build": "PASS",
+      "input": "88 demo-source files extracted from outer ZIP, no SDK source/project substitution",
+      "gradle_task": ":sample-dingqiao-demo:assembleRelease --offline --no-build-cache",
+      "wall_seconds": 51,
+      "artifact_path": "demo-source/sample-dingqiao-demo/build/outputs/apk/release/sample-dingqiao-demo-release.apk",
+      "artifact_sha256": "3ffbdb45692d42ace412dee9500524618bbc14b8e0d400a72aa78a95000e83ca",
+      "artifact_size_bytes": 469757798,
+      "included_public_aar_sha256": "12a3f313bdd32089a62f883d602057a2cb89574af2c6dfb59ac9325012561be5",
+      "same_application_id_version": "com.amphion.dingqiao.demo 0.3.15/315",
+      "same_verified_signer_and_trial": "PASS",
+      "assets_and_native_sha256_match_embedded_aar": 50,
+      "transport_models_stored": "PASS",
+      "scope": "host build/signature/assets only; no accuracy or network claim"
+    },
+    "rebuilt_on_device": {
+      "outer_sha256": "524ac739206f3c963e9ba7614fb14ceba9d89c919b086ec176a1cd06ede91bc8",
+      "before_version": [
+        "0.3.15",
+        315
+      ],
+      "started_at": "2026-12-10T17:16:03+08:00",
+      "device_id_recorded": false,
+      "apk_sha256": "3ffbdb45692d42ace412dee9500524618bbc14b8e0d400a72aa78a95000e83ca",
+      "method": "adb install -r; no uninstall/data/log clear, downgrade, unlock, permission grant or network change",
+      "install_rc": 0,
+      "install": "PASS",
+      "install_seconds": 14.3,
+      "after_version": [
+        "0.3.15",
+        315
+      ],
+      "installed_apk_matches_rebuilt_sha256": true,
+      "launch_status_ok": true,
+      "ready_ui": "PASS",
+      "ui_contains_app": true,
+      "pid_filtered_metrics_cold_load_seen": true,
+      "pid_filtered_fatal_seen": false,
+      "no_raw_log_or_ui_retained": true,
+      "finished_at": "2026-12-10T17:16:22+08:00"
+    }
+  },
+  "last_installed": "independently rebuilt 0.3.15/315 release-signed Demo; device base APK SHA-256 equals rebuilt artifact",
+  "not_run": [
+    "Diagnostics device install",
+    "ASR recognition accuracy",
+    "voiceprint/diarization accuracy",
+    "SDK lifecycle and real-caller stress matrix",
+    "runtime disconnected-network/traffic observation",
+    "release/publish/remote archive"
+  ],
+  "limitations": [
+    "A successful application prepareRuntime callback and model-ready UI are not ASR/accuracy, callback-matrix or network tests.",
+    "Rebuilt and distributed APK have different full-file hashes. No bit-for-bit reproduction claim."
+  ],
+  "evidence_files_sha256": {
+    "delivered-device-result.json": "a80d29d8e16c03304e008a3713f7675a34c55dc473ac659690da546c422e486c",
+    "source-build-static-result.json": "28fc4630085d49120a6ea5ff970a08354dd3c63139c19871736b4cc8d592ac65",
+    "source-rebuilt-device-result.json": "f773ef8a89456dc9c092b95622677083933e1c37e144c09ed5bdbe3350f2ddfd",
+    "source-build-safe.log": "9feba4eaa6ed6702b08b2f2fb6e0bb597a094516534ee7192de736d02b0b9305"
+  },
+  "privacy": "No device IDs, UI dumps, raw logs, audio, credentials or license claims in this report."
+}

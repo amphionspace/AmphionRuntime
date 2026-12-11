@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "product": "asr",
+  "platform": "android",
+  "version": "0.3.15",
+  "source_commit": "79cde5906a79ca39f8d2c5f8bb95d96f44ab56f8",
+  "branch": "release/android-0.3.15-harmony-0.3.33",
+  "published": false,
+  "status": "UNPUBLISHED",
+  "artifact": "Amphion-Android-ASR-Complete-0.3.15.zip",
+  "size_bytes": 2416250998,
+  "sha256": "524ac739206f3c963e9ba7614fb14ceba9d89c919b086ec176a1cd06ede91bc8",
+  "complete_package": "五目录，95 个文件（含校验清单）；最终 ZIP 回读 CRC、逐文件 SHA-256、Release 子包及 Diagnostics 组分校验通过。",
+  "release_subpackage_sha256": "982350beb1472d61a3f5948d2dfe1db07c3c205bac546530076ab0dd5f0204e9",
+  "release_aar_sha256": "12a3f313bdd32089a62f883d602057a2cb89574af2c6dfb59ac9325012561be5",
+  "diagnostics_aar_sha256": "187327a624042987b169d8cc206c4352b2e8750fd5d607c6843d38898b7501bb",
+  "demo_signature": "两个变体验签、实际编译日期、模型/native 对各自 APK 一致，Diagnostics 开关按实际字节码分别为 false/true。仅在签名 APK 内嵌既有 Demo 授权；源码不附授权或内部测试。",
+  "device_smoke": "PASS：从最终 ZIP 的 Release 子包取件，在 Android API 31 测试机从 0.3.14/314 原位升级到 0.3.15/315；可见“默认中英模型已就绪”。",
+  "independent_demo_source_build": "PASS：直接解出完整包内 88 个源码工程文件，只引用包内公开 AAR；离线重编同签名 APK 后成功覆盖安装并就绪，设备端 APK SHA 与独立编译产物相同。",
+  "independently_built_apk_sha256": "3ffbdb45692d42ace412dee9500524618bbc14b8e0d400a72aa78a95000e83ca",
+  "not_run": [
+    "Diagnostics device install",
+    "ASR recognition accuracy",
+    "voiceprint/diarization accuracy",
+    "SDK lifecycle and real-caller stress matrix",
+    "runtime disconnected-network/traffic observation",
+    "release/publish/remote archive"
+  ],
+  "unpublished_reason": "仅完成组包、静态校验与上述真机冒烟；不代表完整生命周期、识别/身份精度、真实用户体验或断网网络观测已通过。未对外发布或归档。",
+  "baseline": "客户实际收货的最近仓库凭据为 0.3.12；0.3.14 是最近冻结的比较候选，未见新收货凭据。",
+  "qualification_evidence": {
+    "complete-zip-static-verification.json": "7a2445de012fc1e9c5ef8dfdd39ad9b60951529ba1c2739b979b4b4d398733ab",
+    "android-component-receipt.json": "2e7c897976b7bbfcda3ee4ad266e247a616a808fb05d49d30eb580b66b894caa",
+    "final-zip-device-source/android-final-zip-device-source-acceptance.json": "e18adcafad9cd24be7fff07dd9d9d1f2e7af69bd7d4738acb57ae1b462b8a1c8"
+  },
+  "evidence_base": "同版本/构建提交标准暂存目录的 acceptance/。"
+}

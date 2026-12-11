@@ -1,0 +1,41 @@
+{
+  "api23_typescript_files": 56,
+  "version": "0.3.33",
+  "source_commit": "36c0d9756ad142bccfeb9626bcfccc7985bbaf10",
+  "artifact": "Amphion-Harmony-ASR-Complete-0.3.33.zip",
+  "sha256": "674c1e02d96e6d5026a657fff5989dc75acafc2c480755ae57eb7ef01e6627e5",
+  "size_bytes": 1939790558,
+  "published": false,
+  "zip_layout_crc_every_file_sha256": "PASS",
+  "outer_files": 52,
+  "diagnostics_reports": {
+    "speaker-vad-turn": "PASS",
+    "customer-ptt": "PASS",
+    "diarization-windows": "PASS"
+  },
+  "release_public_har_sha256": "361fc676cedf313e8e783f345c908d2bc9a2f259118d7b97604d86d09df32658",
+  "diagnostics_hap_sha256": "be9cea9ba4266581bab25315892d41fe69e8f9be8da5972839588fd8818b0e97",
+  "api23_compiler_report_keys": [
+    "schema_version",
+    "gate",
+    "status",
+    "files",
+    "har_sha256",
+    "compiler_sha256",
+    "compiler_probe"
+  ],
+  "customer_har_sha_present_in_api23_report": true,
+  "note": "Static verification of exact final ZIP and replay-report bindings only.",
+  "actual_device_report_sha256": {
+    "speaker-vad-turn": "aab50fbc69bd62460748b623b3fdae257daf92fed7d389667330d8c5680f7d3c",
+    "customer-ptt": "079c789637bc62f1b399286ac846c6a1b33e3a0ada8d5287cd41cc91e2173187",
+    "diarization-windows": "fff50ff2c1928e03ea250f484940e0b5622f737bd3e48e24f64f70d2ef88fd38"
+  },
+  "scope": "Static final ZIP proof; independent source build and ZIP install recorded separately",
+  "negative_case": {
+    "nonempty_finals": 0,
+    "partials": 2,
+    "scope_status": "PASS",
+    "original_positive_oriented_status": "FAIL"
+  }
+}

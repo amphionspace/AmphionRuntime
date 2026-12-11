@@ -1,0 +1,174 @@
+{
+  "schema_version": 1,
+  "product": "asr",
+  "platform": "harmony",
+  "version": "0.3.33",
+  "source_commit": "36c0d9756ad142bccfeb9626bcfccc7985bbaf10",
+  "public_source_equivalent_commit": "ad87e9de8f1d589c33f684ffb5060e2ed9e69871",
+  "source_equivalence_scope": "Only candidate-report projections differ from the locally tested build tree. Source, build scripts, tests and all other files are byte-identical. Artifact and raw evidence digests remain those of the tested build; this was not a rebuild.",
+  "published": false,
+  "status": "UNPUBLISHED",
+  "artifact": "Amphion-Harmony-ASR-Complete-0.3.33.zip",
+  "size_bytes": 1939790558,
+  "sha256": "674c1e02d96e6d5026a657fff5989dc75acafc2c480755ae57eb7ef01e6627e5",
+  "real_build_date": "2026-12-11",
+  "runtime_maintenance_date": "2026-12-10",
+  "qualification_scope": "Local complete candidate: no official-release approval or remote archive.",
+  "complete_package": {
+    "files": 52,
+    "layout_crc_all_member_sha256": "PASS",
+    "directories": [
+      "release-sdk",
+      "diagnostics-sdk",
+      "diagnostics-demo",
+      "demo-source",
+      "docs"
+    ]
+  },
+  "release_sdk": {
+    "platform": "harmony",
+    "version": "0.3.33",
+    "source_commit": "36c0d9756ad142bccfeb9626bcfccc7985bbaf10",
+    "published": false,
+    "artifact": "amphion-harmony-asr-sdk-v0.3.33-20261211.zip",
+    "size_bytes": 390506308,
+    "sha256": "15784eeb26ea7e9dfb7081e99c8934637e22d6571becfe13c37a60a9ae2080ed",
+    "actual_public_har_sha256": "361fc676cedf313e8e783f345c908d2bc9a2f259118d7b97604d86d09df32658",
+    "api23_status": "PASS",
+    "api23_compiled_ts_files": 56,
+    "component_hars": 4,
+    "checksums_and_crc": "PASS",
+    "consumer_compile": "PASS"
+  },
+  "diagnostics_sdk": {
+    "artifact": "Amphion-ASR-Diagnostics-SDK.zip",
+    "bytes": 774029562,
+    "sha256": "fdcc75b2866a218ed0c55be5847f6c44b7e5159394319ca2b029b3c9b77cfc94",
+    "actual_signed_hap_sha256": "be9cea9ba4266581bab25315892d41fe69e8f9be8da5972839588fd8818b0e97",
+    "crc_verified": true,
+    "device_evidence_bound_to_packaged_hap": true
+  },
+  "core_regression": {
+    "mode": "speaker-vad-turn",
+    "case_ordinal": 2,
+    "prior_good_version": "0.3.32",
+    "failed_candidate_commit": "79cde5906a79ca39f8d2c5f8bb95d96f44ab56f8",
+    "prior_good_chars": 22,
+    "failed_chars": 16,
+    "corrected_chars": 22,
+    "exact_normalized_prior_text_restored": true,
+    "required_11_char_phrase_restored": true,
+    "forbidden_phrase_hits": 0,
+    "nonempty_final_count": 2,
+    "same_device_models_enrollments_actual_pcm_and_settings": true,
+    "threshold_changed": false
+  },
+  "device_gates": {
+    "speaker-vad-turn": {
+      "requested": 2,
+      "completed": 2,
+      "gate_status": "PASS",
+      "memory_status": "PASS",
+      "raw_report_sha256": "aab50fbc69bd62460748b623b3fdae257daf92fed7d389667330d8c5680f7d3c"
+    },
+    "customer-ptt": {
+      "requested": 12,
+      "completed": 12,
+      "gate_status": "PASS",
+      "memory_status": "PASS",
+      "raw_report_sha256": "079c789637bc62f1b399286ac846c6a1b33e3a0ada8d5287cd41cc91e2173187"
+    },
+    "diarization-windows": {
+      "requested": 4,
+      "completed": 4,
+      "gate_status": "PASS",
+      "memory_status": "INCONCLUSIVE",
+      "raw_report_sha256": "fff50ff2c1928e03ea250f484940e0b5622f737bd3e48e24f64f70d2ef88fd38"
+    }
+  },
+  "isolated_nonowner_control": {
+    "status_for_preregistered_final_only_assertions": "PASS",
+    "nonempty_finals": 0,
+    "final_chars": 0,
+    "partials": 2,
+    "errors": 0,
+    "memory_status": "INCONCLUSIVE",
+    "unmodified_positive_oriented_runner_status": "FAIL",
+    "note": "No requirement for positive words in this separate, prospectively declared negative control. The positive-oriented runner is not scored as a fourth PASS; keep its raw status. Not a claim of no transient partials."
+  },
+  "final_zip_e2e": {
+    "status": "PASS",
+    "source_commit": "36c0d9756ad142bccfeb9626bcfccc7985bbaf10",
+    "outer_sha256": "674c1e02d96e6d5026a657fff5989dc75acafc2c480755ae57eb7ef01e6627e5",
+    "public_har_sha256": "361fc676cedf313e8e783f345c908d2bc9a2f259118d7b97604d86d09df32658",
+    "source_files_count": 41,
+    "published": false,
+    "zip_member_identity": "PASS",
+    "diagnostics_from_final_zip": {
+      "status": "PASS",
+      "sha256": "be9cea9ba4266581bab25315892d41fe69e8f9be8da5972839588fd8818b0e97",
+      "same_instance_update": true,
+      "signing_and_profile": "PASS",
+      "staged_bytes_sha_match": true,
+      "installed_readback": "OS-permission-denied",
+      "same_original_usb_target": true,
+      "default_zh_en_model_ready": true,
+      "process_alive_after_ready": true,
+      "ready_elapsed_s": 2.67,
+      "receipt_utc": "2026-12-11T03:13:15.284867+00:00"
+    },
+    "standalone_demo_build": {
+      "status": "PASS",
+      "input": "final ZIP demo-source and its public HAR only",
+      "buildMode": "release",
+      "no_egress_except_loopback": true,
+      "release_signature_and_original_license_verified": true,
+      "locked_test_dev_dependency_verified": true,
+      "fresh_signed_sha256": "7fa2ceb73dca393af6de5d0d82222a3968fa676b0356917a03a2ef22158f5fc5",
+      "fresh_unsigned_sha256": "1e71027357c5ef554e45ffe282f8f323a6b45a8fc1de28b94b069c0b6d356464",
+      "signing_method": "existing authorized release signing material via official CLT Hvigor default@SignHap",
+      "initial_noncanonical_attempt": "Manual signing helper failed; preserved and no failed output installed.",
+      "signed_payload_audit": "all original uncompressed archive members bit-identical; only signing pages metadata added",
+      "unsigned_members": 60,
+      "signed_members": 61,
+      "input_profile_restored": true
+    },
+    "source_build_install": {
+      "status": "PASS",
+      "sha256": "7fa2ceb73dca393af6de5d0d82222a3968fa676b0356917a03a2ef22158f5fc5",
+      "same_instance_update": true,
+      "signing_and_profile": "PASS",
+      "staged_bytes_sha_match": true,
+      "installed_readback": "OS-permission-denied",
+      "same_original_usb_target": true,
+      "default_zh_en_model_ready": true,
+      "process_alive_after_ready": true,
+      "ready_elapsed_s": 4.7,
+      "receipt_utc": "2026-12-11T03:22:20.714668+00:00"
+    },
+    "failure": null,
+    "limits": [
+      "Same-device replacement and foreground default-model-ready only; not functional regression, cold clean-host certification, or release approval.",
+      "Protected installed HAP readback reported according to actual OS access; only the on-device installation input hash and same-instance update are unconditional after a passing install.",
+      "Build uses independently installed local JDK and CLT, pinned tool cache/lock, authorized matching license, and existing local release signing configuration; not a stock empty machine.",
+      "No repeated functional gates, uninstall, package-data clearing or device network-settings changes."
+    ]
+  },
+  "not_covered": [
+    "Complete formal-release caller/lifecycle and long-term resource matrix",
+    "General ASR recognition accuracy, biometric identification accuracy or all customer scenarios",
+    "Runtime disconnected-network functionality and traffic observation",
+    "Customer Windows build, release, external distribution and remote archiving"
+  ],
+  "previously_verified_customer_receipt": "0.3.30; 0.3.32 is the known frozen comparison candidate, not asserted as last customer receipt.",
+  "standalone_signing_attempts": {
+    "release-sign-in-memory": {
+      "returncode": 1,
+      "elapsed_seconds": 1.62
+    },
+    "official-clt-sign-task": {
+      "returncode": 0,
+      "elapsed_seconds": 33.94
+    }
+  }
+}

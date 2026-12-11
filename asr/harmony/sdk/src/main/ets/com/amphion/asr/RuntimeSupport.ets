@@ -37,11 +37,14 @@ export class SpeakerVadInferenceRequest {
   samples: Float32Array;
   endSample: number;
   speechWasActive: boolean;
+  readonly deferredQuiet: boolean;
 
-  constructor(samples: Float32Array, endSample: number, speechWasActive: boolean) {
+  constructor(samples: Float32Array, endSample: number, speechWasActive: boolean,
+    deferredQuiet: boolean = false) {
     this.samples = samples;
     this.endSample = endSample;
     this.speechWasActive = speechWasActive;
+    this.deferredQuiet = deferredQuiet;
   }
 }
 

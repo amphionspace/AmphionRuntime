@@ -13,6 +13,9 @@
 #   本地验收可显式使用 debug keystore：
 #     DINGQIAO_DEMO_SIGN_DEBUG=1 bash asr/tools/delivery/pack_dingqiao_customer_delivery.sh
 #
+# Demo 授权由授权负责人预先提供到 Demo 的运行资产目录。本脚本不签发、导出或替换授权。
+# DINGQIAO_LICENSE_PYTHON 可指定已安装 cryptography 的 Python；打包器不会安装依赖。
+# DINGQIAO_GRADLE_OFFLINE=1 只使用已有 Gradle 缓存。
 # 产物: ../delivery/amphion-dingqiao-v<版本>-customer/
 set -euo pipefail
 
@@ -133,7 +136,17 @@ DEMO_SIGN_ALIAS=""
 DEMO_SIGN_STORE_PASS=""
 DEMO_SIGN_KEY_PASS=""
 
+GRADLE=(./gradlew)
+[[ "${DINGQIAO_GRADLE_OFFLINE:-}" != 1 ]] || GRADLE+=(--offline)
+if [[ "$SDK_ONLY" != true ]]; then
+  [[ -s "$DEMO_LIC_SRC" ]] || { echo '[ERROR] a separately authorized Demo trial is required' >&2; exit 1; }
+  LICENSE_PYTHON="${DINGQIAO_LICENSE_PYTHON:-$REPO_ROOT/tools/license/.venv/bin/python}"
+  "$LICENSE_PYTHON" -B -c 'import cryptography' >/dev/null 2>&1 || {
+    echo '[ERROR] preinstalled Demo trial verifier is required' >&2; exit 1;
+  }
+fi
 if [[ "$SDK_ONLY" != true && "${DINGQIAO_DEMO_SIGN_DEBUG:-}" == "1" ]]; then
+  [[ "$PREVIEW" == true ]] || { echo '[ERROR] debug signer is not allowed for release' >&2; exit 1; }
   DEMO_SIGN_KEYSTORE="${DINGQIAO_DEMO_DEBUG_KEYSTORE:-$HOME/.android/debug.keystore}"
   DEMO_SIGN_ALIAS="${DINGQIAO_DEMO_DEBUG_KEY_ALIAS:-androiddebugkey}"
   DEMO_SIGN_STORE_PASS="${DINGQIAO_DEMO_DEBUG_STORE_PASS:-android}"
@@ -156,15 +169,14 @@ echo "[1/4] build release AARs + merge fat AAR ..."
 AMPHION_REQUIRE_ANDROID_NATIVE_LIBS=1 \
   bash "$REPO_ROOT/asr/tools/05_package_aar_libs.sh" arm64-v8a
 cd "$AR_ROOT"
-./gradlew :sdk:assembleRelease :sdk-police:assembleRelease :sdk-dingqiao:assembleRelease
+"${GRADLE[@]}" :sdk:assembleRelease :sdk-police:assembleRelease :sdk-dingqiao:assembleRelease
 dingqiao_assert_sdk_version_consistent "$AR_ROOT"
 bash "$REPO_ROOT/asr/tools/delivery/merge_dingqiao_fat_aar.sh" "$VERSION"
 [[ -f "$FAT_AAR" ]] || { echo "[ERROR] missing $FAT_AAR" >&2; exit 1; }
 
 if [[ "$SDK_ONLY" != true ]]; then
   echo "[2/4] build Demo APK (fat AAR aligned) ..."
-  dingqiao_issue_demo_license "$REPO_ROOT"
-  ./gradlew :samples:dingqiao-demo:assembleRelease \
+  "${GRADLE[@]}" :samples:dingqiao-demo:assembleRelease \
     -PdingqiaoUseFatAar=true \
     -PdingqiaoFatAarPath="$FAT_AAR"
   if [[ ! -f "$DEMO_APK_SRC" ]]; then
@@ -187,10 +199,10 @@ if [[ "$SDK_ONLY" != true ]]; then
     exit 1
   fi
   [[ -f "$DEMO_LIC_SRC" ]] || { echo "[ERROR] missing $DEMO_LIC_SRC" >&2; exit 1; }
-  dingqiao_verify_apk_signature "$DEMO_APK_SRC"
-  if [[ -z "$DEMO_APK_CERT_SHA" ]]; then
-    DEMO_APK_CERT_SHA="$(dingqiao_apk_cert_sha256_from_apk "$DEMO_APK_SRC")"
-  fi
+  "$LICENSE_PYTHON" -B "$SCRIPT_DIR/verify_dingqiao_demo_trial.py" \
+    --aar "$FAT_AAR" --apk "$DEMO_APK_SRC" --asset "$DEMO_LIC_SRC"
+  # 身份字段必须来自实际签名 APK，而不是来自输入配置的预期值。
+  DEMO_APK_CERT_SHA="$(dingqiao_apk_cert_sha256_from_apk "$DEMO_APK_SRC")"
   dingqiao_verify_apk_native_libs "$DEMO_APK_SRC"
   dingqiao_verify_apk_speaker_model "$DEMO_APK_SRC"
   dingqiao_verify_apk_asr_models "$DEMO_APK_SRC"
@@ -209,13 +221,10 @@ if [[ "$SDK_ONLY" != true ]]; then
 fi
 
 dingqiao_stage_customer_docs "$OUT_ROOT/docs" "$CUSTOMER_DOCS" "$DQ_ROOT"
-python3 "$REPO_ROOT/tools/delivery/asr_release_tracker.py" \
-  --repo "$REPO_ROOT" \
-  changelog \
-  --platform android \
-  --version "$VERSION" \
-  --source-commit "$GIT_COMMIT_FULL" \
-  --output "$OUT_ROOT/docs/CHANGELOG.md"
+# 台账的上次正式登记不一定等于客户实际收货；内部提交历史不外发。
+upgrade="$OUT_ROOT/docs/UPGRADE_${SDK_VERSION}.md"
+[[ -s "$upgrade" ]] || { echo '[ERROR] missing customer upgrade notes for this SDK version' >&2; exit 1; }
+cp "$upgrade" "$OUT_ROOT/docs/CHANGELOG.md"
 
 AAR_MB="$(du -m "$OUT_ROOT/aar/$AAR_NAME" | awk '{print $1}')"
 if [[ "$SDK_ONLY" == true ]]; then
@@ -284,8 +293,6 @@ else
 
   echo "[3b/4] embed demo reference source (AAR-aligned, no SDK source) ..."
   DINGQIAO_FAT_AAR="$FAT_AAR" \
-  DINGQIAO_DEMO_APK="$DEMO_APK_SRC" \
-  DINGQIAO_DEMO_LICENSE="$DEMO_LIC_SRC" \
   DINGQIAO_DEMO_SRC_OUT_ROOT="$OUT_ROOT/demo-src" \
   DINGQIAO_DEMO_SRC_SKIP_ZIP=1 \
   bash "$REPO_ROOT/asr/tools/delivery/pack_dingqiao_demo_source_delivery.sh" "$VERSION"
@@ -316,7 +323,7 @@ else
   - 商用授权文件单独下发，不包含在本压缩包内；正式 App 授权可绑定 SN 清单，并可供 ASR/TTS 共用。
   - 声纹模型已内置于 SDK AAR，首次运行会自动解包到 setWorkPath，无需单独下发 models/eres2net.onnx。
   - 版本与 git 溯源见 VERSION.txt（含 git_commit_full / buildconfig_sdk_version）
-  - Demo APK 内 license 为 2 个月试用（记录 demo 包名，绑定 Demo 签名，不绑定 SN）；签名来源见 VERSION.txt 的 demo_apk_signing
+  - Demo APK 内置限期、绑定 Demo 签名的 ASR 试用授权，不绑定设备 SN；此授权不以文件形式随源码分发。自编译运行前须经安全渠道取得与自有签名匹配的授权。
   - 第三方开源组件声明见 docs/NOTICE（sherpa-onnx / ONNX Runtime / silero-vad / 3D-Speaker 等）
   - 快速静态校验: bash asr/tools/delivery/verify_dingqiao_delivery.sh <本zip>
   - 最终验收: 按内部流程运行 tools/delivery/verify_delivery_zip_e2e.sh，以最终 zip 解压内容为唯一验收对象
