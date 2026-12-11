@@ -48,3 +48,15 @@ python3 asr/tools/hotwords/01_eval_aishell3_hotwords.py \
 | 热词解码需要更宽搜索路径 | 总 RTF | 0.029 | 0.042 | 增加 0.013 | CPU 开销增加但仍明显快于实时 |
 
 完整指标定义、场景说明、系统对比和限制见 `docs/asr/AISHELL3_HOTWORDS_EVAL.md`。
+
+## 给训练侧的材料（2026-12-08）
+
+| 文件 | 是什么 |
+| --- | --- |
+| `police_lexicon_370.txt` | 警务预置热词表 370 条，SDK 两端完全一致（安卓三个 `*Hotwords.kt` 的 `PRESET` 与鸿蒙 `hotwords.json` 去重合并；与算法侧评测用的 `hw_full_nouser.txt` 逐条相同，sha256 前 16 位 `b45d189b7e3add1b`） |
+| `police_corrections_13.txt` | 13 条纠错词对 `误识写法=>正确写法`，由 11-30 两端真机实测失败生成。**左边是模型真实吐出的字**，所以这份比词表更直接地标出了模型的弱点 |
+| `acoustic_probe.py` | 逐 token 声学打分：判断一个词是「差一点」还是「模型明确更相信错的」 |
+| `acoustic_probe_baseline.md` | 上面那个脚本的基线结果，含同一音频在两种构建下的数值差异 |
+
+`police_corrections_13.txt` 里的词对已作为 `hotwordCorrections` 上线（两端 `HotwordCorrectionMap`），
+但那只是文本层整句替换、靠人配词对，不是泛化能力；真正的修法是用这两份词表补训声学模型。
