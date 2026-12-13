@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "product": "asr",
+  "platform": "harmony",
+  "version": "0.3.34",
+  "source_commit": "8bb2fb0da910da3ce553b25ff38f271c0a0c8926",
+  "branch": "perf/asr-latency-engineering",
+  "published": false,
+  "status": "UNPUBLISHED",
+  "artifact": "Amphion-Harmony-ASR-Complete-0.3.34.zip",
+  "size_bytes": 1950193303,
+  "sha256": "d1e514cb93fd98467e5193ec1fa4d24e22ddace419cd7db3472be9f6330dbf59",
+  "real_build_date": "2026-12-13",
+  "qualification_scope": "Local complete candidate: no official-release approval or remote archive.",
+  "changes": [
+    "ONNX Runtime 1.16.3 -> 1.24.3",
+    "Recognition threads default to performance cores (scheduling.cpuPolicy; explicit cpuIds win)",
+    "Sortformer diarization ships the original .onnx set (byte-identical to Android); ORT 1.24.3 rejects the 1.16.3-converted spkcache_update.ort"
+  ],
+  "complete_package": {
+    "files": 81,
+    "layout_crc": "PASS",
+    "directories": [
+      "release-sdk",
+      "diagnostics-sdk",
+      "diagnostics-demo",
+      "demo-source",
+      "docs"
+    ]
+  },
+  "release_sdk": {
+    "artifact": "amphion-harmony-asr-sdk-v0.3.34-20261213.zip",
+    "size_bytes": 393114667,
+    "sha256": "d02c30c9f78d44e11208c0e16821ee5dc52cdce5bbcacb135997c5f2e218105a",
+    "packaged_public_har_sha256": "a755e2d3e98bae9d4e92057c43f13bbf4d2f9ba36687f864a91fb321b4e37c4f",
+    "api23_status": "PASS",
+    "api23_compiled_ts_files": 56,
+    "redaction": "PASS",
+    "checksums_and_crc": "PASS",
+    "consumer_compile": "PASS"
+  },
+  "diagnostics_sdk": {
+    "artifact": "Amphion-ASR-Diagnostics-SDK.zip",
+    "bytes": 777975148,
+    "sha256": "2b492630de82db5d99602fc8fa016b7b9204af0c4d83e5632e63c542d4d81c08",
+    "packaged_signed_hap_sha256": "0a53fcd72d8575de3caed1d2e283beb7de0251ec461b097a5b978d2132fa00a6",
+    "device_evidence_bound_to_packaged_hap": true
+  },
+  "device_gates": {
+    "customer-ptt": {
+      "requested": 12,
+      "completed": 12,
+      "gate_status": "PASS",
+      "memory_status": "PASS",
+      "raw_report_sha256": "3d69079430c13ba648c36880849f743d0f2a769d3da95db3ad84c0260a23df06"
+    },
+    "speaker-vad-turn": {
+      "requested": 2,
+      "completed": 2,
+      "gate_status": "PASS",
+      "memory_status": "PASS",
+      "raw_report_sha256": "948d705a4da6e1b3ecbbd6309aee591eca927c9244d6c3673a90d881c13d6797"
+    },
+    "diarization-windows": {
+      "requested": 4,
+      "completed": 4,
+      "gate_status": "PASS",
+      "memory_status": "INCONCLUSIVE",
+      "raw_report_sha256": "d9ae0d69d6985116f178b4154d8eeb7a98482430f335a612c5184a8dd96d76f3"
+    }
+  },
+  "pre_fix_gate_failure": "diarization-windows 4/4 MODEL_UNAVAILABLE on ORT 1.24.3 with the old .ort set (TopK_3 K input shape); fixed by commit 6cd1add3, kept in staging scratch.",
+  "regression": {
+    "baseline": "main 6fcc5f99 (0.3.33 SDK) in the same demo, release-signed",
+    "candidate_hap_sha256": "fba29d75a2eddac43287eff725c07d8d3a065024989a8e1131fd820bb8f99b3c",
+    "functional_modes": "19/19 PASS",
+    "finish_compat": "callback-api-reentrant PASS, finish-shutdown PASS",
+    "latency": "normal tail median 334->263 ms, first packet 1621->1572 ms, CPU 104%->97%; owner first packet 1621->1578 ms; PTT 166 tail p50 271->208 ms",
+    "accuracy": "PTT 166 CER 14.24%->13.53%, exact 73.5%->74.1%; normal text 30/32 identical, owner 30/30",
+    "screen_off": "INCONCLUSIVE: all 4 runs (base and candidate alike) froze after the first cycle when the system revoked the background audio task; 12-12 valid run on the same runtime showed no regression",
+    "report": "docs/asr/REGRESSION_LATENCY_0.3.34_0.3.16.md"
+  },
+  "independent_demo_source_build": {
+    "status": "INCONCLUSIVE",
+    "note": "DevEco CLI build hung for 40 min after resource compilation and was killed; direct hvigor could not resolve @ohos/hvigor-ohos-plugin. No standalone HAP produced or installed."
+  },
+  "not_run": [
+    "Final-ZIP diagnostics HAP install from extracted package",
+    "low-end device spinning/pinning CPU cost (merge blocker)",
+    "diarization DER re-measurement and long-run memory",
+    "runtime disconnected-network/traffic observation",
+    "release/publish/remote archive"
+  ],
+  "previously_verified_customer_receipt": "0.3.30; 0.3.31~0.3.33 were candidates and were not sent.",
+  "evidence_base": "同版本/构建提交标准暂存目录的 acceptance/ 与 scratch/。"
+}
