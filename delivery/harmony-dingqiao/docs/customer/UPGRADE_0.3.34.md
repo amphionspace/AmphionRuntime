@@ -15,7 +15,7 @@
 ## 二、识别线程默认绑定性能核
 
 - `AsrSchedulingConfig` 新增 `cpuPolicy`，取值 `auto`（默认）、`manual`、`performance-cores`。
-- 鼎桥 SDK 中 `auto` 解析为 `performance-cores`：按系统核数自动选性能核（8 核及以上取 4 号起的全部核，少于 8 核不绑）。
+- 本 SDK（`amphion_dingqiao`）中 `auto` 解析为 `performance-cores`：按系统核数自动选性能核（8 核及以上取 4 号起的全部核，少于 8 核不绑）。
 - **已显式配置 `scheduling.cpuIds` 的调用方不受影响**，仍以配置值为准。
 - 如需恢复不绑核：设 `scheduling.cpuPolicy = 'manual'`，且 `scheduling.cpuIds` 为空数组。
 - 息屏时系统把进程限制在小核上，绑核在该调度域内收窄，不会使识别停止；我方息屏实测无退化。

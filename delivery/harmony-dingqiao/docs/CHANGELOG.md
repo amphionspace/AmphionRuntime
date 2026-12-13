@@ -6,7 +6,7 @@
 - **交付边界**：本批语种范围为中英（ZH_EN），**不包含**粤英模型；**不包含** TTS 模型；目标说话人增强仅保留接口，不包含所需模型，因此不能启用。识别、声纹模型与 0.3.33 相同；角色分离模型改为原始 ONNX 格式（见下）。
 
 - **推理运行库 ONNX Runtime 1.16.3 → 1.24.3**（与安卓一致）：识别模型无需转换。角色分离 Sortformer 的四个模型由 1.16.3 转换的 `.ort` 改为与安卓相同的原始 `.onnx`（1.24.3 拒绝加载旧 `.ort` 中的 `spkcache_update`），权重与图结构不变。新版整数矩阵内核与旧版有细微数值差异，少数句子的识别文本会不同；我方 166 条真人警务指令错字率 14.24% → 13.53%，结束到末句定稿 p50 282 → 203 ms。
-- **识别线程默认绑定性能核**：`AsrSchedulingConfig` 新增 `cpuPolicy`（`auto` / `manual` / `performance-cores`）。鼎桥 SDK 下 `auto` 解析为 `performance-cores`，按系统核数自动选核（8 核及以上取 4 号起的全部核）。**已显式配置 `cpuIds` 的调用方不受影响**，仍以配置值为准；如需恢复不绑核，设 `cpuPolicy = 'manual'` 且 `cpuIds` 为空。
+- **识别线程默认绑定性能核**：`AsrSchedulingConfig` 新增 `cpuPolicy`（`auto` / `manual` / `performance-cores`）。`amphion_dingqiao` 下 `auto` 解析为 `performance-cores`，按系统核数自动选核（8 核及以上取 4 号起的全部核）。**已显式配置 `cpuIds` 的调用方不受影响**，仍以配置值为准；如需恢复不绑核，设 `cpuPolicy = 'manual'` 且 `cpuIds` 为空。
 - 我方 Mate 80 测试机实测：普通模式结束到末句定稿中位 311 → 272 ms，机主模式 518 → 443 ms，首包约提前 50 ms，进程 CPU 102.6% → 96.5%；息屏场景无退化。
 
 ## 0.3.33 - 2026-12-10（离线角色分离、机主识别换人抗泄漏、多人连续转写提速与 Rule3 长句时间戳修复）
