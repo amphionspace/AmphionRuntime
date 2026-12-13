@@ -1,6 +1,6 @@
 # 鸿蒙 ASR 可选调度配置
 
-这些选项用于比较息屏前后的 ASR 性能，默认保持现有行为。设置请求不保证系统提供更多 CPU 资源，也不授予后台运行或录音权限。绑核属于实验能力，必须针对客户机型验证。
+这些选项用于调整 ASR 推理线程的调度。除 `cpuPolicy` 外默认保持原有行为；鼎桥 SDK 自 0.3.34 起默认把识别线程绑定到性能核。设置请求不保证系统提供更多 CPU 资源，也不授予后台运行或录音权限。绑核属于实验能力，必须针对客户机型验证。
 
 ## 鼎桥 SDK
 
@@ -12,7 +12,9 @@ params.language = 'zh-CN';
 params.online = 1;
 const scheduling = new AsrSchedulingConfig();
 scheduling.qos = 'user-initiated';
-// 仅在确认客户设备允许使用的 CPU 编号后填写；空数组不绑核。
+// 默认 'auto'：鼎桥 SDK 解析为 'performance-cores'（自动选性能核）。
+// 显式填写 cpuIds 时以 cpuIds 为准；'manual' 且 cpuIds 为空则不绑核。
+scheduling.cpuPolicy = 'auto';
 scheduling.cpuIds = [];
 scheduling.allowSpinning = true;
 params.scheduling = scheduling;
@@ -27,9 +29,10 @@ const engine = SpeechRecognizeSdk.createEngine(params);
 | 配置 | 默认值 | 含义 |
 |---|---|---|
 | `scheduling.qos` | `default` | 保持系统策略；可选 `user-initiated`、`user-interactive` |
-| `scheduling.cpuIds` | `[]` | 不修改 affinity；非空为允许执行的零起始 CPU 编号集合，不自动推断大核 |
+| `scheduling.cpuPolicy` | `auto` | **0.3.34 新增**。`cpuIds` 为空时的选核方式：`performance-cores` 按系统核数自动选性能核（8 核及以上取 4..N-1，少于 8 核不绑）；`manual` 不自动选核；`auto` 在鼎桥 SDK 中解析为 `performance-cores`，在基础 SDK 中等同 `manual` |
+| `scheduling.cpuIds` | `[]` | 非空为允许执行的零起始 CPU 编号集合，优先于 `cpuPolicy`；为空时按 `cpuPolicy` 处理 |
 | `scheduling.allowSpinning` | `true` | 保留 ORT 的忙等；设为 false 减少空转，可能增加唤醒延迟 |
-| `scheduling.diarizationEncoder` | `auto` | **0.3.26 起不再生效**：角色分离换成 Sortformer-66M-4spk，整条链路在 CPU（ORT 1.16.3 CPU EP）上运行，没有 NPU 路径。字段保留只为让既有配置继续编译；取值仍按原规则校验（`cpu`/`npu`/`auto`），但不改变任何行为，角色结果的 `encoderBackend` 恒为 `cpu` |
+| `scheduling.diarizationEncoder` | `auto` | **0.3.26 起不再生效**：角色分离换成 Sortformer-66M-4spk，整条链路在 CPU（ORT CPU EP，0.3.34 起为 1.24.3）上运行，没有 NPU 路径。字段保留只为让既有配置继续编译；取值仍按原规则校验（`cpu`/`npu`/`auto`），但不改变任何行为，角色结果的 `encoderBackend` 恒为 `cpu` |
 | `scheduling.diarizationHopMs` | `2000` | **0.3.26 起不再生效**：Sortformer 链路没有滑动分析窗，每 9.92 s 提交一个块。字段保留只为兼容，取值仍按 250–10000 校验，但不改变任何行为。刷新节奏改由 `diarizationPreviewMs` 控制 |
 | `scheduling.diarizationPreviewMs` | `5000` | **0.3.26 新增**。临时角色的刷新周期（毫秒，`0` 或 2500–9920，向下取整到 80 ms）。Sortformer 每 9.92 s 块提交一次最终角色；到达该周期时对块内已到部分做一次不推进 speaker-cache 的预览推理，先给调用方临时角色，块完成后由最终结果覆盖。每次预览约等于一次块推理（实测 328–344 ms 对 389 ms），5000 使角色分离算力约翻倍（RTF 0.045 → 0.075~0.080，与原 Community 链路 0.083 相当），2500 约三倍。`0` 关闭预览，首次角色等待 ≈10 s。预览→最终的标签翻转率实测 1.7%~2.4% 帧·槽位 |
 | `scheduling.diarizationQos` | `auto` | 角色分离工作线程（Sortformer 引擎的 role worker）的调度放置：`auto` 在 `diarizationPreviewMs >= 2000`（含 0，即不预览）时解析为 `background`、否则为 `inherit`；`inherit` 不设任何 QoS、直接继承前台策略；`utility`、`background` 显式降低操作点；`default` 显式设为 `QOS_DEFAULT`。角色结果在任何取值下都逐位不变。每块推理是一次约 0.4 s 的 2~4 核脉冲，之后空闲约 9.5 s，`background` 的意义与此前相同：把脉冲压在较低操作点上 |
