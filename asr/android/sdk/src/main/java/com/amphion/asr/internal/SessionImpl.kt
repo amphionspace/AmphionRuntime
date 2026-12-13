@@ -228,6 +228,13 @@ internal class SessionImpl(
         )
 
     init {
+        // 解码线程在首块解码时由 native 绑到快核（AsrCpuPlacement）；回调线程（鼎桥警务增强在此同步执行）
+        // 与后处理线程（标点/ITN）也绑上。息屏时只绑解码线程会让下游留在被限频的小核上，收尾反而更慢。
+        callbackHandler.post { runCatching { recognizer.pinCurrentThread() } }
+        postProcessor.afterPendingFinals { runCatching { recognizer.pinCurrentThread() } }
+    }
+
+    init {
         stream = when (val r = NativeGuard.run("recognizer.createStream") {
             recognizer.createStream(hotwords = currentHotwords)
         }) {
