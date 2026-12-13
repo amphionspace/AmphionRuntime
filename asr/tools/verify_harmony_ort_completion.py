@@ -28,7 +28,8 @@ def verify(source: Path) -> None:
         ("FinishDispatch", "ps.dispatch_done.store(true, std::memory_order_release);"),
         ("FinishWork", "ps.work_done.store(true, std::memory_order_release);"),
     ):
-        pattern = (r"\{\s*std::lock_guard<OrtMutex> completion_lock\(ps.completion_mutex\);\s*"
+        # ORT 1.19 replaced OrtMutex with std::mutex; the patched notifier is otherwise unchanged.
+        pattern = (r"\{\s*std::lock_guard<(?:OrtMutex|std::mutex)> completion_lock\(ps.completion_mutex\);\s*"
                    + re.escape(statement) + r"\s*ps.completion_cv.notify_one\(\);\s*\}")
         matches = re.findall(pattern, text)
         if len(matches) != 1:

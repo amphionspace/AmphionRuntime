@@ -36,6 +36,9 @@ Amphion-specific JNI is applied on top via `git am`:
 | `0037-*` | 热词短语首个 token 的加分封顶 1.0（逐词分数引入前的历史档），其后每个 token 保持调用方分数且扣下的额度不补发；首字加分不再随分数放大，避免单个字被凭空劫持（`三思 :30` 曾把 `幺三幺幺二三四五六七八` 变成 `幺三三`），预置池 1.0 与单字热词行为不变 |
 | `0038-*` | Android 端所有 ORT session 设置 `session.force_spinning_stop=1`：`Run` 返回后 worker 不再空转等待，`Run` 期间的自旋与线程数不变；与 Harmony `0029` 相同。EC521S 实测 SDK 进程 CPU 降约 30%、整机功耗降约 0.15 W，识别时延不变 |
 | `0039-*` | 保留 `0037` 首 token 加分上限 1.0 防劫持，同时在 `ContextState::end_score` 记录整词满额分，整条热词匹配完成时补发首 token 被扣留的 `(score - 1.0)`；不改共享前缀节点的 `token_score`/`node_score`，保证前缀重叠短语无双倍补发、中途放弃或 `Finalize` 零泄漏，恢复两字热词应得权重 |
+| `0040-*` | Android ASR provider 内联选项：`AmphionCpuIds=<ids>` 让解码线程在首块解码时绑到指定核，块解码不再从降频的小核起步；`OnlineRecognizer.pinCurrentThread`（JNI）把调用方自有的其他线程绑到同一组核，SDK 用它绑会话的回调线程与后处理线程（息屏时只绑解码线程会让下游留在被限频的小核上、收尾反而更慢）。ORT 的 `intra_op_thread_affinities` 在 Android 上被忽略（bionic 没有 pthread 亲和属性），所以不用。`AmphionAllowSpinning=1` 不设 `0038` 的 `force_spinning_stop`，省掉 transducer 搜索里每次短 `Run` 的 worker 唤醒。不带这两个键时行为不变；SDK 只在识别出中/大核并绑核时才开启自旋。BRA-AL00 实测（2 线程）：亮屏首包 −60 ms 左右、尾包 440→286 ms、进程 CPU −11%；息屏尾包约 2.2 s→0.67 s；final 逐位一致 |
+| `0041-*` | Harmony 构建脚本：设置了 `SHERPA_ONNXRUNTIME_LIB_DIR/INCLUDE_DIR` 时用调用方自编的 ONNX Runtime 编译、链接并打包，不再下载预编译 1.16.3；不设时行为不变。用于对 1.24.3 头文件编译 C API |
+| `0042-*` | Harmony `AmphionCpuPolicy=performance-cores`：没有显式 `AmphionCpuIds` 时，系统配置核数 ≥ 8 则使用 4 号及以后的核（排除 Kirin 980 起编号最低的 4 个能效核），否则不绑核；用配置核数而不是当前线程掩码，因为创建识别器的线程本身可能被限制（实测只有 0-7）。HarmonyOS 不让应用读 cpufreq/拓扑，只能按此约定；显式 `AmphionCpuIds` 优先 |
 
 Apply automatically from the Harmony `04_build_harmony_so.sh` entry point (Android also applies the same series from its native build flow):
 

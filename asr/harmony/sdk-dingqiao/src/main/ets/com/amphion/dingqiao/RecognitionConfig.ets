@@ -1,6 +1,7 @@
 import {
   AsrConfig,
   AsrLanguage,
+  AsrSchedulingConfig,
   SessionConfig,
   SpeakerVadConfig,
   TargetSpeakerConfig
@@ -140,9 +141,12 @@ export function buildAsrConfig(context: Context, params: CreateEngineParams,
     throw new Error('numThreads must be an integer in [1, 8]');
   }
   config.numThreads = numThreads;
-  if (params.scheduling !== undefined) {
-    config.scheduling = AsrConfig.builder().scheduling(params.scheduling).build().scheduling;
-  }
+  // 鼎桥默认把 ASR 绑到性能核（见 AsrSchedulingConfig.cpuPolicy）：未设置或 'auto' 解析为
+  // 'performance-cores'；调用方传 'manual' 或显式 cpuIds 时以调用方为准。
+  const scheduling = AsrConfig.builder()
+    .scheduling(params.scheduling ?? new AsrSchedulingConfig()).build().scheduling as AsrSchedulingConfig;
+  if (scheduling.cpuPolicy === 'auto') scheduling.cpuPolicy = 'performance-cores';
+  config.scheduling = scheduling;
   config.punctuation = true;
   config.itn = true;
   config.vad = true;
