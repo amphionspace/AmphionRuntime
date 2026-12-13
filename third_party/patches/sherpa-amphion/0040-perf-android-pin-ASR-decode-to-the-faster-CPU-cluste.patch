@@ -1,4 +1,4 @@
-From 2140820d329a712813fa43990c82106ae76fc315 Mon Sep 17 00:00:00 2001
+From c016c42ede596a8683affab97a7bda575c2a7008 Mon Sep 17 00:00:00 2001
 From: Amphion Runtime <runtime@amphion.local>
 Date: Sat, 12 Dec 2026 20:00:00 +0800
 Subject: [PATCH 40/42] perf(android): pin ASR decode to the faster CPU
@@ -25,7 +25,8 @@ behaviour is unchanged.
  sherpa-onnx/csrc/online-recognizer.h          |  5 ++
  sherpa-onnx/csrc/session.cc                   | 14 +++-
  sherpa-onnx/jni/online-recognizer.cc          |  7 ++
- 7 files changed, 129 insertions(+), 2 deletions(-)
+ sherpa-onnx/kotlin-api/OnlineRecognizer.kt    |  4 +
+ 8 files changed, 133 insertions(+), 2 deletions(-)
  create mode 100644 sherpa-onnx/csrc/android-scheduling.h
 
 diff --git a/sherpa-onnx/csrc/android-scheduling.h b/sherpa-onnx/csrc/android-scheduling.h
@@ -252,6 +253,28 @@ index 2fe91f18..21ec2bd4 100644
  SHERPA_ONNX_EXTERN_C
  JNIEXPORT jint JNICALL
  Java_com_k2fsa_sherpa_onnx_OnlineRecognizer_getEndpointReason(
+diff --git a/sherpa-onnx/kotlin-api/OnlineRecognizer.kt b/sherpa-onnx/kotlin-api/OnlineRecognizer.kt
+index 24b48a19..fa5b9475 100644
+--- a/sherpa-onnx/kotlin-api/OnlineRecognizer.kt
++++ b/sherpa-onnx/kotlin-api/OnlineRecognizer.kt
+@@ -135,6 +135,9 @@ class OnlineRecognizer(
+     fun getVadEndpointWaitSeconds(stream: OnlineStream, silenceSeconds: Float): Float =
+         getVadEndpointWaitSeconds(ptr, stream.ptr, silenceSeconds)
+ 
++    /** Amphion：把当前线程绑到 provider 的 AmphionCpuIds 指定的核；未配置绑核时为空操作。 */
++    fun pinCurrentThread() = pinCurrentThread(ptr)
++
+     fun getEndpointReason(stream: OnlineStream): OnlineEndpointReason =
+         OnlineEndpointReason.fromNative(getEndpointReason(ptr, stream.ptr))
+     fun commitRule3Segment(stream: OnlineStream): Boolean = commitRule3Segment(ptr, stream.ptr)
+@@ -160,6 +163,7 @@ class OnlineRecognizer(
+     private external fun decode(ptr: Long, streamPtr: Long)
+     private external fun isEndpoint(ptr: Long, streamPtr: Long): Boolean
+     private external fun getVadEndpointWaitSeconds(ptr: Long, streamPtr: Long, silenceSeconds: Float): Float
++    private external fun pinCurrentThread(ptr: Long)
+ 
+     private external fun getEndpointReason(ptr: Long, streamPtr: Long): Int
+     private external fun commitRule3Segment(ptr: Long, streamPtr: Long): Boolean
 -- 
 2.54.0 (Apple Git-157)
 
