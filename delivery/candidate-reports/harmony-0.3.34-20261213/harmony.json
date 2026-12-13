@@ -4,6 +4,7 @@
   "platform": "harmony",
   "version": "0.3.34",
   "source_commit": "8bb2fb0da910da3ce553b25ff38f271c0a0c8926",
+  "source_commit_scope": "鸿蒙包在 8bb2fb0d 构建。其后 5ad1c01e（安卓 R8 keep）与 8ccf143e（补丁 0040 的上游 Kotlin 参考文件）不进入鸿蒙编译。",
   "branch": "perf/asr-latency-engineering",
   "published": false,
   "status": "UNPUBLISHED",

@@ -1,6 +1,6 @@
 # 鸿蒙 0.3.34 / 安卓 0.3.16 交付候选回归与时延报告
 
-日期：2026-12-13。分支 `perf/asr-latency-engineering`。基线为 main `6fcc5f99`（鸿蒙 0.3.33 SDK、安卓 0.3.15），新包为本分支交付候选：鸿蒙 `8bb2fb0d`、安卓 `b7f9a179`（安卓之后的提交只改鸿蒙与文档，安卓二进制不变）。两端各在一台固定测试机上，基线与新包同机、同语料、同参数、交替或背靠背运行。
+日期：2026-12-13。分支 `perf/asr-latency-engineering`。基线为 main `6fcc5f99`（鸿蒙 0.3.33 SDK、安卓 0.3.15），新包为本分支交付候选：鸿蒙 `8bb2fb0d`、安卓 `8ccf143e`。安卓回归载体按 `b7f9a179` 构建；其后两处 CI 修复（R8 保留 `AsrCpuPlacement`、补丁 0040 同步 Kotlin 参考文件）不改运行逻辑，`libsherpa-onnx-jni.so` 只有源码路径字符串不同，代码段等价，故回归证据沿用。补丁 0040 的这次变更不进入鸿蒙编译。两端各在一台固定测试机上，基线与新包同机、同语料、同参数、交替或背靠背运行。
 
 改动内容与实验过程见 [首包/尾包时延拆分](LATENCY_FIRST_TAIL_PACKET_20261212.md) 第 7 节。
 
@@ -45,7 +45,7 @@
 
 - #98 客户录音并发压测（5 轮）：机主漏句 0、旁人漏进 0、生命周期全部正确；尾包均值 474 ms、最大 520 ms，与同二进制上一轮（均值 492 ms）一致。
 - Demo 仪器化测试 15 类，两个包逐类对照：9 类两边都通过；6 类两边都失败且失败数相同（`DqSdkCornerCaseTest` 1、`DingqiaoFinishFlushRegressionTest` 1、`DingqiaoVadPendingSpeechInstrumentedTest` 1、`DingqiaoVadNativeStateInstrumentedTest` 1、`DqVoiceprintTest` 4、`EncoderIdleGateInstrumentedTest` 1），是载体缺测试素材或参数，与本次改动无关。
-- 交付包从最终 ZIP 解出后静态检查、APK 签名、真机安装均 PASS。
+- 交付包（`8ccf143e`）从最终 ZIP 解出后静态检查、APK 签名、真机安装均 PASS；包内 Demo 源码独立重编后真机安装、显示“模型已就绪”。
 
 ## 鸿蒙 0.3.34
 
@@ -94,7 +94,8 @@ PTT 有 8 条文本不同，多数是新版更对；普通模式的 2 条差异�
 | `Amphion-Harmony-ASR-Complete-0.3.34.zip` | 1,950,193,303 | `d1e514cb93fd98467e5193ec1fa4d24e22ddace419cd7db3472be9f6330dbf59` |
 | `amphion-harmony-asr-sdk-v0.3.34-20261213.zip` | 393,114,667 | `d02c30c9f78d44e11208c0e16821ee5dc52cdce5bbcacb135997c5f2e218105a` |
 | 鸿蒙 `Amphion-ASR-Diagnostics-SDK.zip` | 777,975,148 | `2b492630de82db5d99602fc8fa016b7b9204af0c4d83e5632e63c542d4d81c08` |
-| `Amphion-Android-ASR-Complete-0.3.16.zip` | 2,335,179,141 | `b0415f9d9dcb8d67f5b08557d80b53821d5e41fbaf3bfa08f0dab31d5c513d59` |
+| `Amphion-Android-ASR-Complete-0.3.16.zip` | 2,335,181,240 | `2feae45dff0e3ecb994c09cdf6c7b60aca0c58db217db4f9786b264dd2175026` |
+| `amphion-dingqiao-v0.3.16-customer-20261214.zip` | 1,167,571,453 | `adfab9b565e9e4d0a004230b8c1ced2ff8d47f8fd4c0a59a783ede621b048540` |
 
 均为本地候选，未发布、未归档。
 
