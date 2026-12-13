@@ -680,6 +680,18 @@ void DestroySession(uint32_t handle) {
 
 enum class Operation { Load, Feed };
 
+// 鸿蒙自 0.3.34 起与 Android 一样链 onnxruntime 1.24.3，1.16.3 转的 .ort 在 spkcache_update
+// 的 TopK 上被拒绝加载，所以 rawfile 里装的是原始 .onnx（sortformer_diarization_v2.json），
+// 这里把共享实现请求的 .ort 名字映射过去，做法同 sortformer_diarization_jni.inc。
+std::string SortformerRawfileName(const std::string& name) {
+  static const char kOrt[] = ".ort";
+  const size_t suffix = sizeof(kOrt) - 1;
+  if (name.size() > suffix && name.compare(name.size() - suffix, suffix, kOrt) == 0) {
+    return name.substr(0, name.size() - suffix) + ".onnx";
+  }
+  return name;
+}
+
 struct Work {
   Operation operation;
   napi_async_work work = nullptr;
@@ -709,7 +721,7 @@ void Execute(napi_env, void* data) {
       NativeResourceManager* manager = task.resource_manager.get();
       task.handle = CreateSession(
         [manager](const std::string& name) {
-          return ReadAsset(manager, std::string(kAssetDir) + name);
+          return ReadAsset(manager, std::string(kAssetDir) + SortformerRawfileName(name));
         },
         task.threads, task.role_qos, task.preview_frames);
     } else {

@@ -2,8 +2,14 @@
 
 0.3.26 起鸿蒙角色分离由 Sortformer-66M-4spk 流式模型承担，取代此前的
 pyannote 分割 + WeSpeaker 嵌入 + PLDA/VBx 聚类（Community-1）链路。模型、运行时
-格式与校验值以 `delivery/sortformer_diarization_v1.json` 为准，本文只说明来源、
+格式与校验值以 `delivery/sortformer_diarization_v2.json` 为准（0.3.34 起），本文只说明来源、
 恢复方式与链路事实。
+
+> 0.3.34 起鸿蒙链 onnxruntime 1.24.3，它在 `spkcache_update` 的 `/TopK_3` 上拒绝加载
+> 1.16.3 转的 `.ort`。鸿蒙因此改装与安卓逐字节相同的原始 `.onnx`
+> （`shared/models/asr/dingqiao/sortformer-66M-4spk-onnx/`，`spkcache_update.onnx` 已按
+> `asr/tools/models/patch_sortformer_spkcache_topk.py` 修补，输出逐字节不变），rawfile
+> 目录名不变，native 侧把 `.ort` 名映射到 `.onnx`。下文 `.ort` 表格是 v1 清单的历史记录。
 
 ## 来源与恢复
 
