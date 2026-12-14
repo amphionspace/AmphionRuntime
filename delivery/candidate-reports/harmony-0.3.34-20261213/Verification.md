@@ -18,8 +18,8 @@
 
 ## 未完成
 
-- 息屏对比 INCONCLUSIVE：基线和新包都在第 1 条后被系统冻结，属于测试环境问题。
-- 包内 Demo 源码独立构建 INCONCLUSIVE：DevEco CLI 构建挂起，未产出 HAP。
+- 息屏对比 INCONCLUSIVE：基线和新包都在第 1 条后被系统冻结，属于测试环境问题；不卸载、仅覆盖安装补跑基线，后台录音任务仍在启动约 71 s 后被撤销，其余补跑取消。
+- 包内 Demo 源码独立构建 INCONCLUSIVE：DevEco CLI release 构建三次都在 `ProcessCompiledResources` 之后挂起（含从最终 ZIP 重新解出的源码、清理残留 daemon 后），未产出 HAP。
 - 未从最终 ZIP 解包安装 Diagnostics HAP。
 - 低端机未测，是合入前阻断项。
 - 角色分离 DER 未重测；未做断网与流量观测；未对外发包或归档。
