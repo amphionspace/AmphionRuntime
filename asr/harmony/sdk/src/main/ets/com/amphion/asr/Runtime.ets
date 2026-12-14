@@ -1732,6 +1732,13 @@ export class AsrSession {
   private stopNow(): void {
     if (this.isInputTerminated()) return;
     this.partialPreview?.stop();
+    if ((this.partialPreview?.pending() ?? 0) > 0) {
+      // 同步路径不能等待预览落定：改走串行的异步收尾，由 stopNowAsync 先等预览 stream 关闭。
+      this.schedulePublicOperation(async (): Promise<void> => {
+        await this.stopNowAsync();
+      });
+      return;
+    }
     this.streamCallDepth += 1;
     try {
       this.agcIngress.flush((frame: ProcessedAudioFrame): void => {
@@ -1765,6 +1772,10 @@ export class AsrSession {
   private async stopNowAsync(): Promise<void> {
     if (this.isInputTerminated()) return;
     this.partialPreview?.stop();
+    // 预览临时 stream 若仍在解码，先等它关闭：鼎桥层收到 isLast 即发 complete，complete 时
+    // 不得残留本会话的原生 stream（压测 native stream ownership 门禁）。
+    await this.partialPreview?.settle();
+    if (this.isInputTerminated()) return;
     this.streamCallDepth += 1;
     try {
       await this.agcIngress.flushAsync(async (frame: ProcessedAudioFrame): Promise<void> => {
