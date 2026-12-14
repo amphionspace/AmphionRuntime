@@ -39,6 +39,7 @@ Amphion-specific JNI is applied on top via `git am`:
 | `0040-*` | Android ASR provider 内联选项：`AmphionCpuIds=<ids>` 让解码线程在首块解码时绑到指定核，块解码不再从降频的小核起步；`OnlineRecognizer.pinCurrentThread`（JNI）把调用方自有的其他线程绑到同一组核，SDK 用它绑会话的回调线程与后处理线程（息屏时只绑解码线程会让下游留在被限频的小核上、收尾反而更慢）。ORT 的 `intra_op_thread_affinities` 在 Android 上被忽略（bionic 没有 pthread 亲和属性），所以不用。`AmphionAllowSpinning=1` 不设 `0038` 的 `force_spinning_stop`，省掉 transducer 搜索里每次短 `Run` 的 worker 唤醒。不带这两个键时行为不变；SDK 只在识别出中/大核并绑核时才开启自旋。BRA-AL00 实测（2 线程）：亮屏首包 −60 ms 左右、尾包 440→286 ms、进程 CPU −11%；息屏尾包约 2.2 s→0.67 s；final 逐位一致 |
 | `0041-*` | Harmony 构建脚本：设置了 `SHERPA_ONNXRUNTIME_LIB_DIR/INCLUDE_DIR` 时用调用方自编的 ONNX Runtime 编译、链接并打包，不再下载预编译 1.16.3；不设时行为不变。用于对 1.24.3 头文件编译 C API |
 | `0042-*` | Harmony `AmphionCpuPolicy=performance-cores`：没有显式 `AmphionCpuIds` 时，系统配置核数 ≥ 8 则使用 4 号及以后的核（排除 Kirin 980 起编号最低的 4 个能效核），否则不绑核；用配置核数而不是当前线程掩码，因为创建识别器的线程本身可能被限制（实测只有 0-7）。HarmonyOS 不让应用读 cpufreq/拓扑，只能按此约定；显式 `AmphionCpuIds` 优先 |
+| `0043-*` | 首字预览流贪心解码：流选项 `amphion.preview_greedy=1` 的单流解码改用识别器内额外建的 greedy 解码器，首块前把结果重置为 greedy 假设并忽略热词图；`GetResult` 去前导空白用同一解码器。正式流不带该选项时行为不变。Harmony 新增 `setOnlineStreamOption` NAPI 与 `OnlineStream.setOption`（Android 已有 JNI `setOption`）。预览只求早出字，结果会被正式 partial 替换 |
 
 Apply automatically from the Harmony `04_build_harmony_so.sh` entry point (Android also applies the same series from its native build flow):
 

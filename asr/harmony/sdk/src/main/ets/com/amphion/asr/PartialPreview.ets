@@ -3,7 +3,7 @@ import { Logger } from './RuntimeSupport';
 
 /**
  * 首字预览（与安卓 PartialPreview 同规则）：VAD 判定开口后，用同一个 recognizer 另建临时
- * stream，把开口前后已到的 PCM 补静音收尾异步解码一次，非空文本作为一条 partial 提前发布。
+ * stream，把开口前后已到的 PCM 补静音收尾、以 greedy 不带热词异步解码一次，非空文本作为一条 partial 提前发布。
  *
  * 正式 stream 不受影响：临时 stream 用完即关闭，预览文本只走 partial，不进 final、声纹、
  * vadBegin 或时长计数。每句最多发布一次；正式 stream 出现非空 partial、endpoint、final、
@@ -15,6 +15,7 @@ export class PartialPreview {
   static readonly FIRST_WAIT_MS: number = 150;
   static readonly TAIL_MS: number = 800;
   static readonly MAX_AUDIO_MS: number = 2500;
+  static readonly PREVIEW_GREEDY_OPTION: string = 'amphion.preview_greedy';
 
   private readonly history: Float32Array;
   private historyLen: number = 0;
@@ -113,6 +114,8 @@ export class PartialPreview {
     this.pendingCount += 1;
     const task: Promise<void> = (async (): Promise<void> => {
       stream = this.recognizer.createStream();
+      // 预览只求早出字：native 对带此选项的单流用 greedy 解码、不挂热词（sherpa 补丁 0043）。
+      stream.setOption(PartialPreview.PREVIEW_GREEDY_OPTION, '1');
       stream.acceptWaveform({ samples: pcm, sampleRate: this.sampleRate } as Samples);
       const tail = new Float32Array(Math.floor(this.sampleRate * PartialPreview.TAIL_MS / 1000));
       stream.acceptWaveform({ samples: tail, sampleRate: this.sampleRate } as Samples);

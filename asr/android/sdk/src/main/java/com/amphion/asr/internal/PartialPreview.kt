@@ -6,7 +6,7 @@ import com.k2fsa.sherpa.onnx.OnlineRecognizer
 
 /**
  * 首字预览：VAD 判定开口后，在独立线程上用同一个 recognizer 另建临时 stream，
- * 把开口前后已到的 PCM 补静音收尾解码一次，得到的非空文本作为一条 partial 提前发布。
+ * 把开口前后已到的 PCM 补静音收尾、以 greedy 不带热词解码一次，非空文本作为一条 partial 提前发布。
  *
  * 正式 stream 不受影响：临时 stream 用完即释放，预览文本只走 partial，不进 final、
  * 声纹、vadBegin 或时长计数。每句最多发布一次预览；正式 stream 出现非空 partial、
@@ -121,6 +121,8 @@ internal class PartialPreview(
         val text = NativeGuard.run("preview.decode") {
             val s = recognizer.createStream()
             try {
+                // 预览只求早出字：native 对带此选项的单流用 greedy 解码、不挂热词（sherpa 补丁 0043）。
+                s.setOption(PREVIEW_GREEDY_OPTION, "1")
                 s.acceptWaveform(pcm, sampleRate)
                 s.acceptWaveform(FloatArray(sampleRate * TAIL_MS / 1000), sampleRate)
                 s.inputFinished()
@@ -156,6 +158,7 @@ internal class PartialPreview(
 
     companion object {
         private const val NO_TOKEN = -1L
+        private const val PREVIEW_GREEDY_OPTION = "amphion.preview_greedy"
         /** 历史环长度：VAD 约在开口后 0.3 s 判定，环里需包含开口前约 0.2 s 的音频。 */
         const val HISTORY_MS = 600
         /** VAD 判定后再等这么久才首次尝试：模型通常要听到约 0.4~0.5 s 语音才吐字。 */
