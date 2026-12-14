@@ -14,11 +14,11 @@
 
 - 三道真机门禁在包内 Diagnostics 签名 HAP 上运行（先安装并确认 versionCode 334）：按键对讲 12/12、机主换人 2/2、长会议角色分离 4/4 PASS。长会议内存结论为 **INCONCLUSIVE**（RSS +49.7 MiB）。
 - 公开 HAR：独立 API 23 编译 56 个文件 PASS，干净宿主编译 PASS，脱敏检查 PASS。
+- 包内 Demo 源码独立构建 PASS：从最终 ZIP 解出后用 CLT hvigor 构建成功；按客户做法在本地副本补签名配置和授权文件后，签名 HAP 真机安装、显示“默认中英模型已就绪”，2 条识别冒烟 PASS 且文本与回归候选一致。包内按设计不含授权和签名材料。
 - 与 main 基线同 Demo 对比：功能矩阵 19/19 和 finish 兼容 2/2 PASS。PTT 166 条错字率 14.24% → 13.53%；普通尾包中位 334 → 263 ms；PTT 尾包 p50 271 → 208 ms；CPU 下降。息屏 16 条 × 2 遍两包均 32/32 complete、文本一致，尾包差异在噪声内（灭屏后进程限于 CPU 0–5，绑核不生效）；首轮因卸载后麦克风权限丢失而冻结，补授权后重跑。详见 `docs/asr/REGRESSION_LATENCY_0.3.34_0.3.16.md`。
 
 ## 未完成
 
-- 包内 Demo 源码独立构建 INCONCLUSIVE：DevEco CLI release 构建三次都在 `ProcessCompiledResources` 之后挂起（含从最终 ZIP 重新解出的源码、清理残留 daemon 后），未产出 HAP。
 - 未从最终 ZIP 解包安装 Diagnostics HAP。
 - 低端机未测，是合入前阻断项。
 - 角色分离 DER 未重测；未做断网与流量观测；未对外发包或归档。

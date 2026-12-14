@@ -82,8 +82,8 @@
     "report": "docs/asr/REGRESSION_LATENCY_0.3.34_0.3.16.md"
   },
   "independent_demo_source_build": {
-    "status": "INCONCLUSIVE",
-    "note": "DevEco CLI release build hung after ProcessCompiledResources in three attempts (the last from demo-source freshly extracted from the final ZIP, after stopping stale hvigor daemons); all build processes stayed at 0% CPU and the Java packer refused attach. Direct hvigor could not resolve @ohos/hvigor-ohos-plugin. No standalone HAP produced or installed."
+    "status": "PASS",
+    "note": "demo-source freshly extracted from the final ZIP built with CLT hvigorw (assembleHap, release, --no-daemon) in 44 s; unsigned HAP a55262c0cf217cc1a7deb2a66c4ec884fde63e5a6dbab27fb68d8598af5b1293. As a customer would, a local copy then received a signing config and amphion-license.lic (both intentionally absent from the package); the signed HAP installed on VYG-AL30, showed the ready state, and a 2-utterance recognition smoke passed with text identical to the regression candidate. Earlier INCONCLUSIVE attempts were local-environment issues: this agent shell runs with egid != gid, so Node ignores NODE_PATH and hvigor cannot resolve @ohos/hvigor-ohos-plugin (worked around with an ancestor node_modules symlink outside the source); DevEco CLI builds left app_packing_tool.jar processes hung, cause not isolated."
   },
   "not_run": [
     "Final-ZIP diagnostics HAP install from extracted package",

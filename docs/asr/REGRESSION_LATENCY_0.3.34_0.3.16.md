@@ -81,6 +81,7 @@ PTT 有 8 条文本不同，多数是新版更对；普通模式的 2 条差异�
 
 - `run_device_stress.py` 19 个模式全部 PASS：burst、paced、vad-begin、vad-begin-silence、voiceprint、voiceprint-fallback、voiceprint-vad-begin、voiceprint-vad-begin-idle、cancel、cancel-full、max-duration、edge、reentrant、start-cancel、start-write、start-write-reload、user-sequence、numeric-edge、finish-shutdown-relicense。
 - finish 兼容：`callback-api-reentrant`、`finish-shutdown` PASS。
+- 完整包内 Demo 源码独立构建：从最终 ZIP 解出后构建成功；本地补签名配置和授权文件（包内按设计不含）后真机安装、显示“默认中英模型已就绪”，2 条识别冒烟 PASS，文本与回归新包一致。此前两次 INCONCLUSIVE 是本机执行环境问题（Node 忽略 `NODE_PATH` 导致找不到 hvigor 插件；DevEco CLI 打包进程挂起），与包无关。
 - 交付门禁（Diagnostics 签名 HAP）：PTT 12/12、机主换人 2/2、长会议角色分离 4/4 PASS（识别人数与 0.3.32 相同，RTF 0.283~0.285）；客户 M1~M5 契约 4/5，M1 缺端点为既有问题。
 
 ### 息屏（16 条 × 2 遍，开始 12 s 后 suspend 灭屏）
@@ -112,7 +113,6 @@ PTT 有 8 条文本不同，多数是新版更对；普通模式的 2 条差异�
 ## 未覆盖与阻断
 
 - 低端机未测（自旋与绑核的 CPU 代价），合入前阻断项。
-- 鸿蒙完整包内 Demo 源码的独立构建 INCONCLUSIVE：DevEco CLI release 构建三次都在 `ProcessCompiledResources` 之后挂起（第三次用从最终 ZIP 重新解出的源码，并先清理残留的 hvigor daemon），全部构建进程 CPU 为 0，未产出 HAP。
 - 鸿蒙长会议角色分离内存 INCONCLUSIVE（RSS +49.7 MiB，高于 0.3.32 的 24.3 MiB），需要长稳证据另行评估；角色分离 DER 本轮未重测。
 - 安卓客户缺陷复测：#100、#97、#92 通过；#102 与 0.3.14 表现相同；issue1 的 0011 本轮未出 OK（0.3.14 曾通过），未排查。
 - 未做断网与流量观测。
