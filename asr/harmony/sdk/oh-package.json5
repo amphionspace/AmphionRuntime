@@ -1,6 +1,6 @@
 {
   "name": "amphion_asr",
-  "version": "0.3.34",
+  "version": "0.3.35",
   "description": "Amphion core ASR SDK for HarmonyOS",
   "main": "Index.ets",
   "author": "Amphion",
