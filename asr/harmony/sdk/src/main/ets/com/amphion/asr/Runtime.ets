@@ -1,4 +1,5 @@
 import { ResultAudioTimeline } from './ResultAudioTimeline';
+import { PartialPreview } from './PartialPreview';
 import { asrCpuProvider, snapshotAsrScheduling } from './AsrSchedulingConfig';
 import {
   OfflinePunctuation,
@@ -1510,6 +1511,8 @@ export class AsrSession {
   private engineReadyMs: number = -1;
   private stoppedNotified: boolean = false;
   private stopNotificationPending: boolean = false;
+  /** 首字预览；未启用 VAD 或会话关闭预览时为 undefined。见 PartialPreview。 */
+  private partialPreview: PartialPreview | undefined = undefined;
   private pendingSpeakerFinals: PendingSpeakerFinal[] = [];
   private sessionConfig: SessionConfig;
   private runtimeLease: RuntimeSessionLease;
@@ -1554,6 +1557,11 @@ export class AsrSession {
     try {
       if (config.vad) {
         this.vad = this.createVad();
+        if (sessionConfig.partialPreview !== false) {
+          this.partialPreview = new PartialPreview(recognizer, ASR_SAMPLE_RATE_HZ, sessionId,
+            (token: number, text: string): void => this.publishPreview(token, text),
+            (): void => this.onPreviewSettled());
+        }
       }
       if (this.speakerVadEnabled) this.ensureSpeakerTurnSegmenterLoad();
       // Per session, not per load: a resident engine skips createEngine entirely,
@@ -1723,6 +1731,7 @@ export class AsrSession {
 
   private stopNow(): void {
     if (this.isInputTerminated()) return;
+    this.partialPreview?.stop();
     this.streamCallDepth += 1;
     try {
       this.agcIngress.flush((frame: ProcessedAudioFrame): void => {
@@ -1755,6 +1764,7 @@ export class AsrSession {
 
   private async stopNowAsync(): Promise<void> {
     if (this.isInputTerminated()) return;
+    this.partialPreview?.stop();
     this.streamCallDepth += 1;
     try {
       await this.agcIngress.flushAsync(async (frame: ProcessedAudioFrame): Promise<void> => {
@@ -2011,6 +2021,7 @@ export class AsrSession {
   isClosed(): boolean { return this.callbackGate.isClosed(); }
   close(): void {
     if (!this.callbackGate.close()) return;
+    this.partialPreview?.stop();
     this.speakerInferenceLane.invalidate();
     this.svDeferredQuietEnd = undefined;
     this.svInferenceLoopActive = false;
@@ -2230,6 +2241,8 @@ export class AsrSession {
       }
       return;
     }
+    // 正式 stream 已出字：本句预览到此为止，之后只发正式 partial。
+    if (!isFinal && r.text.length > 0) this.partialPreview?.stop();
     if (isFinal) {
       this.dispatchFinal(false, decodeDurationMs, isLastFinal);
       if (!this.callbackGate.isClosed()) this.finishUtterance(restartAfterFinal);
@@ -2251,6 +2264,7 @@ export class AsrSession {
 
   private dispatchFinal(endpointTriggered: boolean, decodeDurationMs: number,
     isLast: boolean = false, audioEndSample: number = this.publicSamplesFed): boolean {
+    this.partialPreview?.stop();
     const native = this.recognizer.getResult(this.stream);
     this.rememberSpeculativeTimestamps(native.timestamps);
     // Once vadBegin has conclusively expired without speech, inputFinished() may still expose a
@@ -2561,6 +2575,7 @@ export class AsrSession {
     if (this.callbackGate.isClosed() ||
       (!replay && this.initialSilenceTracker.hasTimedOut())) return;
     if (!replay) this.publicSamplesFed += rawSamples.length;
+    if (!replay) this.partialPreview?.observe(processedSamples);
     if (!replay) this.initialSilenceTracker.observeAcousticSamples(rawSamples);
     // 发布门禁（resolveFinal）要靠这里的窗证据判断"非空文本有没有独立于识别器的语音支撑"，
     // 与是否开机主识别无关：只在声纹开启时喂音频，会让普通转写场景的门禁因 processedWindows=0
@@ -2624,6 +2639,7 @@ export class AsrSession {
       this.vadSpeechActive = true;
       this.trailingSilenceMs = 0;
       this.vadEndpointRecheckSample = 0;
+      if (!replay && notifySpeechBegin && this.lastPartialText.length === 0) this.partialPreview?.start();
       if (!replay && notifySpeechBegin && !this.callbackGate.invoke((): void => {
         this.callback.onSpeechBegin?.();
       })) return;
@@ -2699,6 +2715,7 @@ export class AsrSession {
       }
     }
     if (!replay) this.publicSamplesFed += rawSamples.length;
+    if (!replay) this.partialPreview?.observe(processedSamples);
     if (!replay) this.initialSilenceTracker.observeAcousticSamples(rawSamples);
     // 发布门禁（resolveFinal）要靠这里的窗证据判断"非空文本有没有独立于识别器的语音支撑"，
     // 与是否开机主识别无关：只在声纹开启时喂音频，会让普通转写场景的门禁因 processedWindows=0
@@ -2821,6 +2838,7 @@ export class AsrSession {
       this.vadSpeechActive = true;
       this.trailingSilenceMs = 0;
       this.vadEndpointRecheckSample = 0;
+      if (!replay && notifySpeechBegin && this.lastPartialText.length === 0) this.partialPreview?.start();
       if (!replay && notifySpeechBegin && !this.callbackGate.invoke((): void => {
         this.callback.onSpeechBegin?.();
       })) return advance;
@@ -3114,6 +3132,7 @@ export class AsrSession {
   // encoder cache can keep later real speech tokenless. Rule3 continuation uses the dedicated
   // native checkpoint above and never enters this generic reset path.
   private finishUtterance(restart: boolean, reason: string = 'final'): void {
+    this.partialPreview?.stop();
     if (!restart) {
       if (!this.callbackGate.isClosed()) this.recognizer.reset(this.stream);
       this.streamStartSample = this.publicSamplesFed;
@@ -4657,9 +4676,35 @@ export class AsrSession {
     return this.callbackGate.isClosed() || this.stoppedNotified || this.stopNotificationPending;
   }
 
+  /** 复核预览仍属于当前句、会话未收尾且正式 stream 尚未出字，才作为 partial 发布。 */
+  private publishPreview(token: number, text: string): void {
+    const preview = this.partialPreview;
+    if (preview === undefined || this.isInputTerminated() || !preview.isCurrent(token) ||
+      this.lastPartialText.length > 0) return;
+    preview.stop();
+    Logger.metric(`kind=PREVIEW action=publish sessionId=${this.sessionId} chars=${text.length}`);
+    const result = new AsrResult();
+    result.text = text;
+    if (this.firstPartialLatencyMs < 0 && this.firstPcmMs >= 0) {
+      this.firstPartialLatencyMs = Date.now() - this.firstPcmMs;
+    }
+    if (!this.callbackGate.invoke((): void => { this.callback.onPartial?.(result.text); })) return;
+    this.callbackGate.invoke((): void => { this.callback.onPartialResult?.(result); });
+  }
+
+  private onPreviewSettled(): void {
+    if (this.stopNotificationPending && !this.callbackGate.isClosed() &&
+      this.pendingSpeakerFinals.length === 0) {
+      this.stopNotificationPending = false;
+      this.notifyStopped();
+    }
+    this.releaseStreamIfClosed();
+  }
+
   private notifyStopped(): void {
     if (this.stoppedNotified) return;
-    if (this.pendingSpeakerFinals.length > 0) {
+    // 预览解码仍在用 recognizer 上的一条临时 stream：落定后再通知停止，complete 时 liveStreams 才归零。
+    if (this.pendingSpeakerFinals.length > 0 || (this.partialPreview?.pending() ?? 0) > 0) {
       this.stopNotificationPending = true;
       return;
     }
@@ -4670,6 +4715,7 @@ export class AsrSession {
   private releaseStreamIfClosed(): void {
     if (!this.callbackGate.isClosed() || this.streamCallDepth > 0 ||
       this.speakerInferenceLane.pending() > 0 || this.svPrefixPreparationPending > 0 ||
+      (this.partialPreview?.pending() ?? 0) > 0 ||
       this.svSpeculativeScorePending > 0 || this.streamReleased) return;
     if (!this.runtimeLease.releaseAfterClose((): void => {
       this.stream.close();

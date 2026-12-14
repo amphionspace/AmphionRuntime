@@ -15,12 +15,15 @@ package com.amphion.asr
  * @property initialSilenceTimeoutMs 首次检测到语音前允许的静音时长；null 或 0 = 禁用
  * @property initialSilenceConfirmationGraceMs 初始等待窗内存在声学活动但 VAD/ASR 尚未确认时，
  *   允许的一次性有界确认窗口；仅配置 target speaker 时生效，并钳制到其 minSegSec；null 或 0 = 不延长
+ * @property partialPreview 首字预览：VAD 判定开口后用同一识别模型提前解码一次，把非空文本作为
+ *   partial 先发布，正式 partial 到来后被替换；不影响 final。null 或 true = 开启（需启用 VAD），false = 关闭
  */
 public data class SessionConfig(
     public val endpointSilenceMs: Int? = null,
     public val speakerVad: SpeakerVadConfig? = null,
     public val initialSilenceTimeoutMs: Int? = null,
     public val initialSilenceConfirmationGraceMs: Int? = null,
+    public val partialPreview: Boolean? = null,
 ) {
     init {
         require(endpointSilenceMs == null || endpointSilenceMs >= 0) {

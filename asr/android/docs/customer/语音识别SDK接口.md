@@ -154,6 +154,7 @@ SDK 会自动进行保守的 WebRTC AGC2 输入电平归一化，调用方无需
 | `recognizerMode` | `String` | engine 配置；否则普通调用为 `short`、continuous 为 `long` | 会话级覆盖：`short` 使用 `endpointMaxUtteranceMs`，`long` 只按自然静音或 `finish` 分段；显式值优先，长转写和会议仍建议显式设置 `long` |
 | `vadBegin` | `Number/String` | 未启用 | 首次检测到语音前的静音超时，范围 500 到 10000 ms；仅显式传入时启用 |
 | `enablePartialResult` | `Boolean` | `true` | 是否回调中间结果 |
+| `enablePartialPreview` | `Boolean` | `true` | 首字预览：检测到开口后先用同一识别模型提前解码一次，出字即作为中间结果（`isFinal=false`）回调，随后被正式中间结果替换；预览文字可能与最终结果不同，不影响句末结果；仅在 `enablePartialResult=true` 时生效 |
 | `enablePoliceEnhancement` | `Boolean` | `true` | 是否对 final 文本执行警务术语、车牌和派出所归一化；`false` 返回原始 ASR 文本 |
 | `maxAudioDuration` | `Number/String` | 未启用 | 单会话最长音频毫秒数；仅显式传入正有限值时启用，上限 28800000；达到上限后正常自动结束 |
 | `enableContinuousRecognition` | `Boolean` | `false` | 设为 `true` 时保持同一个模型会话、禁用 `maxAudioDuration` 自动结束；未显式传 `recognizerMode` 时同时使用 `long`。显式 short/long 优先，仅布尔值 `true` 生效 |

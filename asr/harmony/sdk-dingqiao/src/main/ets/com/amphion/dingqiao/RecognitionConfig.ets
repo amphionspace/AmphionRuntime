@@ -252,5 +252,8 @@ export function buildSessionConfig(params: StartParams, withTargetSpeaker: boole
     config.initialSilenceConfirmationGraceMs = Math.round(targetSpeakerDefaults.minSegSec * 1000);
   }
   if (withTargetSpeaker) config.speakerVad = buildSpeakerVadConfig(params.extraParams);
+  // 首字预览默认开启；调用方关闭中间结果时预览没有出口，一并不跑以省电（与安卓一致）。
+  config.partialPreview = params.extraParams['enablePartialResult'] !== false &&
+    params.extraParams['enablePartialPreview'] !== false;
   return config;
 }

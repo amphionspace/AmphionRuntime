@@ -52,6 +52,16 @@ internal class SessionImpl(
     private val decoderThread = HandlerThread("asr-decode-$sessionId").apply { start() }
     private val decoderHandler = Handler(decoderThread.looper)
 
+    /** 首字预览；未启用 VAD 或会话关闭预览时为 null。见 [PartialPreview]。 */
+    private val partialPreview: PartialPreview? =
+        if (vad != null && sessionConfig?.partialPreview != false) {
+            PartialPreview(recognizer, sampleRate, sessionId) { token, text ->
+                decoderHandler.post { publishPreview(token, text) }
+            }
+        } else {
+            null
+        }
+
     private val callbackThread = HandlerThread("asr-callback-$sessionId").apply { start() }
     private val callbackHandler = Handler(callbackThread.looper)
     private val finalCallbackOrderGate = FinalCallbackOrderGate()
@@ -460,6 +470,7 @@ internal class SessionImpl(
         decoderSubmissionFence.submitStop {
             stopped.set(true)
             decoderHandler.post {
+                partialPreview?.stop()
                 val agcOk = agcIngress.flush("agc.flush(stop)", ::feedAndDecode)
                 if (agcOk && resumeEncoderFromIdle("stop")) {
                     maybeCommitFinishDeparture()
@@ -502,6 +513,7 @@ internal class SessionImpl(
         pcmSubmissionLimiter.stopAccepting()
         val closing = decoderSubmissionFence.submitClose {
             closed.set(true)
+            partialPreview?.close()
             decoderHandler.removeCallbacksAndMessages(null)
             decoderHandler.post {
                 NativeGuard.runQuietly("stream.release") { stream.release() }
@@ -561,8 +573,12 @@ internal class SessionImpl(
      */
     internal fun awaitDecoderQuit(timeoutMs: Long): Boolean {
         return try {
+            val deadline = System.nanoTime() + timeoutMs * 1_000_000L
             decoderThread.join(timeoutMs)
-            !decoderThread.isAlive
+            // 预览线程也会调用 recognizer：engine 释放 native 前必须同样等它退出。
+            val previewLeftMs = ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L)
+            val previewQuit = partialPreview?.awaitQuit(previewLeftMs) ?: true
+            !decoderThread.isAlive && previewQuit
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             false
@@ -695,6 +711,7 @@ internal class SessionImpl(
         if (!replay) {
             publicSamplesFed += processedSamples.size
             stablePrefixSamples += processedSamples.size
+            partialPreview?.observe(processedSamples)
         }
 
         // 发布门禁（resolveFinal）要靠这里的窗证据判断"非空文本有没有独立于识别器的语音支撑"，
@@ -775,6 +792,7 @@ internal class SessionImpl(
                     vadSpeechActive = true
                     Logger.d("session $sessionId VAD speech onset")
                     postSpeechBeginIfNeeded()
+                    if (!replay && lastPartialText.isEmpty()) partialPreview?.start()
                 }
                 initialSpeechDetected = true
                 trailingSilenceMs = 0
@@ -1023,9 +1041,13 @@ internal class SessionImpl(
                 postFinalToProcessor(finalResult)
             }
             if (restartAfterFinal) restartStreamAfterUtterance(r) else lastPartialText = ""
-        } else if (r.text != lastPartialText) {
-            lastPartialText = r.text
-            postPartial(toAsrResult(r))
+        } else {
+            // 正式 stream 已出字：本句预览到此为止，之后只发正式 partial。
+            if (r.text.isNotEmpty()) partialPreview?.stop()
+            if (r.text != lastPartialText) {
+                lastPartialText = r.text
+                postPartial(toAsrResult(r))
+            }
         }
         return hasEvidence
     }
@@ -2002,6 +2024,15 @@ internal class SessionImpl(
 
     // -------- callback dispatch --------
 
+    /** decoder 线程：复核预览仍属于当前句且正式 stream 尚未出字，才作为 partial 发布。 */
+    private fun publishPreview(token: Long, text: String) {
+        val preview = partialPreview ?: return
+        if (closed.get() || stopped.get() || !preview.isCurrent(token) || lastPartialText.isNotEmpty()) return
+        preview.stop()
+        Logger.metric("kind=PREVIEW action=publish sessionId=$sessionId chars=${text.length}")
+        postPartial(AsrResult(text = text))
+    }
+
     private fun postPartial(result: AsrResult) {
         // Speaker VAD only corrects committed finals. Partials remain speculative; the public
         // adapter still applies the caller's enablePartialResult setting at delivery time.
@@ -2016,6 +2047,7 @@ internal class SessionImpl(
      * 如果 ITN / 标点都没启用，PostProcessor 的处理是 no-op，链路一致但不增加耗时。
      */
     private fun postFinalToProcessor(raw: AsrResult, endSample: Long = publicSamplesFed) {
+        partialPreview?.stop()
         ResultAudioTimeline.record(raw, endSample)
         finalCallbackOrderGate.onFinalQueued()
         postProcessor.postFinal(raw)
@@ -2048,6 +2080,7 @@ internal class SessionImpl(
     }
 
     private fun postEndpoint() {
+        partialPreview?.stop()
         speechBoundarySignals.endpoint()
         callbackHandler.post {
             safeCallback { callback.onEndpoint() }

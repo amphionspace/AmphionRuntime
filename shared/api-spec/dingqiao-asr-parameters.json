@@ -87,6 +87,7 @@
         "rounding": "nearest_integer"
       },
       "enablePartialResult": {"types": ["boolean"], "default": true},
+      "enablePartialPreview": {"types": ["boolean"], "default": true},
       "enablePoliceEnhancement": {"types": ["boolean"], "default": true},
       "maxAudioDuration": {
         "types": ["number", "numeric_string"],
