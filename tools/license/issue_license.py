@@ -97,6 +97,7 @@ def create_license_envelope(
     application_binding_mode: str = "",
     application_ids: Sequence[str] = (),
     bundle_names: Sequence[str] = (),
+    asr_only_device_ids: Sequence[str] = (),
 ) -> Tuple[Dict[str, str], Dict[str, Any], bytes]:
     """Create a signed license envelope without writing plaintext device IDs."""
     normalized_features = _parse_features(",".join(features))
@@ -138,9 +139,13 @@ def create_license_envelope(
         "maintenanceUntil": maintenance_until,
         "sdkMajor": sdk_major,
     }
-    payload_bytes = json.dumps(
-        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
-    ).encode("utf-8")
+    if asr_only_device_ids:
+        # An empty legacy list means unrestricted access. Never sign it for mixed grants.
+        base = [_normalize_device_id(sn) for sn in device_ids]
+        extra = [_normalize_device_id(sn) for sn in asr_only_device_ids]
+        if (normalized_features != ["ASR", "TTS"] or not base or not all(base + extra)
+                or len(set(base + extra)) != len(base) + len(extra)):
+            raise ValueError("mixed grants require distinct nonempty dual and ASR-only sets")
     priv = serialization.load_pem_private_key(
         private_key_path.read_bytes(),
         password=password.encode("utf-8") if password else None,
@@ -149,12 +154,24 @@ def create_license_envelope(
         raise ValueError("private key must be an EC key")
     if not isinstance(priv.curve, ec.SECP256R1):
         raise ValueError("private key must use ECDSA P-256")
-    signature = priv.sign(payload_bytes, ec.ECDSA(hashes.SHA256()))
-    envelope = {
-        "payload_b64": base64.b64encode(payload_bytes).decode("ascii"),
-        "alg": "SHA256withECDSA",
-        "sig_b64": base64.b64encode(signature).decode("ascii"),
-    }
+
+    def sign(claims: Dict[str, Any]) -> Tuple[Dict[str, str], bytes]:
+        data = json.dumps(claims, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        signature = priv.sign(data, ec.ECDSA(hashes.SHA256()))
+        return {
+            "payload_b64": base64.b64encode(data).decode("ascii"),
+            "alg": "SHA256withECDSA",
+            "sig_b64": base64.b64encode(signature).decode("ascii"),
+        }, data
+
+    if asr_only_device_ids:
+        # Old SDKs see only the old devices. The ASR-only grant is itself a standard
+        # signed envelope so an offline installer can pass it unchanged to the SDK.
+        supplemental = dict(payload, licenseId=license_id + "-ASR", features=["ASR"],
+                            authorizedDeviceHashes=_device_hashes(asr_only_device_ids, device_id_salt_id))
+        payload["deviceGrantMode"] = "dual-base-asr-supplement-v1"
+        payload["asrOnlyGrant"], _ = sign(supplemental)
+    envelope, payload_bytes = sign(payload)
     return envelope, payload, payload_bytes
 
 

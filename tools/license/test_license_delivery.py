@@ -594,6 +594,78 @@ class LicenseDeliveryCliTest(unittest.TestCase):
         self.assertNotEqual(0, issue_without_previous.returncode)
         self.assertIn("previous", issue_without_previous.stderr)
 
+    def test_signed_asr_supplement_is_disjoint_and_bound_to_previous_snapshot(self) -> None:
+        import license_delivery as ld
+        from select_license import select_grant
+
+        repo = self.create_signing_repo(trust_set=True)
+        previous = self.input_dir / "base.csv"
+        previous.write_text("SN\nOLD-001\nOLD-002\n", encoding="utf-8")
+        req = self.write_request(previous.name, hashlib.sha256(previous.read_bytes()).hexdigest())
+        prior = self.root / "base.json"
+        prior.write_bytes(req.read_bytes())
+        source = self.input_dir / "current.csv"
+        source.write_text("SN\n OLD-001 \nold-002\nADD-003\n", encoding="utf-8")
+        req = self.write_request(source.name, hashlib.sha256(source.read_bytes()).hexdigest())
+        obj = json.loads(req.read_bytes())
+        obj["previousLicenseId"] = obj["licenseId"]
+        obj["licenseId"] = "LIC-GROUPS"
+        obj["policy"]["newDeviceFeatures"] = ["ASR"]
+        req.write_text(json.dumps(obj), encoding="utf-8")
+        plan = self.root / "plan.json"
+        inputs = ["--request", str(req), "--input-dir", str(self.input_dir),
+                  "--previous-request", str(prior), "--previous-input-dir", str(self.input_dir)]
+        result = self.run_cli("plan", *inputs, "--out", str(plan))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({"ASR": 3, "TTS": 2}, json.loads(plan.read_bytes())["snSummary"]["featureCounts"])
+        common = [*inputs, "--repo", str(repo), "--operator", "test", "--plan", str(plan)]
+        issue = ["issue", *common, "--out-dir", str(self.root)]
+        self.assertIn("unacknowledged", self.run_cli(*issue).stderr)
+        issue += ["--acknowledge", "MIXED_GRANT_SELECTION_REQUIRED"]
+        result = self.run_cli(*issue)
+        self.assertEqual(0, result.returncode, result.stderr)
+        path = self.root / (obj["deliveryId"] + ".zip")
+        result = self.run_cli("verify", *common, "--zip", str(path), "--out-prefix", str(path))
+        self.assertEqual(0, result.returncode, result.stderr)
+        with zipfile.ZipFile(path) as z:
+            self.assertEqual(1, sum(n.endswith(".lic") for n in z.namelist()))
+            raw = z.read(obj["deliveryId"] + "/amphion-license.lic")
+        keys = sorted(ld._embedded_public_keys(repo)["harmonyAsr"])
+        for sn, features in [("OLD-001", ["ASR", "TTS"]), ("old-002", ["ASR", "TTS"]), (" ADD-003 ", ["ASR"])]:
+            grant = json.loads(select_grant(raw, sn, repo))
+            c, _ = ld.open_signed_grant(grant, keys)
+            self.assertEqual(features, c["features"])
+            self.assertIn(ld._expected_authorized_hashes([sn.strip().upper()]).pop(), c["authorizedDeviceHashes"])
+        for sn in ("", "NONMEMBER"):
+            with self.assertRaises(ld.LicenseDeliveryError):
+                select_grant(raw, sn, repo)
+        env = json.loads(raw)
+        base, _ = ld.open_signed_grant(env, keys)
+        self.assertTrue(ld._expected_authorized_hashes(["ADD-003"]).isdisjoint(base["authorizedDeviceHashes"]))
+        with self.assertRaises(ld.LicenseDeliveryError):
+            ld._check_mixed_sets(base, keys, ["OLD-001", "OLD-002", "ADD-003"], ["OLD-001"])
+        with self.assertRaises(ld.LicenseDeliveryError):
+            ld.mixed_hash_sets(dict(base, authorizedDeviceHashes=[]), keys)
+        with self.assertRaises(ld.LicenseDeliveryError):
+            ld.mixed_hash_sets(dict(base, authorizedDeviceHashes=list(ld._expected_authorized_hashes(["ADD-003"]))), keys)
+        with self.assertRaises(ld.LicenseDeliveryError):
+            ld.mixed_hash_sets(dict(base, licenseId="OTHER"), keys)
+        base["asrOnlyGrant"]["sig_b64"] = env["sig_b64"]
+        with self.assertRaises(ld.LicenseDeliveryError):
+            ld.mixed_hash_sets(base, keys)
+        env["payload_b64"] = base64.b64encode(json.dumps(base).encode()).decode()
+        with self.assertRaises(ld.LicenseDeliveryError):
+            select_grant(json.dumps(env).encode(), "ADD-003", repo)
+        # Swapping members without changing counts must still invalidate the previous plan.
+        previous.write_text("SN\nOLD-001\nADD-003\n", encoding="utf-8")
+        prior_req = json.loads(prior.read_bytes())
+        prior_req["sources"][0]["sha256"] = hashlib.sha256(previous.read_bytes()).hexdigest()
+        prior.write_text(json.dumps(prior_req), encoding="utf-8")
+        self.assertIn("approved plan", self.run_cli(*issue).stderr)
+        obj["policy"]["newDeviceFeatures"] = ["TTS"]
+        req.write_text(json.dumps(obj), encoding="utf-8")
+        self.assertIn("ASR-only", self.run_cli("plan", *inputs, "--out", str(plan)).stderr)
+
     def test_issue_creates_customer_zip_without_plaintext_sn(self) -> None:
         source = self.input_dir / "devices.csv"
         source.write_text(
