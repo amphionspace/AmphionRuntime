@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "product": "asr",
+  "platform": "android",
+  "version": "0.3.17",
+  "source_commit": "451d0ff59f5dc56d5132d69e7ddfe7be55cadc04",
+  "source_commit_scope": "安卓包在 451d0ff5 构建。回归载体在 50ead3a6 之后、版本与文档提交之前用相同运行代码构建（JNI 与本包逐字节一致，sha256 936dd6a2…）；其后提交只改版本号、文档与 iOS 参数登记。",
+  "branch": "feat/asr-partial-preview",
+  "published": false,
+  "status": "UNPUBLISHED",
+  "supersedes": "0.3.16（8ccf143e，未对外发出，内容并入本版）",
+  "artifact": "Amphion-Android-ASR-Complete-0.3.17.zip",
+  "size_bytes": 2335216727,
+  "sha256": "925c298f98959cfec959028dfe22c5c393c443b99aa805535d89c04059692d68",
+  "complete_package": "五目录，97 个文件（含校验清单）；docs/ 含接入、接口、升级、变更日志、构建身份与逐文件校验；unzip -t 与逐文件 SHA-256 校验通过。",
+  "release_subpackage_sha256": "be8ecaaa2b3a3728332dfed757c1e530795a90a78babafd2fb9549489656a142",
+  "release_aar_sha256": "8da2962566fa5bc6fdeda59a636cfaa1218b42adb78bef04656099ee0c29b1b3",
+  "release_demo_apk_sha256": "9e81e1c3df7ddef5c27e033317cefc1946835760c43f202cbf2e8fe96f775110",
+  "diagnostics_aar_sha256": "c4c05f25a97145fba65b740df3e01c2b24b662a6ff6363ad0f6b033853ad53ce",
+  "diagnostics_demo_apk_sha256": "5ccbb32558a1cccd52bc04e02154a6054490ab2e0c0ad92b9944de7f663c745e",
+  "native_identity": "Release AAR、Release Demo、Diagnostics AAR 与包内源码重编 APK 中 libsherpa-onnx-jni.so 均含补丁 0043；jniLibs、回归 APK 与独立重编 APK 的 JNI 逐字节一致（sha256 936dd6a20180438f…）。",
+  "release_zip_e2e": "PASS（第二次）：静态条目、APK 签名、真机安装与“模型已就绪”。第一次因测试机停在锁屏，界面抓到锁屏而 FAIL，日志保留为 a2-zip-e2e.attempt1-keyguard.log。",
+  "independent_demo_source_build": "PASS：只解出完整包 demo-source，Release 重编 72 s，真机安装后显示“模型已就绪 · 点击开始识别”，JNI 与包内一致。",
+  "independently_built_apk_sha256": "312cddeb6590c26630e09d3bbf95ee2855b24dfb3fc964e41d0d77d1f7f8a240",
+  "customer_bug_retest": {
+    "commit": "451d0ff59f5dc56d5132d69e7ddfe7be55cadc04",
+    "pass": [
+      "#100 speakerVad=false",
+      "#100 speakerVad=true",
+      "#97",
+      "#92",
+      "12-02 机主截尾 0011/0016/0017"
+    ],
+    "fail_same_as_0.3.16": [
+      "#102 speakerVad=false/true：非机主发言泄漏 1 段（声纹模型边界）"
+    ],
+    "final_text_vs_0.3.16": "6 组客户录音 final 文本与 0.3.16 逐字相同"
+  },
+  "preview_regression": "首字（80 条，相对开口中位）1126→653 ms，P90 1722→810 ms，700 ms 内 0→82%；SPEECH_BEGIN 中位约 360 ms；final 80/80 一致；CPU 89.9%→105.0%（beam 版预览 698 ms / 108.6%）。",
+  "final_regression": "基线 0.3.16 同设备：亮屏普通首个 partial 1674→1226 ms、尾包中位 241→272 ms；机主 1686→1224 ms、尾包 536→580 ms；final 64/64 一致；息屏尾包中位 649→686 ms、final 6/6 一致、CPU 持平；#98 压测 5/5（尾包均值 474→547 ms，CPU 1.13→1.44 核）；仪器化 15 类失败用例与 0.3.15/0.3.16 逐条同名。",
+  "power": "166 条指令循环实时 15 分钟、起始温度一致：CPU 93.5%→111.7%，前壳/后壳/电池温升 +2.0/+1.5/+1.0 → +3.9/+3.4/+3.5 °C，SoC 峰值 65.0→77.7 °C。",
+  "report": "docs/asr/REGRESSION_LATENCY_0.3.35_0.3.17.md",
+  "not_run": [
+    "Diagnostics device install",
+    "low-end device (EC521S) CPU/thermal and backlog behaviour (merge blocker)",
+    "runtime disconnected-network/traffic observation",
+    "release/publish/remote archive"
+  ],
+  "unpublished_reason": "仅完成组包、静态校验、真机冒烟、包内源码独立构建与上述回归；低端机未测（合入阻断项）；未对外发布或归档。",
+  "baseline": "客户实际收货的最近仓库凭据为 0.3.12；0.3.14～0.3.16 为未发出的候选，内容随本版一并交付。",
+  "evidence_base": "同版本/构建提交标准暂存目录的 acceptance/ 与 scratch/；回归原始数据在 ~/amphion-evidence/20261212-latency-exp/aregress-greedy 与 20261213-preview-power。"
+}

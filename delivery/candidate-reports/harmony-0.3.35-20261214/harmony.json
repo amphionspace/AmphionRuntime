@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "product": "asr",
+  "platform": "harmony",
+  "version": "0.3.35",
+  "source_commit": "188f8ea8b33447669bffdbbf980461b28dbdd086",
+  "source_commit_scope": "鸿蒙包在 188f8ea8 构建。其后 451d0ff5 只改安卓客户文档，不进入鸿蒙编译。",
+  "branch": "feat/asr-partial-preview",
+  "published": false,
+  "status": "UNPUBLISHED",
+  "supersedes": "0.3.34（8bb2fb0d，未对外发出，内容并入本版）",
+  "artifact": "Amphion-Harmony-ASR-Complete-0.3.35.zip",
+  "size_bytes": 1950197243,
+  "sha256": "4f6d891302bc5fca8e35334a2ae4115f477286bb17be7cee5e2748dfd91ef06e",
+  "real_build_date": "2026-12-14",
+  "qualification_scope": "Local complete candidate: no official-release approval or remote archive.",
+  "changes": [
+    "First-token preview: after VAD onset a disposable stream on the same recognizer decodes the buffered audio greedily without hotwords (sherpa patch 0043) and publishes the first non-empty text as a partial; finals unchanged; start param enablePartialPreview defaults to true",
+    "finish waits for an in-flight preview stream before the last final so complete never leaves a native stream",
+    "Includes all 0.3.34 changes (ORT 1.24.3, performance-core pinning, original .onnx Sortformer set)"
+  ],
+  "complete_package": {
+    "files": 81,
+    "layout_crc": "PASS",
+    "directories": [
+      "release-sdk",
+      "diagnostics-sdk",
+      "diagnostics-demo",
+      "demo-source",
+      "docs"
+    ]
+  },
+  "release_sdk": {
+    "artifact": "amphion-harmony-asr-sdk-v0.3.35-20261214.zip",
+    "size_bytes": 393110018,
+    "sha256": "e4c88e01dd68ded786da2013759473300bedc9dc4afdee35bbb70252354f59d5",
+    "packaged_public_har_sha256": "2b1ef3665f5b2f7bb461761729245b38471f4fa84564bafd1f45e4f5e14c29ad",
+    "api23_status": "PASS",
+    "api23_compiled_ts_files": 56,
+    "redaction": "PASS",
+    "checksums_and_crc": "PASS",
+    "consumer_compile": "PASS"
+  },
+  "diagnostics_sdk": {
+    "artifact": "Amphion-ASR-Diagnostics-SDK.zip",
+    "bytes": 777978698,
+    "sha256": "568a8ae1421c50a771a4534af9f391e4b1162c0f99adcfee76aa8c7f6e4f2058",
+    "packaged_signed_hap_sha256": "4c461c863f1fcd242769d9008cfb518082e78cf2e97beca46f6e846658b540a1",
+    "device_evidence_bound_to_packaged_hap": true
+  },
+  "device_gates": {
+    "customer-ptt": {
+      "requested": 12,
+      "completed": 12,
+      "gate_status": "PASS",
+      "memory_status": "PASS",
+      "raw_report_sha256": "8c08b9a58a7d5f3068becb322dde916fb028293332e15c26f191b0a538c93bba"
+    },
+    "speaker-vad-turn": {
+      "requested": 2,
+      "completed": 2,
+      "gate_status": "PASS",
+      "memory_status": "PASS",
+      "raw_report_sha256": "5792d0562f0512ce240254ae62e37143f2ba21488ac3a275a12899f52a5cf109"
+    },
+    "diarization-windows": {
+      "requested": 4,
+      "completed": 4,
+      "gate_status": "PASS",
+      "memory_status": "INCONCLUSIVE",
+      "speaker_counts": "1/4/4/4",
+      "raw_report_sha256": "320217b55a54f8f3a275b54dc8049e6ec611a6928e292f892fd17e6ccfa9aa48"
+    }
+  },
+  "customer_m1_m5": "4/5, M1 missing endpoint as in 0.3.32/0.3.34; per-case final counts and chars identical to 0.3.34",
+  "pre_freeze_attempts": "e39b1f64 stage: gates PASS, release SDK zip rejected (CHANGELOG lacked delivery boundary); refrozen at 188f8ea8 and all steps rerun.",
+  "regression": {
+    "baseline": "0.3.34 (8bb2fb0d) in the same demo, release-signed, same device back to back",
+    "candidate_hap_sha256": "c68df785a34cd0d2b55b902a1f4c53573c6bfeb9ff75e58d820d3fb34173cc01",
+    "candidate_hap_scope": "built from the 188f8ea8 runtime code before the docs-only commits",
+    "functional_modes": "19/19 PASS",
+    "finish_compat": "callback-api-reentrant PASS, finish-shutdown PASS",
+    "latency": "first text from onset median normal 1154->684 ms, owner 1204->686 ms; SPEECH_BEGIN 308->314 ms; normal tail mean 286->286 ms; PTT tail p50 204->216 ms",
+    "cpu": "normal 95%->110%, owner 184%->205%, PTT 97%->139%",
+    "accuracy": "finals identical normal 32/32, owner 30/30; PTT 166 CER 13.53% / exact 74.1% unchanged",
+    "screen_off": "base 4/4 PASS; preview 3/4 PASS: one pass FAILED with a device-wide backlog (5 cycles 3-13 s tail, 2 never completed, thermal level 1 logged), two cool-device rechecks PASS with tail and text equal to base; recorded as an unreproduced risk",
+    "first_round_defect": "beam preview build: PTT 2/166 left native streams at complete; fixed by waiting for the preview to settle in finish (78812347)",
+    "report": "docs/asr/REGRESSION_LATENCY_0.3.35_0.3.17.md"
+  },
+  "not_run": [
+    "low-end device CPU/thermal and backlog behaviour (merge blocker)",
+    "diarization DER re-measurement and long-run memory",
+    "runtime disconnected-network/traffic observation",
+    "release/publish/remote archive"
+  ],
+  "previously_verified_customer_receipt": "0.3.30; 0.3.31~0.3.34 were candidates and were not sent.",
+  "independent_demo_source_build": {
+    "status": "PASS",
+    "note": "demo-source extracted from the final 0.3.35 ZIP built with CLT hvigorw (unsigned HAP 36eccb12…11b1); a local copy then received the signing config and amphion-license.lic (intentionally absent from the package); signed HAP 79c15a29…950b installed, showed the ready state, and a 2-utterance recognition smoke passed with text identical to the regression build and 0 native streams left."
+  }
+}
