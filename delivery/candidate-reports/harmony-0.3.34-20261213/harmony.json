@@ -78,7 +78,7 @@
     "finish_compat": "callback-api-reentrant PASS, finish-shutdown PASS",
     "latency": "normal tail median 334->263 ms, first packet 1621->1572 ms, CPU 104%->97%; owner first packet 1621->1578 ms; PTT 166 tail p50 271->208 ms",
     "accuracy": "PTT 166 CER 14.24%->13.53%, exact 73.5%->74.1%; normal text 30/32 identical, owner 30/30",
-    "screen_off": "INCONCLUSIVE: all 4 runs (base and candidate alike) froze after the first cycle when the system revoked the background audio task; a rerun without uninstall (install -r only) reproduced the revocation on the baseline ~71 s after the continuous task started, so the remaining 3 reruns were cancelled; 12-12 valid run on the same runtime showed no regression",
+    "screen_off": "PASS (no gain, no regression): 16 cycles x 2 passes each, 32/32 complete for both; tail median/mean 836/883 -> 878/900 ms (paired mean +16 ms, sd 79, within run-to-run noise sd 78~111), CPU 150% -> 151%, text 32/32 identical; process confined to CPU 0-5 while screen off. First 4 passes were INCONCLUSIVE because uninstall reset the demo microphone permission (MIC_HOLD capture error -> background audio task revoked); rerun after atm grant with install -r only",
     "report": "docs/asr/REGRESSION_LATENCY_0.3.34_0.3.16.md"
   },
   "independent_demo_source_build": {
