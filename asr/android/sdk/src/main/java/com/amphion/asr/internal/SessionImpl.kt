@@ -1042,8 +1042,8 @@ internal class SessionImpl(
             }
             if (restartAfterFinal) restartStreamAfterUtterance(r) else lastPartialText = ""
         } else {
-            // 正式 stream 已出字：本句预览到此为止，之后只发正式 partial。
-            if (r.text.isNotEmpty()) partialPreview?.stop()
+            // 正式 stream 已出字：本会话的首字已有，预览到此为止，之后只发正式 partial。
+            if (r.text.isNotEmpty()) partialPreview?.finishForSession()
             if (r.text != lastPartialText) {
                 lastPartialText = r.text
                 postPartial(toAsrResult(r))
@@ -2028,7 +2028,7 @@ internal class SessionImpl(
     private fun publishPreview(token: Long, text: String) {
         val preview = partialPreview ?: return
         if (closed.get() || stopped.get() || !preview.isCurrent(token) || lastPartialText.isNotEmpty()) return
-        preview.stop()
+        preview.finishForSession()
         Logger.metric("kind=PREVIEW action=publish sessionId=$sessionId chars=${text.length}")
         postPartial(AsrResult(text = text))
     }
@@ -2047,7 +2047,7 @@ internal class SessionImpl(
      * 如果 ITN / 标点都没启用，PostProcessor 的处理是 no-op，链路一致但不增加耗时。
      */
     private fun postFinalToProcessor(raw: AsrResult, endSample: Long = publicSamplesFed) {
-        partialPreview?.stop()
+        if (raw.text.isNotEmpty()) partialPreview?.finishForSession() else partialPreview?.stop()
         ResultAudioTimeline.record(raw, endSample)
         finalCallbackOrderGate.onFinalQueued()
         postProcessor.postFinal(raw)

@@ -1,0 +1,50 @@
+From 469afc28d0277e53b11996d2a980bd5bb4ff1425 Mon Sep 17 00:00:00 2001
+From: xiaomin <3303590631@qq.com>
+Date: Mon, 14 Dec 2026 04:06:28 -0800
+Subject: [PATCH] perf(asr): let a preview stream decode with its own blank
+ penalty
+
+A stream marked amphion.preview_greedy=1 may also set
+amphion.preview_blank_penalty to a positive float; its single-stream greedy
+decoding then subtracts that penalty from the blank logit, so a first-token
+preview emits from very little audio. Regular streams are unchanged.
+---
+ .../csrc/online-recognizer-transducer-impl.h      | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/sherpa-onnx/csrc/online-recognizer-transducer-impl.h b/sherpa-onnx/csrc/online-recognizer-transducer-impl.h
+index 1c68e521..732358bb 100644
+--- a/sherpa-onnx/csrc/online-recognizer-transducer-impl.h
++++ b/sherpa-onnx/csrc/online-recognizer-transducer-impl.h
+@@ -307,6 +307,18 @@ class OnlineRecognizerTransducerImpl : public OnlineRecognizerImpl {
+     // A preview stream is always decoded alone; batching it with regular streams
+     // would mix decoders, so only the single-stream call takes the greedy path.
+     OnlineTransducerDecoder *decoder = PreviewDecoderFor(ss, n);
++    // A preview stream may ask for a heavier blank penalty so it emits a token
++    // from very little audio; regular streams never take this path.
++    std::unique_ptr<OnlineTransducerDecoder> penalized;
++    if (decoder != decoder_.get()) {
++      float blank_penalty =
++          ss[0]->GetOptionFloat(kPreviewBlankPenaltyOption, 0.0f);
++      if (blank_penalty > 0.0f) {
++        penalized = std::make_unique<OnlineTransducerGreedySearchDecoder>(
++            model_.get(), unk_id_, blank_penalty, config_.temperature_scale);
++        decoder = penalized.get();
++      }
++    }
+ 
+     for (int32_t i = 0; i != n; ++i) {
+       if (!has_context_graph && ss[i]->GetContextGraph()) {
+@@ -685,6 +697,9 @@ class OnlineRecognizerTransducerImpl : public OnlineRecognizerImpl {
+   // Amphion: greedy decoder for streams marked with kPreviewGreedyOption.
+   std::unique_ptr<OnlineTransducerDecoder> preview_decoder_;
+   static constexpr const char *kPreviewGreedyOption = "amphion.preview_greedy";
++  // Amphion: blank penalty for a preview stream's greedy decoding (float > 0).
++  static constexpr const char *kPreviewBlankPenaltyOption =
++      "amphion.preview_blank_penalty";
+ 
+   OnlineTransducerDecoder *PreviewDecoderFor(OnlineStream **ss,
+                                              int32_t n) const {
+-- 
+2.54.0 (Apple Git-157)
+

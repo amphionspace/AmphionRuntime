@@ -2252,8 +2252,8 @@ export class AsrSession {
       }
       return;
     }
-    // 正式 stream 已出字：本句预览到此为止，之后只发正式 partial。
-    if (!isFinal && r.text.length > 0) this.partialPreview?.stop();
+    // 正式 stream 已出字：本会话的首字已有，预览到此为止，之后只发正式 partial。
+    if (!isFinal && r.text.length > 0) this.partialPreview?.finishForSession();
     if (isFinal) {
       this.dispatchFinal(false, decodeDurationMs, isLastFinal);
       if (!this.callbackGate.isClosed()) this.finishUtterance(restartAfterFinal);
@@ -2277,6 +2277,7 @@ export class AsrSession {
     isLast: boolean = false, audioEndSample: number = this.publicSamplesFed): boolean {
     this.partialPreview?.stop();
     const native = this.recognizer.getResult(this.stream);
+    if (native.text.length > 0) this.partialPreview?.finishForSession();
     this.rememberSpeculativeTimestamps(native.timestamps);
     // Once vadBegin has conclusively expired without speech, inputFinished() may still expose a
     // speculative decoder token from the bounded non-speech prefix. It cannot retroactively turn
@@ -4692,7 +4693,7 @@ export class AsrSession {
     const preview = this.partialPreview;
     if (preview === undefined || this.isInputTerminated() || !preview.isCurrent(token) ||
       this.lastPartialText.length > 0) return;
-    preview.stop();
+    preview.finishForSession();
     Logger.metric(`kind=PREVIEW action=publish sessionId=${this.sessionId} chars=${text.length}`);
     const result = new AsrResult();
     result.text = text;
