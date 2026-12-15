@@ -86,6 +86,11 @@ HARNESS = """
       { authorizedDeviceHashes: [] },
       { deviceGrantMode: 'dual-base-asr-supplement-v1', asrOnlyGrant: envelope(asrOnly()) },
     ];
+    out.binding = [];
+    for (const [license, sn] of [[grouped(), 'OLD-1'], [grouped(), 'new-1'], [grouped(), 'OTHER'],
+      [grouped(envelope(asrOnly()), ''), 'NEW-1']]) {
+      (out.binding as unknown[]).push(await HarmonyLicenseVerifier.deviceHashOk(license, sn));
+    }
     out.widened = [];
     for (const edit of widened) (out.widened as unknown[]).push((await run(grouped(envelope(asrOnly(edit))), 'NEW-1'))[0]);
     // 本机可选：真实分组授权与真实 SN（不入库），只输出计数。
@@ -158,6 +163,10 @@ class HarmonyLicenseAsrOnlyGrantTest(unittest.TestCase):
 
     def test_supplement_must_carry_its_own_trusted_signature(self) -> None:
         self.assertEqual(self.out["foreignSig"][0], 6003)
+
+    def test_public_device_binding_check_sees_both_groups(self) -> None:
+        # AmphionRuntime.checkDeviceBinding：存量、新增在名单内；名单外与未声明分组模式时不在。
+        self.assertEqual(self.out["binding"], [True, True, False, False])
 
     def test_supplement_can_only_narrow_the_dual_grant(self) -> None:
         self.assertEqual(self.out["widened"], [6002] * 8)

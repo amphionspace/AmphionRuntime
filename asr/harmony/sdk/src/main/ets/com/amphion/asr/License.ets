@@ -567,7 +567,21 @@ export class HarmonyLicenseVerifier {
     }
     const saltId = HarmonyLicenseVerifier.stringValue(claims, 'deviceIdSaltId');
     const have = await HarmonyLicenseVerifier.deviceFingerprint(deviceSerial, saltId);
-    return hashes.includes(have);
+    if (hashes.includes(have)) {
+      return true;
+    }
+    // 分组授权:新增仅 ASR 设备在签名内的独立信封里;能力与同策略由 evaluate() 校验。
+    const supplement = claims['asrOnlyGrant'];
+    if (HarmonyLicenseVerifier.stringValue(claims, 'deviceGrantMode') !== GROUPED_ASR_SUPPLEMENT ||
+      supplement === undefined || supplement === null || typeof supplement !== 'object') {
+      return false;
+    }
+    const grant = HarmonyLicenseVerifier.parseClaims(JSON.stringify(supplement));
+    if (grant === undefined || HarmonyLicenseVerifier.stringValue(grant, 'deviceIdSaltId') !== saltId) {
+      return false;
+    }
+    return HarmonyLicenseVerifier.stringArray(grant, 'authorizedDeviceHashes')
+      .some((h: string): boolean => HarmonyLicenseVerifier.normalizeHex(h) === have);
   }
 
   static async deviceFingerprint(deviceSerial: string, saltId: string): Promise<string> {

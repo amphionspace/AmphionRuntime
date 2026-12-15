@@ -56,6 +56,14 @@ Android ASR 不检查包名；Android TTS 对非空 `applicationId`（为空时�
 | maintenanceUntil | 可升级维护期截止日 |
 | issuedAt | 签发日期 |
 | expiresAt | 运行到期日；空表示已授权版本不因时间停机 |
+| deviceGrantMode | 仅分组授权使用，值为 `dual-base-asr-supplement-v1`；普通授权不含此字段 |
+| asrOnlyGrant | 仅分组授权使用：仅 ASR 设备组的独立签名信封（结构同外层，编号为外层加 `-ASR`） |
+
+### 单文件分组授权（ASR＋TTS 与仅 ASR 设备同一文件）
+
+外层 `features=["ASR","TTS"]`，`authorizedDeviceHashes` 只列双能力设备；仅 ASR 设备列在 `asrOnlyGrant` 内，两组互斥。ASR SDK 先核对外层，本机不在外层时才验仅 ASR 组：独立验签，且客户、应用与证书绑定、`expiresAt`、`maintenanceUntil`、`sdkMajor`、`deviceIdSaltId` 必须与外层一致，否则拒绝。TTS SDK 只读外层，仅 ASR 组设备不能使用 TTS。
+
+分组授权需要支持该格式的 ASR SDK；更早的 ASR SDK 只识别外层设备，仅 ASR 组设备报 6007。现场设备未全部升级前，不要用分组授权替换已能使用的普通授权。
 
 ## SN 白名单规则
 
