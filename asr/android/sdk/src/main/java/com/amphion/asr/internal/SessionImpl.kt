@@ -1299,7 +1299,7 @@ internal class SessionImpl(
                 )
             }
             if (speakerVadEnabled) speakerPcmBuffers.clearNativeSegment()
-            return null
+            return suppressedFinalReplacement(isLast)
         }
         val fallbackSamples = if (targetSpeakerEnabled) {
             speakerPcmBuffers.fallbackSamples()

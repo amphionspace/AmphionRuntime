@@ -1,5 +1,6 @@
 package com.amphion.asr.internal
 
+import com.amphion.asr.AsrResult
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -25,6 +26,13 @@ internal const val FILLER_ONLY_MAX_CHARS = 4
 private val FILLER_ONLY_WORDS = setOf("um", "uh", "uhm", "hmm", "hm", "mm", "mmm", "ah", "oh", "eh", "er")
 internal const val SUPPRESS_REASON_FILLER_WITHOUT_VAD = "filler-without-vad"
 internal const val SUPPRESS_REASON_NO_INDEPENDENT_EVIDENCE = "effective-speech-boundary"
+
+/**
+ * 被门禁拦下的句末结果改发什么：会话末条仍以空文本收尾，保证每个正常会话恰好一次 isLast；
+ * 否则调用方收不到末条，只能等兜底计时（鼎桥层 1.5 s）补发。非末条直接丢弃。
+ */
+internal fun suppressedFinalReplacement(isLast: Boolean): AsrResult? =
+    if (isLast) AsrResult(text = "", isLast = true) else null
 
 /** 去掉空白与标点后，是否只剩填充词（见 [FILLER_ONLY_CHARS]）。空文本返回 false。 */
 internal fun isFillerOnlyText(text: String): Boolean {

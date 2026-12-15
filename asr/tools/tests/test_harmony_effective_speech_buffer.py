@@ -531,12 +531,17 @@ class HarmonyEffectiveSpeechBufferTest(unittest.TestCase):
             "if (this.speakerVadEnabled) this.speakerPcmBuffers.clearNativeSegment()",
             suppressed_reason,
         )
-        suppressed_return = runtime.index("return hasEvidence;", clear_segment)
+        suppressed_return = runtime.index("if (!isLast) return hasEvidence;", clear_segment)
         self.assertLess(suppressed_start, suppressed_reason)
         self.assertLess(suppressed_reason, clear_segment)
         self.assertLess(clear_segment, suppressed_return)
+        # A suppressed terminal still closes the session with one empty isLast, without a score.
+        blank_terminal = runtime.index("result.text = '';", suppressed_return)
+        score_evidence = runtime.index("const scoreEvidence = boundary.publish && hasEvidence;", blank_terminal)
+        self.assertLess(suppressed_return, blank_terminal)
+        self.assertLess(blank_terminal, score_evidence)
         self.assertIn(
-            "selectSpeakerScoreSamples(boundary.samples, utteranceSamples, minSpeakerSamples, hasEvidence)",
+            "selectSpeakerScoreSamples(boundary.samples, utteranceSamples, minSpeakerSamples, scoreEvidence)",
             runtime,
         )
         self.assertIn("scoreSelection.samples,", runtime)

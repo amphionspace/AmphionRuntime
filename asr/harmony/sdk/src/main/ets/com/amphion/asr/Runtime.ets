@@ -2350,19 +2350,31 @@ export class AsrSession {
         !this.effectiveSpeechBuffer.hasVadSpeechEvidence()) {
         this.speakerPcmBuffers.clearAll();
       }
-      return hasEvidence;
+      if (!isLast) return hasEvidence;
+      // 末条被门禁拦下时仍以空文本收尾，保证每个正常会话恰好一次 isLast；
+      // 否则鼎桥层收不到末条，只能等 STOP_FALLBACK_DELAY_MS 兜底补发。
+      result.rawText = '';
+      result.text = '';
+      result.tokens = [];
+      result.timestamps = [];
+      result.tokenConfidences = [];
+      result.textNormalization = undefined;
+      result.speakerScore = undefined;
+      result.isTargetSpeaker = undefined;
     }
+    // 被拦下的末条已清空文本，不再拿这句的音频打声纹分。
+    const scoreEvidence = boundary.publish && hasEvidence;
     const targetConfig = this.config.targetSpeaker;
     const minSpeakerSamples = targetConfig === undefined ? Number.MAX_SAFE_INTEGER :
       Math.round(targetConfig.minSegSec * ASR_SAMPLE_RATE_HZ);
     const utteranceSamples = this.targetSpeakerEnabled ?
       this.finalSpeakerScoreSamples() : new Float32Array(0);
     const scoreSelection =
-      selectSpeakerScoreSamples(boundary.samples, utteranceSamples, minSpeakerSamples, hasEvidence);
+      selectSpeakerScoreSamples(boundary.samples, utteranceSamples, minSpeakerSamples, scoreEvidence);
     if (this.targetSpeakerEnabled) {
       Logger.d(`session ${this.sessionId} ` + speakerScoreSelectionDiagnostic(
         scoreSelection, boundary.samples.length, utteranceSamples.length,
-        minSpeakerSamples, ASR_SAMPLE_RATE_HZ, hasEvidence));
+        minSpeakerSamples, ASR_SAMPLE_RATE_HZ, scoreEvidence));
     }
     if (scoreSelection.source === 'utterance') {
       if (!this.callbackGate.invoke((): void => {
@@ -2391,7 +2403,7 @@ export class AsrSession {
       this.svTargetConfirmed,
       this.svBestTargetScore,
       this.lastSpeakerVadScore,
-      hasEvidence);
+      scoreEvidence);
     this.utteranceStartMs = Date.now();
     this.pcmBytesAccepted = 0;
     this.firstPcmMs = -1;
