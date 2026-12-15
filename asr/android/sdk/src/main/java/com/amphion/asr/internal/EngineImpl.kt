@@ -297,6 +297,7 @@ internal class EngineImpl(
                         "OnlineRecognizer loaded for $language: " +
                             "decoding=${recognizerConfig.decodingMethod} " +
                             "maxActivePaths=${recognizerConfig.maxActivePaths} " +
+                            "provider=${recognizerConfig.modelConfig.provider} " +
                             "modelingUnit=${recognizerConfig.modelConfig.modelingUnit} " +
                             "hotwordsCount=${config.hotwords.size} " +
                             "hotwordsScore=${config.hotwordsScore} " +
@@ -344,7 +345,8 @@ internal class EngineImpl(
                 tokens = layout.asrTokens,
                 numThreads = c.numThreads,
                 debug = false,
-                provider = if (c.disablePrepack) "cpu;DisablePrepacking=1" else "cpu",
+                provider = (if (c.disablePrepack) "cpu;DisablePrepacking=1" else "cpu") +
+                    AsrCpuPlacement.providerOptions(c.numThreads),
                 modelType = "zipformer2",
                 // 我们的 zipformer2 是 byte-level BPE，tokens.txt 没有独立汉字/字母 token；
                 // 必须用 bbpe：sherpa-onnx 内部先把每个 byte 转成 byte-level 符号，再用

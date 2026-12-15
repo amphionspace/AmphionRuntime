@@ -135,6 +135,9 @@ class OnlineRecognizer(
     fun getVadEndpointWaitSeconds(stream: OnlineStream, silenceSeconds: Float): Float =
         getVadEndpointWaitSeconds(ptr, stream.ptr, silenceSeconds)
 
+    /** Amphion：把当前线程绑到 provider 的 AmphionCpuIds 指定的核；未配置绑核时为空操作。 */
+    fun pinCurrentThread() = pinCurrentThread(ptr)
+
     fun getEndpointReason(stream: OnlineStream): OnlineEndpointReason =
         OnlineEndpointReason.fromNative(getEndpointReason(ptr, stream.ptr))
     fun commitRule3Segment(stream: OnlineStream): Boolean = commitRule3Segment(ptr, stream.ptr)
@@ -160,6 +163,7 @@ class OnlineRecognizer(
     private external fun decode(ptr: Long, streamPtr: Long)
     private external fun isEndpoint(ptr: Long, streamPtr: Long): Boolean
     private external fun getVadEndpointWaitSeconds(ptr: Long, streamPtr: Long, silenceSeconds: Float): Float
+    private external fun pinCurrentThread(ptr: Long)
 
     private external fun getEndpointReason(ptr: Long, streamPtr: Long): Int
     private external fun commitRule3Segment(ptr: Long, streamPtr: Long): Boolean

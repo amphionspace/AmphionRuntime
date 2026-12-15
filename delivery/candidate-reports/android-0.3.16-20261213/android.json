@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "product": "asr",
+  "platform": "android",
+  "version": "0.3.16",
+  "source_commit": "8ccf143ee0dec7aa5a87dde69850876a53a88d1d",
+  "source_commit_scope": "Android 包在 8ccf143e 构建（2026-12-14 重打）。b7f9a179 首次组包后 PR CI 发现两处问题：R8 内联删除了被测类 AsrCpuPlacement（5ad1c01e 补 keep），补丁 0040 漏改上游 Kotlin 参考文件（8ccf143e）。两处都不改运行逻辑：AAR 只多保留一个类，libsherpa-onnx-jni.so 仅 .rodata 中的源码路径字符串不同（短 6248 字节），.text 大小与 122 个导出符号大小逐一相同；ORT、角色分离、警务库与 b7f9a179 包逐字节相同。b7f9a179 旧包已删除，其验收记录保留在原暂存目录。",
+  "branch": "perf/asr-latency-engineering",
+  "published": false,
+  "status": "UNPUBLISHED",
+  "artifact": "Amphion-Android-ASR-Complete-0.3.16.zip",
+  "size_bytes": 2335181240,
+  "sha256": "2feae45dff0e3ecb994c09cdf6c7b60aca0c58db217db4f9786b264dd2175026",
+  "complete_package": "五目录，97 个文件（含校验清单）；docs/ 含接入、接口、升级、变更日志、构建身份与逐文件校验；unzip -t 与逐文件 SHA-256 校验通过。",
+  "release_subpackage_sha256": "adfab9b565e9e4d0a004230b8c1ced2ff8d47f8fd4c0a59a783ede621b048540",
+  "release_aar_sha256": "92ca6146a305db7aeaab3fc2cc098415ec34e02f237b6f545b6329d5d061dd68",
+  "diagnostics_aar_sha256": "27a51d600429ee9728c776274f08eb81cbb4d4b979ec198aaf00306ea1842346",
+  "diagnostics_demo_apk_sha256": "3acdcb02e1e5da57788c8d82cf43f334bec59532d3d3c0045a771b7a3297656b",
+  "native_identity": "AAR、Release Demo 与包内源码重编 APK 中 libsherpa-onnx-jni.so 一致（sha256 41bc3bf5963f5447…）；与时延回归所用二进制代码段等价（仅源码路径字符串不同，见 source_commit_scope）。",
+  "release_zip_e2e": "PASS：Release 子包 ZIP 静态条目、APK 签名、真机安装与“模型已就绪”界面。",
+  "device_smoke": "PASS：Release 子包 ZIP 端到端（a2）在安卓测试机覆盖安装并显示“模型已就绪”；完整包内 Release 子包与该 ZIP 逐字节相同（docs/checksums.txt 97 项全部吻合）。",
+  "independent_demo_source_build": "PASS：只解出完整包 demo-source，只引用包内公开 AAR，Release 重编（80 s，同签名证书 8d9de5c7…）后在安卓测试机安装为 0.3.16/316，冷启动显示“模型已就绪 · 点击开始识别”，JNI 库与包内一致。",
+  "independently_built_apk_sha256": "ce31a28f224a57189813acb084cd104dfa2cd7a0a97a41ff2b35cb02b75d4130",
+  "customer_bug_retest": {
+    "commit": "b7f9a179fb1e124000505c36c92b04e1a896bf73",
+    "pass": [
+      "#100 speakerVad=false",
+      "#100 speakerVad=true",
+      "#97",
+      "#92"
+    ],
+    "fail_same_as_0.3.14": [
+      "#102 speakerVad=false/true：非机主发言泄漏 1 段（声纹模型边界，0.3.14 同样失败）"
+    ],
+    "not_conclusive": [
+      "12-02 机主截尾 0011/0016/0017：未输出 OK，原因未查；0.3.14 时 0016/0017 同样无 OK，0011 曾通过"
+    ],
+    "note": "复测在 b7f9a179 包上完成；8ccf143e 运行逻辑不变（见 source_commit_scope），按同二进制等价证据复用，未重跑。"
+  },
+  "performance_regression": "同二进制、同设备 A/B（未提交工作区构建，JNI 逐字节一致）：亮屏普通尾包中位 431→285 ms，机主 640→512 ms，首包约 −70 ms，CPU −4~12%；息屏尾包 1216→886 ms、CPU 138%→92%；final 逐位一致；#98 压测 5/5。",
+  "final_regression": "提交后最终回归（2026-12-13，基线 main 6fcc5f99，同设备，载体 JNI 与本包代码段等价）：亮屏普通尾包中位 408→262 ms、首包 1722→1646 ms、CPU −11.4%；机主尾包 740→516 ms、首包 1709→1646 ms、CPU −3.4%；息屏尾包中位 950→728 ms、CPU 138%→92%；识别文本亮屏 32/32、息屏 6/6 逐字一致；#98 压测 5/5；仪器化测试 15 类两包结果相同（6 类两边同样失败，属载体素材/参数缺失）。详见 docs/asr/REGRESSION_LATENCY_0.3.34_0.3.16.md。",
+  "not_run": [
+    "Diagnostics device install",
+    "low-end device (EC521S) spinning CPU cost",
+    "SDK lifecycle and real-caller stress matrix",
+    "runtime disconnected-network/traffic observation",
+    "release/publish/remote archive"
+  ],
+  "unpublished_reason": "仅完成组包、静态校验、真机冒烟、包内源码独立构建与上述复测；低端机未测（合入阻断项）；未对外发布或归档。",
+  "baseline": "客户实际收货的最近仓库凭据为 0.3.12；0.3.14、0.3.15 为未发出的候选，内容随本版一并交付。",
+  "evidence_base": "同版本/构建提交标准暂存目录的 acceptance/ 与 scratch/。"
+}

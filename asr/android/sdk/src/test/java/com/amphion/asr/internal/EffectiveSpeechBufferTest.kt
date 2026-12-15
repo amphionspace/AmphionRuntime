@@ -1,5 +1,6 @@
 package com.amphion.asr.internal
 
+import com.amphion.asr.AsrResult
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -379,6 +380,13 @@ class EffectiveSpeechBufferTest {
             val level = levels[(index / windowSamples) % levels.size]
             if (index % 16 < 8) level else -level
         }
+    }
+
+    @Test
+    fun suppressedLastFinalStillClosesSessionWithEmptyLast() {
+        val last = suppressedFinalReplacement(isLast = true)
+        assertEquals(AsrResult(text = "", isLast = true), last)
+        assertEquals(null, suppressedFinalReplacement(isLast = false))
     }
 }
 

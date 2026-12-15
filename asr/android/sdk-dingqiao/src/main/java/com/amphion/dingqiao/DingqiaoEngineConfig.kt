@@ -135,6 +135,7 @@ internal object DingqiaoEngineConfig {
                 voiceprintCapabilityProvisioned,
             ),
             speakerVad = speakerVad,
+            partialPreview = enablePartialPreview(startParams),
         )
     }
 
@@ -219,6 +220,15 @@ internal object DingqiaoEngineConfig {
             is Boolean -> v
             else -> true
         }
+    }
+
+    /**
+     * 首字预览默认开启；调用方关闭中间结果时预览没有出口，一并不跑以省电。
+     * 预览文本只作为 partial（isFinal=false）提前显示，正式结果到来后会被替换。
+     */
+    fun enablePartialPreview(startParams: StartParams): Boolean {
+        if (!enablePartialResult(startParams)) return false
+        return startParams.extraParams["enablePartialPreview"] as? Boolean ?: true
     }
 
     /** Police text normalization is enabled by default for delivery compatibility. */

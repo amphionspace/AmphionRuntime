@@ -1,0 +1,280 @@
+From c016c42ede596a8683affab97a7bda575c2a7008 Mon Sep 17 00:00:00 2001
+From: Amphion Runtime <runtime@amphion.local>
+Date: Sat, 12 Dec 2026 20:00:00 +0800
+Subject: [PATCH 40/42] perf(android): pin ASR decode to the faster CPU
+ clusters and allow idle spinning
+
+AmphionCpuIds=<ids> in the inline provider config pins the calling decode
+thread to the listed CPUs on its first chunk, so a chunk no longer starts on
+a down-clocked little core. OnlineRecognizer::PinCurrentThread (JNI
+OnlineRecognizer.pinCurrentThread) pins any other thread the caller owns to
+the same CPUs; the SDK uses it for the session's callback and
+post-processing threads, which keeps the downstream work off the little
+cores as well (with the display off, pinning the decode thread alone made
+the tail slower). ORT's intra_op_thread_affinities is not used: bionic has
+no pthread affinity attribute and ORT ignores it on Android.
+AmphionAllowSpinning=1 keeps ORT's default idle spinning instead of the 0038
+force_spinning_stop, which saves re-waking the workers for each short
+decoder/joiner Run of the transducer search. Without these keys the
+behaviour is unchanged.
+---
+ sherpa-onnx/csrc/android-scheduling.h         | 84 +++++++++++++++++++
+ sherpa-onnx/csrc/online-recognizer-impl.h     |  5 ++
+ .../csrc/online-recognizer-transducer-impl.h  | 12 +++
+ sherpa-onnx/csrc/online-recognizer.cc         |  4 +
+ sherpa-onnx/csrc/online-recognizer.h          |  5 ++
+ sherpa-onnx/csrc/session.cc                   | 14 +++-
+ sherpa-onnx/jni/online-recognizer.cc          |  7 ++
+ sherpa-onnx/kotlin-api/OnlineRecognizer.kt    |  4 +
+ 8 files changed, 133 insertions(+), 2 deletions(-)
+ create mode 100644 sherpa-onnx/csrc/android-scheduling.h
+
+diff --git a/sherpa-onnx/csrc/android-scheduling.h b/sherpa-onnx/csrc/android-scheduling.h
+new file mode 100644
+index 00000000..c7049ac9
+--- /dev/null
++++ b/sherpa-onnx/csrc/android-scheduling.h
+@@ -0,0 +1,84 @@
++// sherpa-onnx/csrc/android-scheduling.h
++//
++// Copyright (c)  2026  Amphion
++
++#ifndef SHERPA_ONNX_CSRC_ANDROID_SCHEDULING_H_
++#define SHERPA_ONNX_CSRC_ANDROID_SCHEDULING_H_
++
++#if defined(__ANDROID__)
++#include <sched.h>
++
++#include <string>
++
++namespace sherpa_onnx {
++
++// Inline provider option AmphionCpuIds=<id,id,...> ("cpu;AmphionCpuIds=4,5,6,7").
++// Streaming ASR decodes one chunk every 640 ms; between chunks the scheduler
++// parks the decode on a down-clocked little core, and each chunk then pays the
++// wake-up. Pinning the calling decode thread to the faster clusters keeps
++// every chunk off the little cores. (ORT's intra_op_thread_affinities would
++// cover the workers, but bionic has no pthread affinity attribute and ORT
++// ignores it on Android.) An absent, empty or malformed list disables pinning
++// entirely; the recognizer then behaves as before.
++class AndroidCpuAffinity {
++ public:
++  explicit AndroidCpuAffinity(const std::string &provider) {
++    CPU_ZERO(&cpus_);
++    const std::string key = "AmphionCpuIds=";
++    auto begin = provider.find(key);
++    if (begin == std::string::npos || (begin > 0 && provider[begin - 1] != ';'))
++      return;
++    begin += key.size();
++    const auto end = provider.find(';', begin);
++    const std::string value = provider.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
++    if (value.empty() || value.back() == ',') return;
++    size_t start = 0;
++    while (start <= value.size()) {
++      const auto comma = value.find(',', start);
++      const std::string id = value.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
++      if (id.empty() || id.size() > 3 || id.find_first_not_of("0123456789") != std::string::npos) {
++        CPU_ZERO(&cpus_);
++        return;
++      }
++      const int cpu = std::stoi(id);
++      if (cpu >= CPU_SETSIZE || CPU_ISSET(cpu, &cpus_)) {
++        CPU_ZERO(&cpus_);
++        return;
++      }
++      CPU_SET(cpu, &cpus_);
++      if (comma == std::string::npos) break;
++      start = comma + 1;
++    }
++  }
++
++  bool Enabled() const { return CPU_COUNT(&cpus_) > 0; }
++
++  // Pins the calling thread, once per thread; the SDK owns every thread it
++  // calls this on (the session's decode, callback and post-processing
++  // threads), so the mask is left in place. A failed call (for example while
++  // the process sits in a cpuset that excludes these CPUs) is retried on the
++  // next call; the kernel keeps the thread inside its cpuset either way.
++  //
++  // The downstream threads matter with the display off: pinning only the
++  // decode thread there made it faster but left the callback work on
++  // down-clocked little cores, and finish to last final grew from about 2.2 s
++  // to 2.7 s on BRA-AL00; pinning all three brought it to about 0.67 s.
++  void PinCallingThread() const {
++    if (!Enabled()) return;
++    static thread_local cpu_set_t applied;
++    static thread_local bool has_applied = false;
++    if (has_applied && CPU_EQUAL(&applied, &cpus_)) return;
++    if (sched_setaffinity(0, sizeof(cpus_), &cpus_) == 0) {
++      applied = cpus_;
++      has_applied = true;
++    }
++  }
++
++ private:
++  cpu_set_t cpus_;
++};
++
++}  // namespace sherpa_onnx
++
++#endif  // __ANDROID__
++#endif  // SHERPA_ONNX_CSRC_ANDROID_SCHEDULING_H_
+diff --git a/sherpa-onnx/csrc/online-recognizer-impl.h b/sherpa-onnx/csrc/online-recognizer-impl.h
+index c05b316f..b1663c71 100644
+--- a/sherpa-onnx/csrc/online-recognizer-impl.h
++++ b/sherpa-onnx/csrc/online-recognizer-impl.h
+@@ -64,6 +64,11 @@ class OnlineRecognizerImpl {
+     return 0.0f;
+   }
+ 
++#if defined(__ANDROID__)
++  // Pin the calling thread to the AmphionCpuIds CPUs (no-op without them).
++  virtual void PinCurrentThread() const {}
++#endif
++
+   virtual void Reset(OnlineStream *s) const = 0;
+ 
+   virtual bool CommitRule3Segment(OnlineStream * /*s*/) const {
+diff --git a/sherpa-onnx/csrc/online-recognizer-transducer-impl.h b/sherpa-onnx/csrc/online-recognizer-transducer-impl.h
+index baf5d20c..57dba643 100644
+--- a/sherpa-onnx/csrc/online-recognizer-transducer-impl.h
++++ b/sherpa-onnx/csrc/online-recognizer-transducer-impl.h
+@@ -14,6 +14,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "sherpa-onnx/csrc/android-scheduling.h"
+ #include "sherpa-onnx/csrc/file-utils.h"
+ #include "sherpa-onnx/csrc/macros.h"
+ #include "sherpa-onnx/csrc/offline-whisper-model.h"
+@@ -282,6 +283,9 @@ class OnlineRecognizerTransducerImpl : public OnlineRecognizerImpl {
+   }
+ 
+   void DecodeStreams(OnlineStream **ss, int32_t n) const override {
++#if defined(__ANDROID__)
++    cpu_affinity_.PinCallingThread();
++#endif
+     int32_t chunk_size = model_->ChunkSize();
+     int32_t chunk_shift = model_->ChunkShift();
+ 
+@@ -385,6 +389,10 @@ class OnlineRecognizerTransducerImpl : public OnlineRecognizerImpl {
+     return r;
+   }
+ 
++#if defined(__ANDROID__)
++  void PinCurrentThread() const override { cpu_affinity_.PinCallingThread(); }
++#endif
++
+   float GetVadEndpointWaitSeconds(OnlineStream *s, float silence_seconds) const override {
+     // This is a veto of destructive VAD endpointing, never a public hypothesis.
+     // Future right context is synthetic; only encoder output frames belonging
+@@ -645,6 +653,10 @@ class OnlineRecognizerTransducerImpl : public OnlineRecognizerImpl {
+ 
+  private:
+   OnlineRecognizerConfig config_;
++#if defined(__ANDROID__)
++  // Declared after config_, which it reads; see android-scheduling.h.
++  AndroidCpuAffinity cpu_affinity_{config_.model_config.provider_config.provider};
++#endif
+   std::vector<std::vector<int32_t>> hotwords_;
+   std::vector<float> boost_scores_;
+   ContextGraphPtr hotwords_graph_;
+diff --git a/sherpa-onnx/csrc/online-recognizer.cc b/sherpa-onnx/csrc/online-recognizer.cc
+index 5d36b55e..9cde4aa1 100644
+--- a/sherpa-onnx/csrc/online-recognizer.cc
++++ b/sherpa-onnx/csrc/online-recognizer.cc
+@@ -259,6 +259,10 @@ bool OnlineRecognizer::IsEndpoint(OnlineStream *s) const {
+   return impl_->IsEndpoint(s);
+ }
+ 
++#if defined(__ANDROID__)
++void OnlineRecognizer::PinCurrentThread() const { impl_->PinCurrentThread(); }
++#endif
++
+ float OnlineRecognizer::GetVadEndpointWaitSeconds(OnlineStream *s, float silence_seconds) const {
+   return impl_->GetVadEndpointWaitSeconds(s, silence_seconds);
+ }
+diff --git a/sherpa-onnx/csrc/online-recognizer.h b/sherpa-onnx/csrc/online-recognizer.h
+index ef2e77c0..0a8cf822 100644
+--- a/sherpa-onnx/csrc/online-recognizer.h
++++ b/sherpa-onnx/csrc/online-recognizer.h
+@@ -221,6 +221,11 @@ class OnlineRecognizer {
+   // Inspect pending real frames on disposable decoder/encoder state.
+   float GetVadEndpointWaitSeconds(OnlineStream *s, float silence_seconds) const;
+ 
++#if defined(__ANDROID__)
++  // Pin the calling thread to the AmphionCpuIds CPUs (no-op without them).
++  void PinCurrentThread() const;
++#endif
++
+   EndpointReason GetEndpointReason(OnlineStream *s) const;
+ 
+   // Clear the state of this stream. If IsEndpoint(s) returns true,
+diff --git a/sherpa-onnx/csrc/session.cc b/sherpa-onnx/csrc/session.cc
+index 3e5a1313..cc6ca32c 100755
+--- a/sherpa-onnx/csrc/session.cc
++++ b/sherpa-onnx/csrc/session.cc
+@@ -207,8 +207,18 @@ Ort::SessionOptions GetSessionOptionsImpl(
+   // Streaming ASR calls Run once per chunk and then waits for audio. ORT's
+   // default leaves intra-op workers spinning after each Run, which on EC521S
+   // kept about half of the SDK's CPU time busy-waiting. Stop idle spinning
+-  // between runs; in-run spinning and thread counts stay unchanged.
+-  sess_opts.AddConfigEntry("session.force_spinning_stop", "1");
++  // between runs unless the caller opts back in with AmphionAllowSpinning=1:
++  // the transducer search issues many short decoder/joiner Runs per chunk, and
++  // re-waking the workers for each of them is a measurable share of the chunk.
++  // In-run spinning and thread counts stay unchanged either way.
++  if (config["AmphionAllowSpinning"] != "1") {
++    sess_opts.AddConfigEntry("session.force_spinning_stop", "1");
++  }
++  // AmphionCpuIds is consumed by the recognizer, which pins the calling decode
++  // thread (android-scheduling.h). ORT's own intra_op_thread_affinities is not
++  // used: bionic has no pthread affinity attribute, so ORT ignores it here.
++  config.erase("AmphionAllowSpinning");
++  config.erase("AmphionCpuIds");
+ #endif
+ 
+   std::vector<std::string> available_providers = Ort::GetAvailableProviders();
+diff --git a/sherpa-onnx/jni/online-recognizer.cc b/sherpa-onnx/jni/online-recognizer.cc
+index 2fe91f18..21ec2bd4 100644
+--- a/sherpa-onnx/jni/online-recognizer.cc
++++ b/sherpa-onnx/jni/online-recognizer.cc
+@@ -344,6 +344,13 @@ Java_com_k2fsa_sherpa_onnx_OnlineRecognizer_getVadEndpointWaitSeconds(
+   return recognizer->GetVadEndpointWaitSeconds(stream, silence_seconds);
+ }
+ 
++SHERPA_ONNX_EXTERN_C
++JNIEXPORT void JNICALL
++Java_com_k2fsa_sherpa_onnx_OnlineRecognizer_pinCurrentThread(
++    JNIEnv * /*env*/, jobject /*obj*/, jlong ptr) {
++  reinterpret_cast<sherpa_onnx::OnlineRecognizer *>(ptr)->PinCurrentThread();
++}
++
+ SHERPA_ONNX_EXTERN_C
+ JNIEXPORT jint JNICALL
+ Java_com_k2fsa_sherpa_onnx_OnlineRecognizer_getEndpointReason(
+diff --git a/sherpa-onnx/kotlin-api/OnlineRecognizer.kt b/sherpa-onnx/kotlin-api/OnlineRecognizer.kt
+index 24b48a19..fa5b9475 100644
+--- a/sherpa-onnx/kotlin-api/OnlineRecognizer.kt
++++ b/sherpa-onnx/kotlin-api/OnlineRecognizer.kt
+@@ -135,6 +135,9 @@ class OnlineRecognizer(
+     fun getVadEndpointWaitSeconds(stream: OnlineStream, silenceSeconds: Float): Float =
+         getVadEndpointWaitSeconds(ptr, stream.ptr, silenceSeconds)
+ 
++    /** Amphion：把当前线程绑到 provider 的 AmphionCpuIds 指定的核；未配置绑核时为空操作。 */
++    fun pinCurrentThread() = pinCurrentThread(ptr)
++
+     fun getEndpointReason(stream: OnlineStream): OnlineEndpointReason =
+         OnlineEndpointReason.fromNative(getEndpointReason(ptr, stream.ptr))
+     fun commitRule3Segment(stream: OnlineStream): Boolean = commitRule3Segment(ptr, stream.ptr)
+@@ -160,6 +163,7 @@ class OnlineRecognizer(
+     private external fun decode(ptr: Long, streamPtr: Long)
+     private external fun isEndpoint(ptr: Long, streamPtr: Long): Boolean
+     private external fun getVadEndpointWaitSeconds(ptr: Long, streamPtr: Long, silenceSeconds: Float): Float
++    private external fun pinCurrentThread(ptr: Long)
+ 
+     private external fun getEndpointReason(ptr: Long, streamPtr: Long): Int
+     private external fun commitRule3Segment(ptr: Long, streamPtr: Long): Boolean
+-- 
+2.54.0 (Apple Git-157)
+

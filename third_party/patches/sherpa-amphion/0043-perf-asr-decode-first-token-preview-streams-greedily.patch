@@ -1,0 +1,197 @@
+From 8999ae080a2eaa3444a00c3b5cc9bbda48174c44 Mon Sep 17 00:00:00 2001
+From: xiaomin <3303590631@qq.com>
+Date: Sun, 13 Dec 2026 22:28:24 -0800
+Subject: [PATCH] perf(asr): decode first-token preview streams greedily
+ without hotwords
+
+A stream marked with option amphion.preview_greedy=1 is decoded alone by a
+greedy decoder: its result restarts as a greedy hypothesis before the first
+chunk and ignores the context graph. Regular streams keep the configured
+decoder unchanged. Harmony exposes setOnlineStreamOption so ArkTS can mark
+such a stream.
+---
+ .../sherpa_onnx/src/main/cpp/streaming-asr.cc | 35 +++++++++++++++++++
+ .../main/cpp/types/libsherpa_onnx/Index.d.ts  |  1 +
+ .../src/main/ets/components/StreamingAsr.ets  |  6 ++++
+ .../csrc/online-recognizer-transducer-impl.h  | 34 ++++++++++++++++--
+ 4 files changed, 74 insertions(+), 2 deletions(-)
+
+diff --git a/harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/streaming-asr.cc b/harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/streaming-asr.cc
+index 27cc0cef..e7acea78 100644
+--- a/harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/streaming-asr.cc
++++ b/harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/streaming-asr.cc
+@@ -1039,6 +1039,38 @@ static Napi::String GetOnlineStreamResultAsJsonWrapper(
+   return s;
+ }
+ 
++// Amphion: per-stream options, e.g. "amphion.preview_greedy" = "1" for a
++// disposable first-token preview stream.
++static void SetOnlineStreamOptionWrapper(const Napi::CallbackInfo &info) {
++  Napi::Env env = info.Env();
++
++  if (info.Length() != 3) {
++    std::ostringstream os;
++    os << "Expect 3 arguments. Given: " << info.Length();
++    Napi::TypeError::New(env, os.str()).ThrowAsJavaScriptException();
++    return;
++  }
++
++  if (!info[0].IsExternal()) {
++    Napi::TypeError::New(env, "Argument 0 should be an online stream pointer.")
++        .ThrowAsJavaScriptException();
++    return;
++  }
++
++  if (!info[1].IsString() || !info[2].IsString()) {
++    Napi::TypeError::New(env, "Option key and value should be strings.")
++        .ThrowAsJavaScriptException();
++    return;
++  }
++
++  const SherpaOnnxOnlineStream *stream = GetOnlineStream(info, 0);
++  if (stream == nullptr) return;
++
++  std::string key = info[1].As<Napi::String>().Utf8Value();
++  std::string value = info[2].As<Napi::String>().Utf8Value();
++  SherpaOnnxOnlineStreamSetOption(stream, key.c_str(), value.c_str());
++}
++
+ static void InputFinishedWrapper(const Napi::CallbackInfo &info) {
+   Napi::Env env = info.Env();
+ 
+@@ -1316,6 +1348,9 @@ void InitStreamingAsr(Napi::Env env, Napi::Object exports) {
+   exports.Set(Napi::String::New(env, "inputFinished"),
+               Napi::Function::New(env, InputFinishedWrapper));
+ 
++  exports.Set(Napi::String::New(env, "setOnlineStreamOption"),
++              Napi::Function::New(env, SetOnlineStreamOptionWrapper));
++
+   exports.Set(Napi::String::New(env, "reset"),
+               Napi::Function::New(env, ResetOnlineStreamWrapper));
+ 
+diff --git a/harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/types/libsherpa_onnx/Index.d.ts b/harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/types/libsherpa_onnx/Index.d.ts
+index a66bbf0b..14565577 100644
+--- a/harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/types/libsherpa_onnx/Index.d.ts
++++ b/harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/types/libsherpa_onnx/Index.d.ts
+@@ -37,6 +37,7 @@ export const destroyOnlineStream: (streamHandle: object) => void;
+ export const getOnlineStreamLiveCount: () => number;
+ export const acceptWaveformOnline: (handle: object, audio: object) => void;
+ export const inputFinished: (streamHandle: object) => void;
++export const setOnlineStreamOption: (streamHandle: object, key: string, value: string) => void;
+ export const isOnlineStreamReady: (handle: object, streamHandle: object) => boolean;
+ export const decodeOnlineStream: (handle: object, streamHandle: object) => void;
+ export const decodeOnlineStreamAsync: (handle: object,
+diff --git a/harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/ets/components/StreamingAsr.ets b/harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/ets/components/StreamingAsr.ets
+index 34780eac..34b81e52 100644
+--- a/harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/ets/components/StreamingAsr.ets
++++ b/harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/ets/components/StreamingAsr.ets
+@@ -19,6 +19,7 @@ import {
+   isEndpoint,
+   isOnlineStreamReady,
+   reset,
++  setOnlineStreamOption,
+ } from 'libsherpa_onnx.so';
+ 
+ import { FeatureConfig, HomophoneReplacerConfig, Samples } from './NonStreamingAsr';
+@@ -51,6 +52,11 @@ export class OnlineStream {
+     inputFinished(this.handle)
+   }
+ 
++  setOption(key: string, value: string): void {
++    if (this.closed) throw new Error('Online stream is closed');
++    setOnlineStreamOption(this.handle, key, value);
++  }
++
+   close(): void {
+     if (this.closed) return;
+     destroyOnlineStream(this.handle);
+diff --git a/sherpa-onnx/csrc/online-recognizer-transducer-impl.h b/sherpa-onnx/csrc/online-recognizer-transducer-impl.h
+index 57dba643..1c68e521 100644
+--- a/sherpa-onnx/csrc/online-recognizer-transducer-impl.h
++++ b/sherpa-onnx/csrc/online-recognizer-transducer-impl.h
+@@ -124,6 +124,10 @@ class OnlineRecognizerTransducerImpl : public OnlineRecognizerImpl {
+           model_.get(), lm_.get(), config_.max_active_paths,
+           config_.lm_config.scale, config_.lm_config.shallow_fusion, unk_id_,
+           config_.blank_penalty, config_.temperature_scale);
++      // Amphion: disposable preview streams decode greedily without hotwords.
++      preview_decoder_ = std::make_unique<OnlineTransducerGreedySearchDecoder>(
++          model_.get(), unk_id_, config_.blank_penalty,
++          config_.temperature_scale);
+ 
+     } else if (config.decoding_method == "greedy_search") {
+       decoder_ = std::make_unique<OnlineTransducerGreedySearchDecoder>(
+@@ -179,6 +183,10 @@ class OnlineRecognizerTransducerImpl : public OnlineRecognizerImpl {
+           model_.get(), lm_.get(), config_.max_active_paths,
+           config_.lm_config.scale, config_.lm_config.shallow_fusion, unk_id_,
+           config_.blank_penalty, config_.temperature_scale);
++      // Amphion: disposable preview streams decode greedily without hotwords.
++      preview_decoder_ = std::make_unique<OnlineTransducerGreedySearchDecoder>(
++          model_.get(), unk_id_, config_.blank_penalty,
++          config_.temperature_scale);
+ 
+     } else if (config.decoding_method == "greedy_search") {
+       decoder_ = std::make_unique<OnlineTransducerGreedySearchDecoder>(
+@@ -296,6 +304,9 @@ class OnlineRecognizerTransducerImpl : public OnlineRecognizerImpl {
+     std::vector<std::vector<Ort::Value>> states_vec(n);
+     std::vector<int64_t> all_processed_frames(n);
+     bool has_context_graph = false;
++    // A preview stream is always decoded alone; batching it with regular streams
++    // would mix decoders, so only the single-stream call takes the greedy path.
++    OnlineTransducerDecoder *decoder = PreviewDecoderFor(ss, n);
+ 
+     for (int32_t i = 0; i != n; ++i) {
+       if (!has_context_graph && ss[i]->GetContextGraph()) {
+@@ -318,6 +329,11 @@ class OnlineRecognizerTransducerImpl : public OnlineRecognizerImpl {
+                 features_vec.data() + i * chunk_size * feature_dim);
+ 
+       results[i] = std::move(ss[i]->GetResult());
++      if (decoder != decoder_.get() && num_processed_frames == 0) {
++        // The stream was initialised for the configured decoder; restart it
++        // as a greedy hypothesis before its first chunk.
++        results[i] = decoder->GetEmptyResult();
++      }
+       states_vec[i] = std::move(ss[i]->GetStates());
+       all_processed_frames[i] = num_processed_frames;
+     }
+@@ -343,7 +359,9 @@ class OnlineRecognizerTransducerImpl : public OnlineRecognizerImpl {
+     auto pair = model_->RunEncoder(std::move(x), std::move(states),
+                                    std::move(processed_frames));
+ 
+-    if (has_context_graph) {
++    if (decoder != decoder_.get()) {
++      decoder->Decode(std::move(pair.first), &results);
++    } else if (has_context_graph) {
+       decoder_->Decode(std::move(pair.first), ss, &results);
+     } else {
+       decoder_->Decode(std::move(pair.first), &results);
+@@ -360,7 +378,7 @@ class OnlineRecognizerTransducerImpl : public OnlineRecognizerImpl {
+ 
+   OnlineRecognizerResult GetResult(OnlineStream *s) const override {
+     OnlineTransducerDecoderResult decoder_result = s->GetResult();
+-    decoder_->StripLeadingBlanks(&decoder_result);
++    PreviewDecoderFor(&s, 1)->StripLeadingBlanks(&decoder_result);
+ 
+     const auto &committed = s->GetCommittedPrefix();
+     decoder_result.tokens.insert(decoder_result.tokens.begin(),
+@@ -664,6 +682,18 @@ class OnlineRecognizerTransducerImpl : public OnlineRecognizerImpl {
+   std::unique_ptr<OnlineTransducerModel> model_;
+   std::unique_ptr<OnlineLM> lm_;
+   std::unique_ptr<OnlineTransducerDecoder> decoder_;
++  // Amphion: greedy decoder for streams marked with kPreviewGreedyOption.
++  std::unique_ptr<OnlineTransducerDecoder> preview_decoder_;
++  static constexpr const char *kPreviewGreedyOption = "amphion.preview_greedy";
++
++  OnlineTransducerDecoder *PreviewDecoderFor(OnlineStream **ss,
++                                             int32_t n) const {
++    if (n == 1 && preview_decoder_ && ss[0]->HasOption(kPreviewGreedyOption) &&
++        ss[0]->GetOption(kPreviewGreedyOption) == "1") {
++      return preview_decoder_.get();
++    }
++    return decoder_.get();
++  }
+   SymbolTable sym_;
+   Endpoint endpoint_;
+   int32_t unk_id_ = -1;
+-- 
+2.54.0 (Apple Git-157)
+

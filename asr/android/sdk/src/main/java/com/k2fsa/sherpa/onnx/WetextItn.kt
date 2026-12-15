@@ -8,6 +8,9 @@
 
 package com.k2fsa.sherpa.onnx
 
+/** 规整文本与来源范围；[spans] 每 4 个一组：sourceBegin, sourceEnd, textBegin, textEnd（UTF-16 偏移）。 */
+class WetextItnAlignment(val text: String, val spans: IntArray)
+
 data class WetextItnConfig(
     var taggerFst: String = "",
     var verbalizerFst: String = "",
@@ -40,6 +43,14 @@ class WetextItn(config: WetextItnConfig) {
 
     fun normalize(text: String): String = normalize(ptr, text)
 
+    /** 规整并给出原文到规整文本的来源范围；native 失败返回 null。 */
+    fun normalizeWithAlignment(text: String): WetextItnAlignment? {
+        val result = normalizeWithAlignment(ptr, text) ?: return null
+        val normalized = result.getOrNull(0) as? String ?: return null
+        val spans = result.getOrNull(1) as? IntArray ?: return null
+        return WetextItnAlignment(normalized, spans)
+    }
+
     private external fun newFromFile(
         taggerFst: String,
         verbalizerFst: String,
@@ -49,6 +60,8 @@ class WetextItn(config: WetextItnConfig) {
     private external fun delete(ptr: Long)
 
     private external fun normalize(ptr: Long, text: String): String
+
+    private external fun normalizeWithAlignment(ptr: Long, text: String): Array<Any?>?
 
     companion object {
         init {

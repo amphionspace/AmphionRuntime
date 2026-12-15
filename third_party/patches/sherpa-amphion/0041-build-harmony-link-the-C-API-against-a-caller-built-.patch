@@ -1,0 +1,53 @@
+From 0c1846f7dcd8e83a03019a1ac651a90a3c1c55f8 Mon Sep 17 00:00:00 2001
+From: Amphion Runtime <runtime@amphion.local>
+Date: Sat, 12 Dec 2026 20:05:00 +0800
+Subject: [PATCH 41/42] build(harmony): link the C API against a caller-built
+ ONNX Runtime
+
+When SHERPA_ONNXRUNTIME_LIB_DIR and SHERPA_ONNXRUNTIME_INCLUDE_DIR point at a
+runtime the caller built, compile and link against it and package that
+library, instead of the prebuilt 1.16.3 archive. Without them the script
+behaves as before.
+---
+ build-ohos-arm64-v8a.sh | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/build-ohos-arm64-v8a.sh b/build-ohos-arm64-v8a.sh
+index 4e0ecbb2..a82559c6 100755
+--- a/build-ohos-arm64-v8a.sh
++++ b/build-ohos-arm64-v8a.sh
+@@ -78,6 +78,13 @@ if [ ! -f $OHOS_TOOLCHAIN_FILE ]; then
+ fi
+ 
+ sleep 1
++# A caller that builds its own runtime exports SHERPA_ONNXRUNTIME_LIB_DIR and
++# SHERPA_ONNXRUNTIME_INCLUDE_DIR; compile and link against that runtime instead
++# of the prebuilt 1.16.3 archive, so headers and library always match.
++if [ -n "${SHERPA_ONNXRUNTIME_LIB_DIR:-}" ] && [ -n "${SHERPA_ONNXRUNTIME_INCLUDE_DIR:-}" ] && \
++   [ -f "$SHERPA_ONNXRUNTIME_LIB_DIR/libonnxruntime.so" ]; then
++  onnxruntime_lib=$SHERPA_ONNXRUNTIME_LIB_DIR/libonnxruntime.so
++else
+ onnxruntime_version=1.16.3
+ onnxruntime_dir=onnxruntime-ohos-arm64-v8a-$onnxruntime_version
+ 
+@@ -90,6 +97,8 @@ fi
+ 
+ export SHERPA_ONNXRUNTIME_LIB_DIR=$dir/$onnxruntime_dir/lib
+ export SHERPA_ONNXRUNTIME_INCLUDE_DIR=$dir/$onnxruntime_dir/include
++onnxruntime_lib=$SHERPA_ONNXRUNTIME_LIB_DIR/libonnxruntime.so
++fi
+ 
+ echo "SHERPA_ONNXRUNTIME_LIB_DIR: $SHERPA_ONNXRUNTIME_LIB_DIR"
+ echo "SHERPA_ONNXRUNTIME_INCLUDE_DIR $SHERPA_ONNXRUNTIME_INCLUDE_DIR"
+@@ -130,7 +139,7 @@ cmake \
+ # make VERBOSE=1 -j4
+ make -j2
+ make install/strip
+-cp -fv $onnxruntime_dir/lib/libonnxruntime.so install/lib
++cp -fv $onnxruntime_lib install/lib
+ 
+ rm -rf install/share
+ rm -rf install/lib/pkgconfig
+-- 
+2.54.0 (Apple Git-157)
+

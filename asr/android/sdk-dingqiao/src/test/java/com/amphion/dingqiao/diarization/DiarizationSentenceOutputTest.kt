@@ -1,5 +1,7 @@
 package com.amphion.dingqiao.diarization
 
+import com.amphion.asr.AsrTextNormalization
+import com.amphion.asr.AsrTextNormalizationSpan
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -361,5 +363,93 @@ class DiarizationSentenceOutputTest {
         val long = sample(listOf(turn(0, 200, "S1"), turn(200, 1700, "UNKNOWN"),
             turn(1700, 3200, "UNKNOWN"), turn(3200, 4000, "S1")), 4000, listOf(100, 3500))
         assertEquals("UNKNOWN", long.sentenceUtterances().single().speakerId)
+    }
+
+    private fun normalization(text: String, vararg spans: IntArray) =
+        AsrTextNormalization(text, spans.map { AsrTextNormalizationSpan(it[0], it[1], it[2], it[3]) })
+
+    @Test fun itnSourceRecordsLetAMixedFinalSplitAtPunctuation() {
+        // 自录"两个人户外/室内"：含号码的 final 跨两人，ITN 改写后 token 对不回定稿文本，原来整句只能给 -1。
+        val raw = "电话一三八好的"
+        val text = "电话138。好的。"
+        val itn = normalization("电话138好的", intArrayOf(0, 1, 0, 1), intArrayOf(1, 2, 1, 2),
+            intArrayOf(2, 5, 2, 5), intArrayOf(5, 6, 5, 6), intArrayOf(6, 7, 6, 7))
+        fun sample(normalization: AsrTextNormalization?) = DiarizationTranscriptState().apply {
+            addUtterance(raw, text, raw.map { it.toString() }, raw.indices.map { it * 100 }, 0, 700,
+                textNormalization = normalization)
+            applySpeakerTurns(listOf(turn(0, 500, "S1"), turn(500, 800, "S2")))
+        }
+        assertEquals(listOf("电话138。" to "S1", "好的。" to "S2"),
+            sample(itn).sentenceUtterances().map { it.text to it.speakerId })
+        assertEquals(listOf(text to "UNKNOWN"), sample(null).sentenceUtterances().map { it.text to it.speakerId })
+    }
+
+    @Test fun itnSourceRecordsPreserveOriginalOwnerAndInference() {
+        // 与鸿蒙 test_itn_source_records_preserve_original_owner_and_inference 同一用例。
+        val raw = "到了一百二十秒再说你好"
+        val text = "到了120s，再说你好。"
+        val itn = normalization("到了120s再说你好", intArrayOf(0, 1, 0, 1), intArrayOf(1, 2, 1, 2),
+            intArrayOf(2, 7, 2, 6), intArrayOf(7, 8, 6, 7), intArrayOf(8, 9, 7, 8),
+            intArrayOf(9, 10, 8, 9), intArrayOf(10, 11, 9, 10))
+        val state = DiarizationTranscriptState()
+        state.addUtterance(raw, text, raw.map { it.toString() }, raw.indices.map { it * 100 }, 0, 1100,
+            textNormalization = itn)
+        state.applySpeakerTurns(listOf(turn(0, 300, "S1")))
+        val before = state.allTurns()
+        val out = state.sentenceUtterances()
+        assertEquals(text, out.joinToString("") { it.text })
+        assertEquals(raw, out.joinToString("") { it.rawText })
+        assertTrue(out.all { it.speakerId == "S1" })
+        assertTrue(out.any { it.speakerInferred })
+        assertTrue(out.filter { it.speakerInferred }.all { it.confidence == 0f })
+        assertEquals(before, state.allTurns())
+    }
+
+    @Test fun itnRecordStaysIndivisibleAndMalformedRecordsFallBack() {
+        // 与鸿蒙 test_itn_record_cannot_hide_a_short_speaker_change_overlap_or_unknown 同口径。
+        fun sample(turns: List<SpeakerTimelineTurn>, normalization: AsrTextNormalization?) = DiarizationTranscriptState().apply {
+            addUtterance("百分之三", "3%。", "百分之三".map { it.toString() }, listOf(0, 100, 200, 300), 0, 400,
+                textNormalization = normalization)
+            applySpeakerTurns(turns)
+        }
+        val whole = normalization("3%", intArrayOf(0, 4, 0, 2))
+        val out = sample(listOf(turn(0, 200, "S1"), turn(200, 400, "S2")), whole).sentenceUtterances()
+        assertEquals(listOf("3%。" to "UNKNOWN"), out.map { it.text to it.speakerId })
+        for (malformed in listOf(normalization("3%"), normalization("3%", intArrayOf(0, 3, 0, 2)),
+            normalization("3%", intArrayOf(0, 4, 1, 2)))) {
+            assertEquals("S1", sample(listOf(turn(0, 400, "S1")), malformed).sentenceUtterances().single().speakerId)
+        }
+        val unicode = DiarizationTranscriptState()
+        unicode.addUtterance("\uD842\uDFB7三", "\uD842\uDFB73。", listOf("\uD842\uDFB7", "三"), listOf(0, 100), 0, 200,
+            textNormalization = normalization("\uD842\uDFB73", intArrayOf(0, 2, 0, 2), intArrayOf(2, 3, 2, 3)))
+        unicode.applySpeakerTurns(listOf(turn(0, 200, "S1")))
+        assertEquals("S1", unicode.sentenceUtterances().single().speakerId)
+    }
+
+    @Test fun handoffOverlapAfterTheLastTokenKeepsTheSpeakersSentence() {
+        // 自录两人对话："耽误您10min。"整句在 S1 轨道里，单元区间按契约延伸到下一单元首 token，
+        // 只在末尾碰到换人交接的短暂双槽段与 S2 的开头；归 S1，重叠与次说话人照常发布。
+        val state = sample(listOf(turn(0, 750, "S1"), turn(750, 900, "S1", listOf("S2")), turn(900, 1200, "S2")))
+        val result = state.sentenceUtterances().single()
+        assertEquals("S1", result.speakerId)
+        assertTrue(result.overlap)
+        assertEquals(listOf("S2"), result.secondarySpeakerIds)
+        // 整句的临时归属（更新通道）不放宽，仍按契约给 UNKNOWN。
+        assertEquals("UNKNOWN", state.currentAssignment("u1")!!.speakerId)
+    }
+
+    @Test fun handoffRuleCannotHideAnInterjectionAMixedTokenOrALongOverlap() {
+        for (turns in listOf(
+            // 别人的短插话落在首末 token 之间。
+            listOf(turn(0, 300, "S1"), turn(300, 400, "S2"), turn(400, 850, "S1"), turn(850, 900, "S1", listOf("S2"))),
+            // 末 token 落在别人的轨道里：一个单元里真的换了人。
+            listOf(turn(0, 500, "S1"), turn(500, 600, "S1", listOf("S2")), turn(600, 1000, "S2")),
+            // 首末 token 之间重叠超过 30%：真实重叠。
+            listOf(turn(0, 300, "S1"), turn(300, 750, "S1", listOf("S2")), turn(750, 1000, "S2")),
+            // 一开口就在重叠段里。
+            listOf(turn(0, 150, "S1", listOf("S2")), turn(150, 800, "S1"), turn(800, 1000, "S2")),
+        )) {
+            assertEquals("UNKNOWN", sample(turns).sentenceUtterances().single().speakerId)
+        }
     }
 }

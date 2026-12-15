@@ -98,10 +98,32 @@ int main() {
        "cpu;AmphionQos=invalid", "cpu;AmphionCpuIds=2,2",
        "cpu;AmphionCpuIds=" + std::to_string(CPU_SETSIZE),
        "cpu;AmphionCpuIds=2,", "cpu;AmphionCpuIds=-1",
-       "cpu;AmphionAllowSpinning=x"}) {
+       "cpu;AmphionAllowSpinning=x", "cpu;AmphionCpuPolicy=big"}) {
     HarmonyScheduling policy;
     bool rejected = false;
     try { policy.Parse(invalid); } catch (const std::exception &) { rejected = true; }
     assert(rejected);
   }
+  // AmphionCpuPolicy=performance-cores: with eight or more CPUs configured the
+  // four lowest-numbered ones (the Kirin efficiency cluster) are left out.
+  HarmonyScheduling performance;
+  performance.performance_cores = true;
+  performance.ResolvePerformanceCores(12);
+  assert(performance.cpu_ids == std::vector<int>({4, 5, 6, 7, 8, 9, 10, 11}));
+  assert(performance.HasThreadPolicy());
+  HarmonyScheduling eight;
+  eight.ResolvePerformanceCores(8);
+  assert(eight.cpu_ids == std::vector<int>({4, 5, 6, 7}));
+  // A small part is not pinned.
+  HarmonyScheduling small;
+  small.ResolvePerformanceCores(6);
+  assert(small.cpu_ids.empty() && !small.HasThreadPolicy());
+  // Explicit IDs win, wherever they appear in the provider string.
+  HarmonyScheduling explicit_ids;
+  explicit_ids.Parse("cpu;AmphionCpuPolicy=performance-cores;AmphionCpuIds=2");
+  assert(explicit_ids.cpu_ids == std::vector<int>({2}));
+  HarmonyScheduling parsed;
+  parsed.Parse("cpu;AmphionCpuPolicy=performance-cores");
+  assert(parsed.performance_cores);
+  assert(parsed.cpu_ids.empty() || parsed.cpu_ids.front() == 4);
 }

@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import com.amphion.asr.AsrError
 import com.amphion.asr.AsrResult
+import com.amphion.asr.AsrTextNormalization
 
 /**
  * ASR final 文本的后处理器：在 ASR final emit 之后，串行做 ITN（仅 ZH_EN）-> 标点 ->
@@ -58,13 +59,17 @@ internal class PostProcessor(
      */
     internal fun process(raw: AsrResult): AsrResult {
         var text = raw.text
+        var normalization: AsrTextNormalization? = null
         if (itn != null) {
+            val source = text
             text = itn.normalize(text, onError)
+            // 来源范围只给角色分离按标点切分 ITN 改写句用；文本仍取 normalize 的输出。
+            if (text != source) normalization = itn.alignment(source, text)
         }
         if (punctuation != null) {
             text = punctuation.addPunctuation(text, onError)
         }
-        val result = if (text === raw.text) raw else raw.copy(text = text)
+        val result = if (text === raw.text) raw else raw.copy(text = text, textNormalization = normalization)
         ResultAudioTimeline.transfer(raw, result)
         return result
     }

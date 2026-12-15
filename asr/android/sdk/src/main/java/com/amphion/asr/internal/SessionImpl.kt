@@ -52,6 +52,16 @@ internal class SessionImpl(
     private val decoderThread = HandlerThread("asr-decode-$sessionId").apply { start() }
     private val decoderHandler = Handler(decoderThread.looper)
 
+    /** 首字预览；未启用 VAD 或会话关闭预览时为 null。见 [PartialPreview]。 */
+    private val partialPreview: PartialPreview? =
+        if (vad != null && sessionConfig?.partialPreview != false) {
+            PartialPreview(recognizer, sampleRate, sessionId) { token, text ->
+                decoderHandler.post { publishPreview(token, text) }
+            }
+        } else {
+            null
+        }
+
     private val callbackThread = HandlerThread("asr-callback-$sessionId").apply { start() }
     private val callbackHandler = Handler(callbackThread.looper)
     private val finalCallbackOrderGate = FinalCallbackOrderGate()
@@ -89,6 +99,18 @@ internal class SessionImpl(
 
     /** 声纹打分器；decoder 线程独占，首次开关开启时懒加载。 */
     private var speakerVerifier: SpeakerVerifier? = null
+
+    /**
+     * 会话内声纹提取串行锁：decoder 线程打分与投机刷新（后台单线程）共用，
+     * 保证任何时刻最多一路 ONNX 在算 embedding（缺陷 #98：两路 8 线程争抢引发 5x 尖峰）。
+     */
+    private val speakerScoreLock = Any()
+
+    /**
+     * 语音进行中的投机 final 打分组件：把端点同步现算的滑窗 embedding 提前算好缓存，
+     * 端点 [prepareFinal] 按窗内容校验命中消费，未命中按原路径现算。分数语义零变化。
+     */
+    private var speakerSpeculator: SpeakerFinalScoreSpeculator? = null
 
     /** 生效的 speaker VAD 配置：优先会话级 [sessionConfig] 覆盖，否则回落 engine 级。 */
     private val effectiveSpeakerVad: SpeakerVadConfig?
@@ -226,6 +248,13 @@ internal class SessionImpl(
             onProcessed = { processed, postProcessMs -> dispatchFinal(processed, postProcessMs) },
             onError = { err -> postError(err) },
         )
+
+    init {
+        // 解码线程在首块解码时由 native 绑到快核（AsrCpuPlacement）；回调线程（鼎桥警务增强在此同步执行）
+        // 与后处理线程（标点/ITN）也绑上。息屏时只绑解码线程会让下游留在被限频的小核上，收尾反而更慢。
+        callbackHandler.post { runCatching { recognizer.pinCurrentThread() } }
+        postProcessor.afterPendingFinals { runCatching { recognizer.pinCurrentThread() } }
+    }
 
     init {
         stream = when (val r = NativeGuard.run("recognizer.createStream") {
@@ -453,6 +482,7 @@ internal class SessionImpl(
         decoderSubmissionFence.submitStop {
             stopped.set(true)
             decoderHandler.post {
+                partialPreview?.stop()
                 val agcOk = agcIngress.flush("agc.flush(stop)", ::feedAndDecode)
                 if (agcOk && resumeEncoderFromIdle("stop")) {
                     maybeCommitFinishDeparture()
@@ -495,6 +525,7 @@ internal class SessionImpl(
         pcmSubmissionLimiter.stopAccepting()
         val closing = decoderSubmissionFence.submitClose {
             closed.set(true)
+            partialPreview?.close()
             decoderHandler.removeCallbacksAndMessages(null)
             decoderHandler.post {
                 NativeGuard.runQuietly("stream.release") { stream.release() }
@@ -511,6 +542,8 @@ internal class SessionImpl(
         engineImpl.unregister(this)
 
         try { postProcessor.close() } catch (_: Throwable) {}
+        speakerSpeculator?.close()
+        speakerSpeculator = null
 
         // 派发 SESSION 维度指标（在 callback 线程上执行）
         val sessionMetrics = metrics.snapshotSession()
@@ -554,8 +587,12 @@ internal class SessionImpl(
      */
     internal fun awaitDecoderQuit(timeoutMs: Long): Boolean {
         return try {
+            val deadline = System.nanoTime() + timeoutMs * 1_000_000L
             decoderThread.join(timeoutMs)
-            !decoderThread.isAlive
+            // 预览线程也会调用 recognizer：engine 释放 native 前必须同样等它退出。
+            val previewLeftMs = ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L)
+            val previewQuit = partialPreview?.awaitQuit(previewLeftMs) ?: true
+            !decoderThread.isAlive && previewQuit
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             false
@@ -688,6 +725,7 @@ internal class SessionImpl(
         if (!replay) {
             publicSamplesFed += processedSamples.size
             stablePrefixSamples += processedSamples.size
+            partialPreview?.observe(processedSamples)
         }
 
         // 发布门禁（resolveFinal）要靠这里的窗证据判断"非空文本有没有独立于识别器的语音支撑"，
@@ -768,10 +806,14 @@ internal class SessionImpl(
                     vadSpeechActive = true
                     Logger.d("session $sessionId VAD speech onset")
                     postSpeechBeginIfNeeded()
+                    if (!replay && lastPartialText.isEmpty()) partialPreview?.start()
                 }
                 initialSpeechDetected = true
                 trailingSilenceMs = 0
                 vadEndpointRecheckSample = 0
+                // 语音进行中：按自适应间隔（2–4s 新语音、单次预算内）把 final 滑窗嵌入
+                // 提前算好缓存；只在机主句已确认时运行。
+                maybeSubmitSpeakerSpeculation(speechActive = true, reason = "speech-active")
             }
             !initialSpeechDetected && !initialSilenceTimeoutSent && initialSilenceTimeoutSamples > 0L -> {
                 initialSilenceSamples += i.toLong()
@@ -819,6 +861,9 @@ internal class SessionImpl(
                 } else {
                     trailingSilenceMs + (i * 1000L / sampleRate).toInt()
                 }
+                // 语音已结束、vadEnd 等待期：投机刷新保持 final 窗缓存完整，
+                // 让端点同步现算被等待期吃掉（与鸿蒙语音结束点投机同口径）。
+                maybeSubmitSpeakerSpeculation(speechActive = false, reason = "vad-trailing-silence")
                 if (activeEpSilenceMs > 0 && trailingSilenceMs >= activeEpSilenceMs &&
                     publicSamplesFed >= vadEndpointRecheckSample
                 ) {
@@ -1016,9 +1061,13 @@ internal class SessionImpl(
                 postFinalToProcessor(finalResult)
             }
             if (restartAfterFinal) restartStreamAfterUtterance(r) else lastPartialText = ""
-        } else if (r.text != lastPartialText) {
-            lastPartialText = r.text
-            postPartial(toAsrResult(r))
+        } else {
+            // 正式 stream 已出字：本会话的首字已有，预览到此为止，之后只发正式 partial。
+            if (r.text.isNotEmpty()) partialPreview?.finishForSession()
+            if (r.text != lastPartialText) {
+                lastPartialText = r.text
+                postPartial(toAsrResult(r))
+            }
         }
         return hasEvidence
     }
@@ -1250,13 +1299,16 @@ internal class SessionImpl(
                 )
             }
             if (speakerVadEnabled) speakerPcmBuffers.clearNativeSegment()
-            return null
+            return suppressedFinalReplacement(isLast)
         }
         val fallbackSamples = if (targetSpeakerEnabled) {
             speakerPcmBuffers.fallbackSamples()
         } else {
             FloatArray(0)
         }
+        // 缓冲代在取样本时同步捕获：下面 clearAll 会递增代号，打分必须绑到本句所属的
+        // 那一代，投机缓存的命中/写入才不会跨代。
+        val fallbackEpoch = speakerPcmBuffers.fallbackEpoch()
         speakerPcmBuffers.clearAll()
 
         var prepared = terminal
@@ -1292,10 +1344,21 @@ internal class SessionImpl(
             if (target != null && verifier != null && selection.samples.isNotEmpty()) {
                 // final 用多尺度模板（整文件 + 2 s 分段）取最大；没有分段模板时退回整文件模板。
                 val finalTemplates = if (targetFinalTemplates.size > 1) targetFinalTemplates else targetTemplates
+                val speculator = speakerSpeculator
+                speculator?.resetConsumeStats()
+                val windowEmbedding = speakerWindowEmbeddingResolver(fallbackEpoch)
                 val score = if (finalTemplates.size > 1) {
-                    verifier.segmentScoreAny(selection.samples, finalTemplates)
+                    verifier.segmentScoreAny(selection.samples, finalTemplates, windowEmbedding)
                 } else {
-                    verifier.segmentScore(selection.samples, target)
+                    verifier.segmentScore(selection.samples, target, windowEmbedding)
+                }
+                speculator?.let {
+                    val stats = it.consumeStatsSnapshot()
+                    Logger.metric(
+                        "kind=SPEAKER_FINAL_SCORE sessionId=$sessionId phase=consumed " +
+                            "pcmMs=${selection.samples.size * 1000L / sampleRate} " +
+                            "windows=${stats[0]} cached=${stats[1]} ${speakerMemoTag()}",
+                    )
                 }
                 if (score != null) {
                     val callerThreshold = engineImpl.targetSpeakerConfig?.threshold ?: DEFAULT_TS_THRESHOLD
@@ -1344,6 +1407,10 @@ internal class SessionImpl(
         return prepared
     }
 
+    /** 声纹 embedding 记忆的累计命中/现算次数，附在打分指标后供真机分段报告。 */
+    private fun speakerMemoTag(): String =
+        speakerVerifier?.memoStats()?.let { "memoHits=${it[0]} memoMisses=${it[1]}" } ?: ""
+
     /** 懒加载声纹打分器（仅 decoder 线程）。extractor 不可用时返回 null（门控降级为放行）。 */
     private fun ensureVerifier(): SpeakerVerifier? {
         speakerVerifier?.let { return it }
@@ -1352,12 +1419,23 @@ internal class SessionImpl(
             Logger.w("session $sessionId target speaker enabled but extractor unavailable; gating disabled")
             return null
         }
-        return SpeakerVerifier(
+        val verifier = SpeakerVerifier(
             extractor = extractor,
             sampleRate = sampleRate,
             winSec = tsc.winSec,
             hopSec = tsc.hopSec,
-        ).also { speakerVerifier = it }
+            scoreLock = speakerScoreLock,
+        )
+        speakerSpeculator = SpeakerFinalScoreSpeculator(
+            sampleRate = sampleRate,
+            winSamples = (tsc.winSec * sampleRate).toInt().coerceAtLeast(1),
+            hopSamples = (tsc.hopSec * sampleRate).toInt().coerceAtLeast(1),
+            scoreLock = speakerScoreLock,
+            extractEmbedding = { samples -> verifier.extractEmbeddingForSpeculation(samples) },
+            onMetric = { message -> Logger.metric("session $sessionId $message") },
+        )
+        speakerVerifier = verifier
+        return verifier
     }
 
     /**
@@ -1374,6 +1452,39 @@ internal class SessionImpl(
         hasTargetEmbedding = targetEmbedding != null,
         hasWindowConfig = effectiveSpeakerVad != null,
     )
+
+    /**
+     * 语音进行中/静音保持期的投机刷新门控（decoder 线程调用）。
+     *
+     * 只在机主句已确认、无离场/拒绝挂起时运行（"目标已确认后降频"）；间隔、预算与
+     * 缓冲快照由 [SpeakerFinalScoreSpeculator] 判定。缓冲代由 [SpeakerPcmBuffers.fallbackEpoch]
+     * 给出，换代后旧代任务自动中止、缓存自动清空。
+     */
+    private fun maybeSubmitSpeakerSpeculation(speechActive: Boolean, reason: String) {
+        val speculator = speakerSpeculator ?: return
+        if (closed.get() || stopped.get()) return
+        if (!shouldScoreSpeakerFinal(targetSpeakerEnabled, speakerVadEnabled)) return
+        if (!svTargetConfirmed || svRejectCurrentUtterance || svAwaitingTargetAfterDeparture) return
+        val epoch = speakerPcmBuffers.fallbackEpoch()
+        speculator.maybeSubmitRefresh(
+            bufferLength = speakerPcmBuffers.fallbackSampleCountPublic(),
+            bufferProvider = { speakerPcmBuffers.fallbackSamples() },
+            epoch = epoch,
+            observedSample = speakerPcmBuffers.fallbackObservedCount().toLong(),
+            speechActive = speechActive,
+            reason = reason,
+        )
+    }
+
+    /** 端点 final 打分的窗嵌入解析器：投机缓存命中复用，未命中按原路径现算。 */
+    private fun speakerWindowEmbeddingResolver(
+        utteranceEpoch: Long,
+    ): ((FloatArray, Int) -> FloatArray?)? {
+        val speculator = speakerSpeculator ?: return null
+        return { samples, start ->
+            speculator.windowEmbedding(samples, utteranceEpoch, start)
+        }
+    }
 
     private fun maybeTriggerSpeakerVadEndpoint(samplesInChunk: Int): Boolean {
         val speakerVad = effectiveSpeakerVad ?: return false
@@ -1711,7 +1822,7 @@ internal class SessionImpl(
             "kind=SPEAKER_TURN sessionId=$sessionId resolver=acoustic " +
                 "inferMs=${(System.nanoTime() - startedNs) / 1_000_000L} " +
                 "decision=${if (split == null) "ambiguous" else "split"} " +
-                "reason=${finalizer.lastResolutionReason()}",
+                "reason=${finalizer.lastResolutionReason()} ${speakerMemoTag()}",
         )
         return split
     }
@@ -1995,6 +2106,15 @@ internal class SessionImpl(
 
     // -------- callback dispatch --------
 
+    /** decoder 线程：复核预览仍属于当前句且正式 stream 尚未出字，才作为 partial 发布。 */
+    private fun publishPreview(token: Long, text: String) {
+        val preview = partialPreview ?: return
+        if (closed.get() || stopped.get() || !preview.isCurrent(token) || lastPartialText.isNotEmpty()) return
+        preview.finishForSession()
+        Logger.metric("kind=PREVIEW action=publish sessionId=$sessionId chars=${text.length}")
+        postPartial(AsrResult(text = text))
+    }
+
     private fun postPartial(result: AsrResult) {
         // Speaker VAD only corrects committed finals. Partials remain speculative; the public
         // adapter still applies the caller's enablePartialResult setting at delivery time.
@@ -2009,6 +2129,7 @@ internal class SessionImpl(
      * 如果 ITN / 标点都没启用，PostProcessor 的处理是 no-op，链路一致但不增加耗时。
      */
     private fun postFinalToProcessor(raw: AsrResult, endSample: Long = publicSamplesFed) {
+        if (raw.text.isNotEmpty()) partialPreview?.finishForSession() else partialPreview?.stop()
         ResultAudioTimeline.record(raw, endSample)
         finalCallbackOrderGate.onFinalQueued()
         postProcessor.postFinal(raw)
@@ -2041,6 +2162,7 @@ internal class SessionImpl(
     }
 
     private fun postEndpoint() {
+        partialPreview?.stop()
         speechBoundarySignals.endpoint()
         callbackHandler.post {
             safeCallback { callback.onEndpoint() }

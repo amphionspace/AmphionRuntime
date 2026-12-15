@@ -241,9 +241,9 @@ required = {
     "resources/rawfile/amphion-dingqiao/campplus.onnx",
     "resources/rawfile/amphion-dingqiao/pyannote-segmentation-3.0.onnx",
 }
-sortformer_dir = local_speaker_turn.parent / "sortformer-66M-4spk"
+sortformer_dir = local_speaker_turn.parent / "sortformer-66M-4spk-onnx"  # sortformer_diarization_v2.json
 sortformer_files = [
-    "pre_encode.ort", "encoder_layers.int8.ort", "speaker_head.ort", "spkcache_update.ort",
+    "pre_encode.onnx", "encoder_layers.int8.onnx", "speaker_head.onnx", "spkcache_update.onnx",
     "learnable_sil_emb.npy", "mel_window_hann400_periodic_false.npy", "mel_filterbank_128x257_slaney.npy",
 ]
 for name in sortformer_files:

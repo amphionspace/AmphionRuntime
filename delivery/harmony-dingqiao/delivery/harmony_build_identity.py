@@ -50,13 +50,13 @@ OPTIONAL_HAP_MODELS = {
     "speaker_turn_segmentation":
         "resources/rawfile/amphion-dingqiao/pyannote-segmentation-3.0.onnx",
     "sortformer_pre_encode":
-        "resources/rawfile/amphion-dingqiao/sortformer-66M-4spk/pre_encode.ort",
+        "resources/rawfile/amphion-dingqiao/sortformer-66M-4spk/pre_encode.onnx",
     "sortformer_encoder_layers_int8":
-        "resources/rawfile/amphion-dingqiao/sortformer-66M-4spk/encoder_layers.int8.ort",
+        "resources/rawfile/amphion-dingqiao/sortformer-66M-4spk/encoder_layers.int8.onnx",
     "sortformer_speaker_head":
-        "resources/rawfile/amphion-dingqiao/sortformer-66M-4spk/speaker_head.ort",
+        "resources/rawfile/amphion-dingqiao/sortformer-66M-4spk/speaker_head.onnx",
     "sortformer_spkcache_update":
-        "resources/rawfile/amphion-dingqiao/sortformer-66M-4spk/spkcache_update.ort",
+        "resources/rawfile/amphion-dingqiao/sortformer-66M-4spk/spkcache_update.onnx",
     "sortformer_learnable_sil_emb":
         "resources/rawfile/amphion-dingqiao/sortformer-66M-4spk/learnable_sil_emb.npy",
     "sortformer_mel_window":
@@ -165,8 +165,8 @@ def source_fingerprint() -> str:
     return digest.hexdigest()
 
 
-SORTFORMER_MANIFEST = REPO_ROOT / "delivery/harmony-dingqiao/delivery/sortformer_diarization_v1.json"
-SORTFORMER_SHARED_DIR = Path("shared/models/asr/dingqiao/sortformer-66M-4spk")
+SORTFORMER_MANIFEST = REPO_ROOT / "delivery/harmony-dingqiao/delivery/sortformer_diarization_v2.json"
+SORTFORMER_SHARED_DIR = Path("shared/models/asr/dingqiao/sortformer-66M-4spk-onnx")
 
 
 def sortformer_asset_names() -> list[str]:

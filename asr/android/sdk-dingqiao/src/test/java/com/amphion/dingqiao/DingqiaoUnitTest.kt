@@ -433,6 +433,18 @@ class DingqiaoEngineConfigTest {
     }
 
     @Test
+    fun buildSessionConfig_partialPreviewDefaultsOnAndFollowsPartialResult() {
+        fun preview(extra: Map<String, Any>) =
+            DingqiaoEngineConfig.buildSessionConfig(StartParams("s1", AudioInfo(), extra), speakerModelPath = null)
+                .partialPreview
+        assertEquals(true, preview(emptyMap()))
+        assertEquals(false, preview(mapOf("enablePartialPreview" to false)))
+        // 关闭中间结果时预览没有出口，不应再占 CPU。
+        assertEquals(false, preview(mapOf("enablePartialResult" to false)))
+        assertEquals(false, preview(mapOf("enablePartialResult" to false, "enablePartialPreview" to true)))
+    }
+
+    @Test
     fun buildSessionConfig_noSpeakerModelDropsSpeakerVad() {
         val sc = DingqiaoEngineConfig.buildSessionConfig(
             StartParams("s1", AudioInfo(), mapOf("vadEnd" to 800)),

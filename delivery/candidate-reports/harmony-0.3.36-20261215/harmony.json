@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "product": "asr",
+  "platform": "harmony",
+  "version": "0.3.36",
+  "source_commit": "1f2379bb8889e3fe65bed7f0fc7c1b90b5905ed7",
+  "source_commit_scope": "PR #348 HEAD. Includes the grouped-license support merged to main as PR #351 (cherry-picked bf3c53c5 / 8b076310) and the release-doc update 1f2379bb.",
+  "branch": "perf/asr-preview-tail-latency",
+  "published": false,
+  "status": "UNPUBLISHED",
+  "supersedes": "0.3.35 (188f8ea8, not sent; contents included). Earlier 0.3.36 builds at 1cea, 3e3d3b5a and b2979730 were never sent and are superseded by this build; their package bodies were deleted, hashes kept in each stage's SUPERSEDED.txt.",
+  "artifact": "Amphion-Harmony-ASR-Complete-0.3.36.zip",
+  "size_bytes": 1950216371,
+  "sha256": "fd4ec7967d223af429e27c61c723cb4ec166ca4ccd353a189d453c5aefa742f1",
+  "real_build_date": "2026-12-15",
+  "qualification_scope": "Local complete candidate: no official-release approval or remote archive.",
+  "changes": [
+    "Placeholder first token: speculative decode on onset energy, publish the first character/word as a partial once VAD confirms speech; first text from onset median normal 684->310 ms, owner 686->308 ms",
+    "Session-final suppressed by the speech-evidence gate still emits an empty isLast: end-to-final 1.8 s -> 0.24~0.34 s",
+    "Owner VAD clean-prefix re-decode with no ASR evidence falls back to the speculative stream instead of DECODE_FAILED 1002200011 (P6); unused prepared prefix stream is closed",
+    "Diarization handoff: a unit grazed only at its tail by a short two-speaker overlap keeps its own speaker; overlap and secondary speaker still published",
+    "Grouped license: one amphion-license.lic may hold ASR+TTS devices (outer grant) and ASR-only devices (signed asrOnlyGrant, deviceGrantMode dual-base-asr-supplement-v1); checkDeviceBinding follows the same rule"
+  ],
+  "complete_package": {
+    "files": 81,
+    "layout_crc": "PASS",
+    "directories": ["release-sdk", "diagnostics-sdk", "diagnostics-demo", "demo-source", "docs"]
+  },
+  "release_sdk": {
+    "artifact": "amphion-harmony-asr-sdk-v0.3.36-20261215.zip",
+    "size_bytes": 393116267,
+    "sha256": "a96b8f610599f30bccae5dca413ca6b3a1ef6b8da448201d610750ad368d466d",
+    "api23_status": "PASS",
+    "api23_compiled_ts_files": 56,
+    "redaction": "PASS",
+    "consumer_compile": "PASS",
+    "grouped_license_code_present": "packaged HAR License.ets carries dual-base-asr-supplement-v1"
+  },
+  "diagnostics_sdk": {
+    "artifact": "Amphion-ASR-Diagnostics-SDK.zip",
+    "bytes": 777984373,
+    "sha256": "016111769e315ab98a126bbfca96b21d2a584750a24ff6aca83d911305fe8498",
+    "packaged_signed_hap_sha256": "99f2993cf5195aac0f3ab01fbe4bcdb2d7f0a1617a345fe28d3b2008d5832e2b",
+    "device_evidence_bound_to_packaged_hap": true
+  },
+  "device_gates": {
+    "bound_to": "packaged diagnostics HAP of this build (versionCode 336, build_mode diagnostics, git_commit 1f2379bb)",
+    "customer-ptt": {"requested": 12, "completed": 12, "gate_status": "PASS", "memory_status": "PASS", "raw_report_sha256": "6d4caf60a7e2fab2f48c6a6dde02d5558a1955d6af7ade7b5e4a51f73d1c65d9"},
+    "speaker-vad-turn": {"requested": 2, "completed": 2, "gate_status": "PASS", "memory_status": "PASS", "raw_report_sha256": "a0936c8c43f96f2dd5e749ead3e10f67ac8b046b9df1f2e30dba89674cc766e8"},
+    "diarization-windows": {"requested": 4, "completed": 4, "gate_status": "PASS", "memory_status": "INCONCLUSIVE", "speaker_counts": "1/4/4/4", "raw_report_sha256": "396f9cafd00d124bbdf9f83747456a62570a0432f504ac6c78939fd1d5101b6d"},
+    "acceptance_summary_sha256": "4776793c6e07023b6dbe0f34177aca0daf6b3e2664126dd8906ae6ed59c82894"
+  },
+  "customer_m1_m5": "4/5 on this build; per-case final counts and chars identical to 0.3.35; M1 missing endpoint as in 0.3.35",
+  "reused_evidence": {
+    "basis": "Runtime code differs from 3e3d3b5a/b2979730 only in license verification (run once at init); recognition, VAD, voiceprint and diarization paths are byte-identical in source. Gates and M1~M5 were rerun on this build; the items below were not.",
+    "functional_modes": "19/19 sdk=PASS on the 3e3d3b5a/b2979730 diagnostics HAP (voiceprint-vad-begin rerun with numpy/onnxruntime venv on b2979730)",
+    "finish_compat": "callback-api-reentrant PASS, finish-shutdown PASS (3e3d3b5a)",
+    "p6": "0.5 s containment-prefix injection reproduces 1002200011 before the fix and completes with 0 native streams after; customer 7 clips identical with and without the fix (evidence ~/amphion-evidence/20261215-p6)"
+  },
+  "license_verification": {
+    "unit": "test_harmony_license_asr_only_grant.py 7/7 executes the real License.ets under Node (kits replaced); main version fails 3 (reproduces 6007)",
+    "real_grouped_file": "DEL-TEST-OFFLINE-20261215-MIXED-001 with production trust set: 81 dual devices OK, 10 ASR-only devices OK, unlisted 6007",
+    "device": "ArkTS strict compile PASS; Mate 80 with the demo's standard device-bound license reaches ready"
+  },
+  "independent_demo_source_build": {
+    "status": "PASS",
+    "note": "demo-source extracted from the final ZIP built with CLT hvigorw (unsigned 0907aab7…f422); a local copy received the signing config and license (intentionally absent from the package); signed HAP 2efae5ca…e2b3 installed, showed the ready state, and a 2-utterance recognition smoke passed with 0 native streams left."
+  },
+  "pre_freeze_attempts": "b2979730 H7_9 first pass failed with 'No space left on device' while copying the signed release HAP (logs kept in 20261215-release/harmony/h7_9-fail-nospace); disk freed and steps 7-9 rerun from scratch at the same commit.",
+  "not_run": [
+    "low-end device (EC521S) CPU/thermal and backlog behaviour (merge blocker)",
+    "diarization DER re-measurement and long-run memory",
+    "runtime disconnected-network/traffic observation",
+    "release/publish/remote archive"
+  ],
+  "previously_verified_customer_receipt": "0.3.30; 0.3.31~0.3.35 were candidates and were not sent."
+}

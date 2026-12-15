@@ -2,6 +2,8 @@ package com.amphion.asr.internal
 
 import com.amphion.asr.AsrError
 import com.amphion.asr.AsrErrorCode
+import com.amphion.asr.AsrTextNormalization
+import com.amphion.asr.AsrTextNormalizationSpan
 import com.k2fsa.sherpa.onnx.WetextItn
 import com.k2fsa.sherpa.onnx.WetextItnConfig
 import java.io.File
@@ -74,6 +76,25 @@ internal class InternalWeitnEngine(taggerFst: File, verbalizerFst: File) : AutoC
                 text
             }
         }
+    }
+
+    /**
+     * 对 [text] 规整并给出来源范围；只在对齐结果的文本与 [normalized]（同一输入的 [normalize] 输出）
+     * 完全相同时返回，保证公开文本不因取对齐而改变。空串 / 已 close / native 失败 / 无来源范围时返回 null。
+     */
+    fun alignment(text: String, normalized: String): AsrTextNormalization? {
+        if (text.isEmpty() || closed.get()) return null
+        val aligned = when (val r = NativeGuard.run("WetextItn.normalizeWithAlignment") {
+            nativeImpl.normalizeWithAlignment(text)
+        }) {
+            is NativeResult.Ok -> r.value
+            is NativeResult.Err -> null
+        } ?: return null
+        if (aligned.text != normalized || aligned.spans.isEmpty() || aligned.spans.size % 4 != 0) return null
+        val spans = (aligned.spans.indices step 4).map { i ->
+            AsrTextNormalizationSpan(aligned.spans[i], aligned.spans[i + 1], aligned.spans[i + 2], aligned.spans[i + 3])
+        }
+        return AsrTextNormalization(aligned.text, spans)
     }
 
     override fun close() {
