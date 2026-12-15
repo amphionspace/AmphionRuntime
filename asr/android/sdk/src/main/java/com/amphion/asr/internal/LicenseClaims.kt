@@ -23,6 +23,8 @@ package com.amphion.asr.internal
  * @property installTier 装机量档位（声明性）
  * @property features 授权能力；当前仅允许 ASR / TTS
  * @property sdkMajor 兼容的 SDK 大版本；-1 表示未声明
+ * @property deviceGrantMode 分组授权模式；`dual-base-asr-supplement-v1` 表示签名内另含仅 ASR 设备组
+ * @property asrOnlyGrant 签名内仅 ASR 设备组的独立签名信封（JSON 原文）；非分组授权为 null
  */
 internal data class LicenseClaims(
     val licenseId: String,
@@ -43,6 +45,8 @@ internal data class LicenseClaims(
     val installTier: String,
     val features: List<String>,
     val sdkMajor: Int,
+    val deviceGrantMode: String = "",
+    val asrOnlyGrant: String? = null,
 ) {
     val boundApplicationId: String
         get() = applicationId.ifBlank { bundleName }

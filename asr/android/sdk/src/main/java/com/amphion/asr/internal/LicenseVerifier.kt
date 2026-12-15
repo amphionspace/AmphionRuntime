@@ -53,6 +53,9 @@ internal object LicenseVerifier {
 
     private const val DAY_MS = 24L * 60 * 60 * 1000
 
+    /** 签发端 `deviceGrantMode`：外层双能力设备 + 签名内独立签名的仅 ASR 新增设备组。 */
+    private const val GROUPED_ASR_SUPPLEMENT = "dual-base-asr-supplement-v1"
+
     /** 校验结果：成功时 [errorCode] = [AsrErrorCode.OK]。 */
     internal class Result(
         val status: AmphionLicenseStatus,
@@ -106,6 +109,30 @@ internal object LicenseVerifier {
             ) { Base64.decode(it, Base64.NO_WRAP) }
         }
 
+        return verifyEnvelope(
+            ctx, licenseText, publicKeyB64, expiryGraceDays, deviceIdProvider,
+            sdkMajor, sdkReleaseDate, requiredFeature, nowMillis, parent = null,
+        )
+    }
+
+    /**
+     * SN 白名单信封（步骤 3~10）。[parent] 非空时校验的是外层签名内的仅 ASR 设备组：
+     * 它必须独立验签、与外层同策略且两组设备互斥，之后按同样规则逐项校验。
+     */
+    private fun verifyEnvelope(
+        ctx: Context,
+        licenseText: String,
+        publicKeyB64: String,
+        expiryGraceDays: Int,
+        deviceIdProvider: AmphionDeviceIdProvider?,
+        sdkMajor: Int,
+        sdkReleaseDate: String,
+        requiredFeature: String,
+        nowMillis: Long,
+        parent: LicenseClaims?,
+    ): Result {
+        val pkg = ctx.packageName ?: ""
+
         // 3. 解析信封 + payload + 签名字节。
         val payloadBytes: ByteArray
         val sigBytes: ByteArray
@@ -128,6 +155,11 @@ internal object LicenseVerifier {
         val signatureValid = verifyWithAnyTrustedKey(payloadBytes, sigBytes, publicKeyB64)
         if (!signatureValid) {
             return failWith(claims, AsrErrorCode.LICENSE_SIGNATURE_INVALID, "signature mismatch")
+        }
+        if (parent != null) {
+            groupPolicyMismatch(parent, claims)?.let {
+                return failWith(claims, AsrErrorCode.LICENSE_MALFORMED, "asrOnlyGrant $it")
+            }
         }
 
         // 6. 应用包白名单。旧 license 没有策略字段，继续按原有 ASR 语义仅记录。
@@ -202,6 +234,14 @@ internal object LicenseVerifier {
             val have = DeviceLicenseFingerprint.compute(ctx, deviceIdProvider, claims.deviceIdSaltId)
                 ?: return failWith(claims, AsrErrorCode.LICENSE_DEVICE_MISMATCH, "device SN unavailable")
             if (!claims.authorizedDeviceHashes.contains(have)) {
+                // 分组授权：外层只列双能力设备，新增仅 ASR 设备在签名内的独立信封里。
+                val supplement = claims.asrOnlyGrant
+                if (parent == null && claims.deviceGrantMode == GROUPED_ASR_SUPPLEMENT && supplement != null) {
+                    return verifyEnvelope(
+                        ctx, supplement, publicKeyB64, expiryGraceDays, deviceIdProvider,
+                        sdkMajor, sdkReleaseDate, requiredFeature, nowMillis, parent = claims,
+                    )
+                }
                 return failWith(
                     claims,
                     AsrErrorCode.LICENSE_DEVICE_MISMATCH,
@@ -349,7 +389,25 @@ internal object LicenseVerifier {
             installTier = o.optString("installTier", ""),
             features = parseStringArray(o, "features"),
             sdkMajor = o.optInt("sdkMajor", -1),
+            deviceGrantMode = o.optString("deviceGrantMode", ""),
+            asrOnlyGrant = o.optJSONObject("asrOnlyGrant")?.toString(),
         )
+    }
+
+    /** 仅 ASR 设备组只能在能力上收窄外层：同客户、同绑定与期限、两组互斥，否则返回不一致项。 */
+    private fun groupPolicyMismatch(parent: LicenseClaims, grant: LicenseClaims): String? {
+        if (grant.asrOnlyGrant != null || grant.deviceGrantMode.isNotEmpty()) return "must not nest another grant"
+        if (grant.licenseId != parent.licenseId + "-ASR") return "licenseId mismatch"
+        if (grant.features.map { it.trim().uppercase(Locale.ROOT) }.toSet() != setOf("ASR")) return "features must be ASR only"
+        if (grant.authorizedDeviceHashes.isEmpty()) return "device set is empty"
+        if (grant.authorizedDeviceHashes.any(parent.authorizedDeviceHashes::contains)) return "overlaps dual-grant devices"
+        val policy = listOf<(LicenseClaims) -> Any>(
+            LicenseClaims::customer, LicenseClaims::applicationId, LicenseClaims::bundleName,
+            LicenseClaims::applicationBindingMode, LicenseClaims::applicationIds, LicenseClaims::signingCertDigest,
+            LicenseClaims::certSha256, LicenseClaims::deviceIdHashAlg, LicenseClaims::deviceIdSaltId,
+            LicenseClaims::expiresAt, LicenseClaims::maintenanceUntil, LicenseClaims::installTier, LicenseClaims::sdkMajor,
+        )
+        return if (policy.all { it(parent) == it(grant) }) null else "policy differs from the dual grant"
     }
 
     internal fun sdkMajorMatches(licensedMajor: Int, runtimeMajor: Int): Boolean =
