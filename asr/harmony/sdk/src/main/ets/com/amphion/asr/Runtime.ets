@@ -4054,7 +4054,12 @@ export class AsrSession {
       const preparedSamples = this.svPreparedPrefixSamples <= split.cutSample ?
         this.svPreparedPrefixSamples : 0;
       const preparedDecodeMs = preparedSamples > 0 ? this.svPreparedPrefixDecodeMs : 0;
-      if (preparedSamples > 0) prefixStream = this.svPreparedPrefixStream;
+      if (preparedSamples > 0) {
+        prefixStream = this.svPreparedPrefixStream;
+      } else if (this.svPreparedPrefixTask === undefined) {
+        // 预解码前缀长于切点时整条作废：当场关掉，不留到会话结束才被回收（P6 收尾残留原生流）。
+        this.svPreparedPrefixStream?.close();
+      }
       if (prefixStream === undefined) prefixStream = this.recognizer.createStream();
       const activePrefixStream: OnlineStream = prefixStream;
       this.svPreparedPrefixStream = undefined;
@@ -4074,7 +4079,9 @@ export class AsrSession {
       while (this.recognizer.isReady(prefixStream)) this.recognizer.decode(prefixStream);
       const clean = this.recognizer.getResult(prefixStream);
       if (clean.text.length === 0 && clean.tokens.length === 0) {
-        throw new Error('clean prefix re-decode produced no ASR evidence');
+        this.fallBackFromEmptyCleanPrefix(prefixStream, speculativeStream, speculativeStreamStartSample, split);
+        prefixStream = undefined;
+        return false;
       }
 
       this.speakerPcmBuffers.clearAll();
@@ -4213,7 +4220,13 @@ export class AsrSession {
       const preparedSamples = this.svPreparedPrefixSamples <= split.cutSample ?
         this.svPreparedPrefixSamples : 0;
       const preparedDecodeMs = preparedSamples > 0 ? this.svPreparedPrefixDecodeMs : 0;
-      if (preparedSamples > 0) prefixStream = this.svPreparedPrefixStream;
+      if (preparedSamples > 0) {
+        prefixStream = this.svPreparedPrefixStream;
+      } else {
+        // 预解码前缀长于切点时整条作废；上面已冻结扩展并等完其上全部任务，当场关掉，
+        // 不留到会话结束才被回收（P6 收尾残留原生流）。
+        this.svPreparedPrefixStream?.close();
+      }
       if (prefixStream === undefined) prefixStream = this.recognizer.createStream();
       const activePrefixStream: OnlineStream = prefixStream;
       this.svPreparedPrefixStream = undefined;
@@ -4255,13 +4268,16 @@ export class AsrSession {
         this.streamStartSample = speculativeStreamStartSample;
         return false;
       }
+      const clean = this.recognizer.getResult(prefixStream);
+      if (clean.text.length === 0 && clean.tokens.length === 0) {
+        // 判空在写入前缀分数之前：回退后整句按推测结果重新打分，不能沿用只属于前缀的分数。
+        this.fallBackFromEmptyCleanPrefix(prefixStream, speculativeStream, speculativeStreamStartSample, split);
+        prefixStream = undefined;
+        return false;
+      }
       if (!this.svSpeakerScorePrepared) {
         this.svCleanPrefixSpeakerScore = cleanPrefixScore;
         this.svSpeakerScorePrepared = true;
-      }
-      const clean = this.recognizer.getResult(prefixStream);
-      if (clean.text.length === 0 && clean.tokens.length === 0) {
-        throw new Error('clean prefix re-decode produced no ASR evidence');
       }
 
       this.speakerPcmBuffers.clearAll();
@@ -4331,6 +4347,24 @@ export class AsrSession {
       this.close();
       return true;
     }
+  }
+
+  /**
+   * 前缀重解码没有任何 text/token（实测保守前缀只有 0.5 s 且落在无字处）：不切分、不报错，
+   * 退回推测结果，由调用方按正常端点/收尾路径走同一套机主门控，非机主段仍会被相似度拒绝。
+   * 与安卓 clean-prefix-empty-fallback 相同；此前这里抛 DECODE_FAILED 并关闭整个会话。
+   */
+  private fallBackFromEmptyCleanPrefix(prefixStream: OnlineStream, speculativeStream: OnlineStream,
+    speculativeStreamStartSample: number, split: SpeakerTurnSplit): void {
+    prefixStream.close();
+    this.stream = speculativeStream;
+    this.streamStartSample = speculativeStreamStartSample;
+    Logger.metric(`kind=SPEAKER_TURN sessionId=${this.sessionId} decision=clean-prefix-empty-fallback ` +
+      `cutSample=${split.cutSample}`);
+    const message = `speaker turn clean prefix had no ASR evidence (cutSample=${split.cutSample}); keeping speculative final`;
+    this.callbackGate.invoke((): void => {
+      this.callback.onDebug?.(message);
+    });
   }
 
   private resolveSpeakerTurnContainment(finalizer: SpeakerTurnFinalizer,
