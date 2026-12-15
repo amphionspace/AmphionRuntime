@@ -62,6 +62,14 @@ python3 -m venv .venv
 
 客户 ZIP 固定只含六个文件，不含明文 SN、设备哈希全集、源文件、私钥位置或本机绝对路径。验收回执在 ZIP 外生成，因为 ZIP 不能包含自身摘要。Git 台账只保存随机 `snSetId`、数量和产物摘要；原始申请、计划、签发回执、验收回执和正式 ZIP 应保存在组织批准的受控制品域。
 
+### 1.1 单文件分组授权（本地签发，先验证接入）
+
+仅在上期完整快照是 ASR＋TTS、本期无移除且新增只开 ASR 时，显式指定 `policy.features=["ASR","TTS"]`、`policy.newDeviceFeatures=["ASR"]`，并提供同一客户、同一项目、策略未变的 `previousLicenseId` 和原始申请。计划会固定上期快照及两组设备数。上期清单必须与本次申请的双能力分组完全一致；不要把曾多开 TTS 的整包当作基线。
+
+`amphion-license.lic` 仍是一个 ECDSA 签名信封。签名内 `features` 和 `authorizedDeviceHashes` 仅对应原双授权设备。`deviceGrantMode=dual-base-asr-supplement-v1` 表示签名内还包含 `asrOnlyGrant`，它是对新增设备独立签名的标准 ASR 信封，ID 为主 ID 后缀 `-ASR`。两组非空且互斥。禁止展平为同一个白名单。
+
+ASR SDK 自鸿蒙 0.3.36、安卓 0.3.18 起直接读取这种文件：先验外签，本机不在外层名单时再验内签、同策略、组间互斥和 SN 归属，未命中则拒绝；仅 ASR 组设备要求 TTS 时拒绝。更早版本只识别外层设备，新增设备会报 6007：现场设备未全部升级前，可用 `select_license.py` 在部署时按 SN 离线选取当前设备的有效文件。`verify` 仅表示签名与清单核验通过，不等同于已部署或已验证目标机。旧版单组校验工具不适用于全量统计。现场设备未全部升级前不要整包推送，也不要把签发直接登记为现场已交付。
+
 ## 2. 一次性生成密钥对
 
 ```bash
