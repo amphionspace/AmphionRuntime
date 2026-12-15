@@ -106,7 +106,7 @@ SDK 端 LicenseVerifier（internal）在 AmphionRuntime.init 内执行：
 7. sdkMajor 与当前 SDK 大版本不符 → 6008。
 8. maintenanceUntil 早于当前 SDK 发布时间 → 6009。
 9. features 不包含 ASR → 6010。
-10. authorizedDeviceHashes 非空且 SN 哈希未命中 → 6007。
+10. authorizedDeviceHashes 非空且 SN 哈希未命中 → 6007；分组授权（`deviceGrantMode=dual-base-asr-supplement-v1`）再校验签名内的仅 ASR 设备组 `asrOnlyGrant`：独立验签，编号为外层加 `-ASR`，能力仅 ASR，客户、绑定、期限、大版本与哈希盐同外层，两组互斥；不符 → 6002，验签失败 → 6003，仍未命中 → 6007，组内设备要求 TTS → 6010。
 11. 全过 → LICENSED。
 
 ### 4.3 失败策略
