@@ -22,6 +22,7 @@
 ### Added
 
 - 基础 SDK `AsrResult` 新增可选字段 `textNormalization`（`AsrTextNormalization` / `AsrTextNormalizationSpan`，与鸿蒙同义）：ITN 规整文本与逐段来源范围，未做 ITN 或无法明确映射时为 `null`。对外公开接口不变。
+- **单文件分组授权**：同一个 `amphion-license.lic` 可同时包含 ASR＋TTS 设备与仅 ASR 设备（外层列双能力设备，签名内另附仅 ASR 设备的独立签名声明）。SDK 先核对外层，本机不在外层时再核对仅 ASR 组；仅 ASR 组须与外层同客户、同绑定与期限且两组互斥，否则拒绝。普通授权文件的校验不变。仅 ASR 组设备要求 TTS 返回 6010。0.3.17 及更早版本只识别外层设备，仅 ASR 组设备会报设备未授权（6007）。
 
 ## [0.3.17] - 2026-12-14
 
