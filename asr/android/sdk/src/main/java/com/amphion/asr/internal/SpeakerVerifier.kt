@@ -111,10 +111,41 @@ internal class SpeakerVerifier(
         return targetEmbs.maxOf { cosine(emb, it) }
     }
 
+    /**
+     * 按 PCM 内容记忆的 embedding（键 = 长度 + FNV-1a 64 校验和，与窗缓存同一口径）。
+     * 同一段 PCM 经同一 extractor 给出同一 embedding，所以命中与现算分数逐位一致；
+     * 换人判定反复给同一批候选窗打分、切分后前缀整句重打分都靠它免去重算。
+     */
+    private class Memo(val length: Int, val embedding: FloatArray)
+
+    private val memo = object : LinkedHashMap<Long, Memo>(MEMO_CAPACITY, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Memo>?): Boolean =
+            size > MEMO_CAPACITY
+    }
+    private val memoHits = java.util.concurrent.atomic.AtomicLong()
+    private val memoMisses = java.util.concurrent.atomic.AtomicLong()
+
+    /** 记忆命中/现算次数快照：[hits, misses]。 */
+    internal fun memoStats(): LongArray = longArrayOf(memoHits.get(), memoMisses.get())
+
     /** 单次 embedding 提取；提供 scoreLock 时串行执行（与投机刷新互斥）。 */
     private fun extract(samples: FloatArray): FloatArray? {
-        val lock = scoreLock ?: return extractEmbedding(extractor, samples, sampleRate)
-        return synchronized(lock) { extractEmbedding(extractor, samples, sampleRate) }
+        val key = windowChecksum(samples, 0, samples.size)
+        synchronized(memo) {
+            memo[key]?.takeIf { it.length == samples.size }?.let {
+                memoHits.incrementAndGet()
+                return it.embedding
+            }
+        }
+        memoMisses.incrementAndGet()
+        val lock = scoreLock
+        val embedding = if (lock == null) {
+            extractEmbedding(extractor, samples, sampleRate)
+        } else {
+            synchronized(lock) { extractEmbedding(extractor, samples, sampleRate) }
+        } ?: return null
+        synchronized(memo) { memo[key] = Memo(samples.size, embedding) }
+        return embedding
     }
 
     /** 投机刷新（后台线程）取单窗 embedding 的入口：与 decoder 打分共用 scoreLock 串行。 */
@@ -122,6 +153,8 @@ internal class SpeakerVerifier(
         extract(samples)
 
     internal companion object {
+        /** 记忆容量：约覆盖 25 s 整句的 2.5 s/1 s 窗与换人判定的候选窗，每条只占一个 embedding。 */
+        const val MEMO_CAPACITY = 256
 
         /**
          * 多模板注册：多段 raw embedding 取均值并 L2 归一。供 [SpeakerEnroller] 复用。

@@ -1357,7 +1357,7 @@ internal class SessionImpl(
                     Logger.metric(
                         "kind=SPEAKER_FINAL_SCORE sessionId=$sessionId phase=consumed " +
                             "pcmMs=${selection.samples.size * 1000L / sampleRate} " +
-                            "windows=${stats[0]} cached=${stats[1]}",
+                            "windows=${stats[0]} cached=${stats[1]} ${speakerMemoTag()}",
                     )
                 }
                 if (score != null) {
@@ -1406,6 +1406,10 @@ internal class SessionImpl(
         }
         return prepared
     }
+
+    /** 声纹 embedding 记忆的累计命中/现算次数，附在打分指标后供真机分段报告。 */
+    private fun speakerMemoTag(): String =
+        speakerVerifier?.memoStats()?.let { "memoHits=${it[0]} memoMisses=${it[1]}" } ?: ""
 
     /** 懒加载声纹打分器（仅 decoder 线程）。extractor 不可用时返回 null（门控降级为放行）。 */
     private fun ensureVerifier(): SpeakerVerifier? {
@@ -1818,7 +1822,7 @@ internal class SessionImpl(
             "kind=SPEAKER_TURN sessionId=$sessionId resolver=acoustic " +
                 "inferMs=${(System.nanoTime() - startedNs) / 1_000_000L} " +
                 "decision=${if (split == null) "ambiguous" else "split"} " +
-                "reason=${finalizer.lastResolutionReason()}",
+                "reason=${finalizer.lastResolutionReason()} ${speakerMemoTag()}",
         )
         return split
     }
