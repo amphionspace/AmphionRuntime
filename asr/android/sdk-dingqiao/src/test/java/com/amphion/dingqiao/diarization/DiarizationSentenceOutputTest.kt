@@ -425,4 +425,31 @@ class DiarizationSentenceOutputTest {
         unicode.applySpeakerTurns(listOf(turn(0, 200, "S1")))
         assertEquals("S1", unicode.sentenceUtterances().single().speakerId)
     }
+
+    @Test fun handoffOverlapAfterTheLastTokenKeepsTheSpeakersSentence() {
+        // 自录两人对话："耽误您10min。"整句在 S1 轨道里，单元区间按契约延伸到下一单元首 token，
+        // 只在末尾碰到换人交接的短暂双槽段与 S2 的开头；归 S1，重叠与次说话人照常发布。
+        val state = sample(listOf(turn(0, 750, "S1"), turn(750, 900, "S1", listOf("S2")), turn(900, 1200, "S2")))
+        val result = state.sentenceUtterances().single()
+        assertEquals("S1", result.speakerId)
+        assertTrue(result.overlap)
+        assertEquals(listOf("S2"), result.secondarySpeakerIds)
+        // 整句的临时归属（更新通道）不放宽，仍按契约给 UNKNOWN。
+        assertEquals("UNKNOWN", state.currentAssignment("u1")!!.speakerId)
+    }
+
+    @Test fun handoffRuleCannotHideAnInterjectionAMixedTokenOrALongOverlap() {
+        for (turns in listOf(
+            // 别人的短插话落在首末 token 之间。
+            listOf(turn(0, 300, "S1"), turn(300, 400, "S2"), turn(400, 850, "S1"), turn(850, 900, "S1", listOf("S2"))),
+            // 末 token 落在别人的轨道里：一个单元里真的换了人。
+            listOf(turn(0, 500, "S1"), turn(500, 600, "S1", listOf("S2")), turn(600, 1000, "S2")),
+            // 首末 token 之间重叠超过 30%：真实重叠。
+            listOf(turn(0, 300, "S1"), turn(300, 750, "S1", listOf("S2")), turn(750, 1000, "S2")),
+            // 一开口就在重叠段里。
+            listOf(turn(0, 150, "S1", listOf("S2")), turn(150, 800, "S1"), turn(800, 1000, "S2")),
+        )) {
+            assertEquals("UNKNOWN", sample(turns).sentenceUtterances().single().speakerId)
+        }
+    }
 }

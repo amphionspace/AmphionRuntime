@@ -90,6 +90,9 @@ const UNKNOWN_SPEAKER = 'UNKNOWN';
 const MAX_UNKNOWN_BACKFILL_MS = 2_500;
 // Measured streaming ASR token emission lag; not an identity threshold. See the same document.
 const MAX_TOKEN_EMISSION_LAG_MS = 600;
+// 换人交接段（Sortformer 在换人处给出的短暂双槽激活）在单元首末 token 之间的最大占比；
+// 超过即视为真实重叠，不按主说话人归属。与安卓 HANDOFF_MAX_OVERLAP_SHARE 相同。
+const HANDOFF_MAX_OVERLAP_SHARE = 0.3;
 
 function overlapMs(beginA: number, endA: number, beginB: number, endB: number): number {
   return Math.max(0, Math.min(endA, endB) - Math.max(beginA, beginB));
@@ -436,6 +439,39 @@ export class SpeakerDiarizationTranscriptState {
     });
   }
 
+  // 换人交接的句尾重叠：本单元每个 token 都归同一个已知说话人 P，首 token 落在 P 单独说话的轨道里，
+  // 首末 token 之间只有 P 自己的轨道或主说话人是 P 的重叠段且重叠不超过 HANDOFF_MAX_OVERLAP_SHARE，
+  // 别人只出现在末 token 之后——那是下一单元的开头（单元区间按契约延伸到下一单元首 token）。此时本单元
+  // 归 P，重叠标记与次说话人照常发布。整句重叠、较长重叠、重叠之后 P 又单独说话（别人中途插入）、
+  // 别人的轨道落在首末 token 之间（短插话）或单元里有 UNKNOWN 轨道时，仍按原规则不给单一归属。
+  private handoffTailOwner(unit: StoredUtterance, parts: DiarizedTranscriptUtterance[],
+    turns: SpeakerTimelineTurn[], overlap: boolean, bounded: boolean): string | undefined {
+    if (!overlap || !bounded || parts.length === 0 || unit.tokenTimesMs.length === 0) return undefined;
+    const owner = parts[0].speakerId;
+    if (owner === UNKNOWN_SPEAKER || owner === 'UNKNOWN_SECONDARY' ||
+      parts.some(part => part.speakerId !== owner)) return undefined;
+    const firstToken = unit.tokenTimesMs[0];
+    const lastToken = unit.tokenTimesMs[unit.tokenTimesMs.length - 1];
+    const alone = (turn: SpeakerTimelineTurn): boolean =>
+      !(turn.overlap ?? false) && turn.secondarySpeakerIds.every(id => id === owner);
+    if (!turns.some(turn => turn.speakerId === owner && alone(turn) &&
+      firstToken >= turn.beginTime && firstToken < turn.endTime)) return undefined;
+    const overlapInSpeech = turns.filter(turn => turn.overlap ?? false)
+      .reduce((sum, turn) => sum + overlapMs(firstToken, lastToken, turn.beginTime, turn.endTime), 0);
+    if (overlapInSpeech > (lastToken - firstToken) * HANDOFF_MAX_OVERLAP_SHARE) return undefined;
+    // 交接只能是"P 单独 → P 与别人重叠 → 别人"：重叠之后 P 又单独说话，是别人中途插进来的真实重叠。
+    const overlapBegins = turns.filter(turn => turn.overlap ?? false).map(turn => turn.beginTime);
+    if (overlapBegins.length === 0) return undefined;
+    const firstOverlap = Math.min(...overlapBegins);
+    if (turns.some(turn => turn.speakerId === owner && alone(turn) && turn.beginTime >= firstOverlap)) return undefined;
+    const clean = turns.every(turn => {
+      if (turn.speakerId === UNKNOWN_SPEAKER) return false;
+      if (turn.speakerId === owner) return (turn.overlap ?? false) || alone(turn);
+      return turn.beginTime >= lastToken;
+    });
+    return clean ? owner : undefined;
+  }
+
   private presentationAlignment(utterance: StoredUtterance): TranscriptPresentationAlignment | undefined {
     const direct = this.alignmentTo(utterance, utterance.text);
     if (direct !== undefined || utterance.presentation === undefined) return direct;
@@ -553,8 +589,10 @@ export class SpeakerDiarizationTranscriptState {
           const sameSpeakerOverlap = turn.secondarySpeakerIds.length > 0 && others.length === 0;
           return this.blocksBackfillWith(others, (turn.overlap ?? false) && !sameSpeakerOverlap);
         });
-        const single = known.length === 1 && !blocked && bounded && parts.length > 0 &&
+        const unanimous = known.length === 1 && !blocked && bounded && parts.length > 0 &&
           parts.every(part => part.speakerId === known[0]);
+        const owner = unanimous ? known[0] : this.handoffTailOwner(utterance, parts, turns, overlap, bounded);
+        const single = owner !== undefined;
         const inferred = parts.some(part => part.speakerInferred) ||
           (single && turns.some(turn => turn.speakerId === UNKNOWN_SPEAKER));
         return {
@@ -564,10 +602,10 @@ export class SpeakerDiarizationTranscriptState {
           text: utterance.text,
           beginTime: utterance.beginTime,
           endTime: utterance.endTime,
-          speakerId: single ? known[0] : UNKNOWN_SPEAKER,
+          speakerId: owner ?? UNKNOWN_SPEAKER,
           // Keep the unidentified secondary even when the primary is kept: the
           // sentence observed another voice, and that must not be swallowed.
-          secondarySpeakerIds: single ? visibleSecondaryIds(Array.from(observedSecondaries).sort(), known[0]) :
+          secondarySpeakerIds: owner !== undefined ? visibleSecondaryIds(Array.from(observedSecondaries).sort(), owner) :
             Array.from(participants).sort(),
           confidence: single && !inferred ? Math.min(...parts.map(part => part.confidence ?? 0)) : 0,
           overlap,
