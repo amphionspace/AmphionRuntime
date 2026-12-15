@@ -670,6 +670,50 @@
       "operator": "momo",
       "deliveredAt": "2026-12-01",
       "status": "delivered"
+    },
+    {
+      "requestId": "REQ-TEST-OFFLINE-20261215-ASR-ONLY-001",
+      "licenseId": "LIC-TEST-OFFLINE-20261215-ASR-ONLY-001",
+      "deliveryId": "DEL-TEST-OFFLINE-20261215-ASR-ONLY-001",
+      "customerId": "test",
+      "projectId": "offline-test",
+      "previousLicenseId": null,
+      "snSetId": "SNSET-9965D99824CF4784947F52C9A691C1C5",
+      "uniqueSnCount": 2,
+      "policy": {
+        "features": [
+          "ASR"
+        ],
+        "sdkMajor": 1,
+        "installTier": "",
+        "applicationRecord": {
+          "mode": "none"
+        },
+        "certificateBinding": {
+          "mode": "none"
+        },
+        "runtimeExpiry": {
+          "mode": "perpetual"
+        },
+        "maintenance": {
+          "mode": "unlimited"
+        },
+        "deviceBinding": "required"
+      },
+      "artifact": "DEL-TEST-OFFLINE-20261215-ASR-ONLY-001.zip",
+      "artifactSha256": "ef9bcf39c299fb14feacaa94374c507dab89419fa809cec9d564d5e23741c648",
+      "artifactSizeBytes": 3413,
+      "licenseSha256": "a7819cc0132dacf7e0b1612c565e7097244fde0d54e331e6650866f420cf83eb",
+      "planSha256": "bcfc660256bb0fac94883a437ee0a7f6641b4ee9f1175e396df42f0627a597a8",
+      "planReceiptSha256": "88965c12246c5593e77fb9d3118177c2569a7e12c421c52ae3674794e3cdd33e",
+      "issuanceReceiptSha256": "81a793ab4ab97c3decddb5c6d26b0dc1e8f940cae02db6efc5ba2d1f1ef243a7",
+      "verificationReceiptSha256": "1fb8df8525417d7e31563073e43790a630f8155995b4dec595a8ca9fd3411748",
+      "toolCommit": "6fcc5f9956b48e5c05659c6f54152c625180bc52",
+      "issueOperator": "walt7870",
+      "verifyOperator": "walt7870",
+      "operator": "walt7870",
+      "deliveredAt": "2026-12-15",
+      "status": "delivered"
     }
   ]
 }
