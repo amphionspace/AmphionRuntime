@@ -40,6 +40,13 @@
 -keep class com.amphion.asr.SpeakerEnroller$Companion { *; }
 -keep class com.amphion.asr.internal.SpeakerPcmBuffers { *; }
 -keep class com.amphion.asr.internal.SpeakerVadScoreScheduler { *; }
+# 语音进行中投机 final 打分（窗缓存 + 调度策略）：release 单测直接驱动；仅在开发态
+# proguard-rules.pro 保留，consumer-rules 不保留（交付 AAR 仍按内部实现混淆）。
+-keep class com.amphion.asr.internal.SpeakerFinalScoreSpeculator { *; }
+-keep class com.amphion.asr.internal.SpeakerSpeculationPolicy { *; }
+-keep class com.amphion.asr.internal.SpeakerSpeculationPolicy$* { *; }
+-keep class com.amphion.asr.internal.SpeakerWindowEmbeddingCache { *; }
+-keep class com.amphion.asr.internal.SpeakerWindowEmbeddingCacheKt { *; }
 -keep class com.amphion.asr.internal.SpeakerVadFinalGateKt { *; }
 -keep class com.amphion.asr.internal.AssetRegistry { *; }
 -keep class com.amphion.asr.internal.AssetRegistry$Bundle { *; }

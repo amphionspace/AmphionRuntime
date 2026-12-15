@@ -16,12 +16,17 @@ import kotlin.math.sqrt
  *
  * 线程模型：实例方法只在 [SessionImpl] 的 decoder 线程串行调用。[extractor] 为 engine 级共享，
  * 每次打分都新建一个临时 OnlineStream 并在用完后 release，无跨调用状态。
+ * 提供 [scoreLock] 时（会话内投机刷新与 decoder 打分共用一把锁），所有单次 embedding
+ * 提取都在锁内串行，避免两路 ONNX 并发争抢（缺陷 #98）。
+ *
+ * @param scoreLock 会话内声纹提取串行锁；null = 不加锁（单测或无投机场景）。
  */
 internal class SpeakerVerifier(
     private val extractor: SpeakerEmbeddingExtractor,
     private val sampleRate: Int,
     private val winSec: Float,
     private val hopSec: Float,
+    private val scoreLock: Any? = null,
 ) {
 
     /**
@@ -29,14 +34,19 @@ internal class SpeakerVerifier(
      *
      * ASR 已确认的 public final 即使短于严格评分门槛也尝试提取 embedding；短句精度风险由业务
      * 根据原始分数和自己的阈值承担。仅 extractor 在技术上尚未 ready 时返回 null。
+     *
+     * @param windowEmbedding 可选的窗嵌入解析器（投机缓存）：入参 (整段 PCM, 窗起点)，
+     *   返回窗 [起点, 起点+nWin) 的 embedding；未命中时内部按原路径现算。命中与未命中
+     *   给出同一组窗同一 extractor 的 embedding，分数语义不变。
      */
-    fun segmentScore(samples: FloatArray, targetEmb: FloatArray): Float? {
+    fun segmentScore(samples: FloatArray, targetEmb: FloatArray,
+        windowEmbedding: ((FloatArray, Int) -> FloatArray?)? = null): Float? {
         val nWin = (winSec * sampleRate).toInt()
         val nHop = (hopSec * sampleRate).toInt().coerceAtLeast(1)
 
         // 不够一个完整滑窗时仍使用整段真实 PCM 单次打分。
         if (samples.size < nWin) {
-            val emb = extractEmbedding(extractor, samples, sampleRate) ?: return null
+            val emb = extract(samples) ?: return null
             return cosine(emb, targetEmb)
         }
 
@@ -45,7 +55,7 @@ internal class SpeakerVerifier(
         var found = false
         var st = 0
         while (st + nWin <= samples.size) {
-            val emb = extractEmbedding(extractor, samples.copyOfRange(st, st + nWin), sampleRate)
+            val emb = windowEmbedding?.invoke(samples, st) ?: extract(samples.copyOfRange(st, st + nWin))
             if (emb != null) {
                 val c = cosine(emb, targetEmb)
                 if (c > best) best = c
@@ -56,7 +66,7 @@ internal class SpeakerVerifier(
         if (found) return best
 
         // 兜底（理论不触发）：整段单打
-        val emb = extractEmbedding(extractor, samples, sampleRate) ?: return null
+        val emb = extract(samples) ?: return null
         return cosine(emb, targetEmb)
     }
 
@@ -65,7 +75,7 @@ internal class SpeakerVerifier(
      * 用于目标说话人离场检测。
      */
     fun windowScore(samples: FloatArray, targetEmb: FloatArray): Float? {
-        val emb = extractEmbedding(extractor, samples, sampleRate) ?: return null
+        val emb = extract(samples) ?: return null
         return cosine(emb, targetEmb)
     }
 
@@ -73,19 +83,20 @@ internal class SpeakerVerifier(
      * 多模板打分（缺陷 #97）：同一人不同距离/信道的嵌入差异很大，注册时合并质心会稀释判别力。
      * 对每个注册模板取最大相似度，与 [segmentScore] 的滑窗口径一致。
      */
-    fun segmentScoreAny(samples: FloatArray, targetEmbs: List<FloatArray>): Float? {
+    fun segmentScoreAny(samples: FloatArray, targetEmbs: List<FloatArray>,
+        windowEmbedding: ((FloatArray, Int) -> FloatArray?)? = null): Float? {
         if (targetEmbs.isEmpty()) return null
-        if (targetEmbs.size == 1) return segmentScore(samples, targetEmbs[0])
+        if (targetEmbs.size == 1) return segmentScore(samples, targetEmbs[0], windowEmbedding)
         val nWin = (winSec * sampleRate).toInt()
         val nHop = (hopSec * sampleRate).toInt().coerceAtLeast(1)
         if (samples.size < nWin) {
-            val emb = extractEmbedding(extractor, samples, sampleRate) ?: return null
+            val emb = extract(samples) ?: return null
             return targetEmbs.maxOf { cosine(emb, it) }
         }
         var best = Float.NEGATIVE_INFINITY
         var start = 0
         while (start + nWin <= samples.size) {
-            val emb = extractEmbedding(extractor, samples.copyOfRange(start, start + nWin), sampleRate)
+            val emb = windowEmbedding?.invoke(samples, start) ?: extract(samples.copyOfRange(start, start + nWin))
             if (emb != null) best = maxOf(best, targetEmbs.maxOf { cosine(emb, it) })
             start += nHop
         }
@@ -96,9 +107,19 @@ internal class SpeakerVerifier(
     fun windowScoreAny(samples: FloatArray, targetEmbs: List<FloatArray>): Float? {
         if (targetEmbs.isEmpty()) return null
         if (targetEmbs.size == 1) return windowScore(samples, targetEmbs[0])
-        val emb = extractEmbedding(extractor, samples, sampleRate) ?: return null
+        val emb = extract(samples) ?: return null
         return targetEmbs.maxOf { cosine(emb, it) }
     }
+
+    /** 单次 embedding 提取；提供 scoreLock 时串行执行（与投机刷新互斥）。 */
+    private fun extract(samples: FloatArray): FloatArray? {
+        val lock = scoreLock ?: return extractEmbedding(extractor, samples, sampleRate)
+        return synchronized(lock) { extractEmbedding(extractor, samples, sampleRate) }
+    }
+
+    /** 投机刷新（后台线程）取单窗 embedding 的入口：与 decoder 打分共用 scoreLock 串行。 */
+    internal fun extractEmbeddingForSpeculation(samples: FloatArray): FloatArray? =
+        extract(samples)
 
     internal companion object {
 
