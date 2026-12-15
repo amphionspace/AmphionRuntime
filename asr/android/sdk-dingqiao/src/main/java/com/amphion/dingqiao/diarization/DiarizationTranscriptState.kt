@@ -1,5 +1,6 @@
 package com.amphion.dingqiao.diarization
 
+import com.amphion.asr.AsrTextNormalization
 import kotlin.math.max
 import kotlin.math.min
 
@@ -63,7 +64,12 @@ private data class StoredUtterance(
     var revision: Int,
     var speakerId: String,
     var secondarySpeakerIds: List<String>,
+    /** ITN 来源范围（来源偏移指向 [rawText]）；定稿文本对不回 token 时用它对齐，与鸿蒙同义。 */
+    val textNormalization: AsrTextNormalization? = null,
 )
+
+/** 原文偏移与定稿文本偏移的成对边界（鸿蒙 TranscriptPresentationAlignment）；首尾分别是 0 与全长。 */
+private data class TextAlignment(val sourceOffsets: List<Int>, val textOffsets: List<Int>)
 
 internal class DiarizationTranscriptState {
     private val utterances = mutableListOf<StoredUtterance>()
@@ -83,6 +89,7 @@ internal class DiarizationTranscriptState {
         beginTime: Int,
         endTime: Int,
         audioEndTime: Int = endTime,
+        textNormalization: AsrTextNormalization? = null,
     ): String {
         val id = "u${nextUtteranceId++}"
         val decoded = decodedTranscriptTokens(rawText, tokens, tokenTimesMs)
@@ -90,7 +97,7 @@ internal class DiarizationTranscriptState {
         utterances += StoredUtterance(
             audioEndTime, id, rawText, text, decoded?.first ?: tokens.toList(),
             decoded?.second ?: tokenTimesMs.toList(), beginTime, endTime,
-            0, assignment.speakerId, assignment.secondarySpeakerIds,
+            0, assignment.speakerId, assignment.secondarySpeakerIds, textNormalization,
         )
         return id
     }
@@ -213,11 +220,36 @@ internal class DiarizationTranscriptState {
         turn.speakerId.takeIf { it != "UNKNOWN" && it != "UNKNOWN_SECONDARY" }
     }.toSet()
 
-    /** 本句的 token 能否与定稿文本逐字对齐（只允许插入标点/空白）；对不齐就既不切分也不按标点切单元。 */
-    private fun exactAlignment(utterance: StoredUtterance): List<Int>? {
+    /**
+     * 原文到定稿文本的对齐（鸿蒙 `alignmentTo`）：token 能与定稿文本逐字对齐（只允许插入标点/空白）时
+     * 每个 token 边界都是一对；否则用 ITN 来源范围把原文切成改写单元，单元整体与定稿文本对齐，单元内部
+     * 不可再分。两者都对不上时返回 null，本句既不切分也不按标点切单元。
+     */
+    private fun exactAlignment(utterance: StoredUtterance): TextAlignment? {
         if (utterance.tokens.isEmpty() || utterance.tokens.size != utterance.tokenTimesMs.size ||
             utterance.tokens.joinToString("") != utterance.rawText) return null
-        return tokenTextBoundaries(utterance.tokens, utterance.text)
+        tokenTextBoundaries(utterance.tokens, utterance.text)?.let {
+            return TextAlignment(tokenOffsets(utterance.tokens), it)
+        }
+        val normalization = utterance.textNormalization ?: return null
+        if (normalization.spans.isEmpty()) return null
+        val sourceOffsets = mutableListOf(0)
+        val pieces = mutableListOf<String>()
+        var textEnd = 0
+        for (span in normalization.spans) {
+            if (span.sourceBegin != sourceOffsets.last() || span.textBegin != textEnd ||
+                span.sourceEnd <= span.sourceBegin || span.sourceEnd > utterance.rawText.length ||
+                span.textEnd <= span.textBegin || span.textEnd > normalization.text.length) return null
+            // 偏移必须落在完整的 Unicode 字符边界上，不能切开代理对。
+            if (utterance.rawText.getOrNull(span.sourceEnd)?.isLowSurrogate() == true ||
+                normalization.text.getOrNull(span.textEnd)?.isLowSurrogate() == true) return null
+            sourceOffsets += span.sourceEnd
+            pieces += normalization.text.substring(span.textBegin, span.textEnd)
+            textEnd = span.textEnd
+        }
+        if (sourceOffsets.last() != utterance.rawText.length || textEnd != normalization.text.length) return null
+        val textOffsets = tokenTextBoundaries(pieces, utterance.text) ?: return null
+        return TextAlignment(sourceOffsets, textOffsets)
     }
 
     private fun tokenOffsets(tokens: List<String>): List<Int> {
@@ -242,13 +274,18 @@ internal class DiarizationTranscriptState {
      * 归属，安卓此前一条 final 只出一条 utterance，于是 16 句 15 句未分配。切点只落在 token 边界、只用
      * 已有归属，不重跑邻接推断；对不回 token 的改写句（ITN）不切。
      */
-    private fun punctuationUnits(utterance: StoredUtterance, textOffsets: List<Int>?): List<StoredUtterance> {
-        if (textOffsets == null || textOffsets.size != utterance.tokens.size + 1) return listOf(utterance)
+    private fun punctuationUnits(utterance: StoredUtterance, alignment: TextAlignment?): List<StoredUtterance> {
+        if (alignment == null || alignment.sourceOffsets.size != alignment.textOffsets.size) return listOf(utterance)
+        val tokenOffsets = tokenOffsets(utterance.tokens)
+        val textOffsets = alignment.textOffsets
         val cuts = mutableListOf(0 to 0)
         for (index in 1 until textOffsets.size - 1) {
+            // 只在 token 边界上切；ITN 改写单元内部没有边界，整体留在同一单元里。
+            val tokenIndex = tokenOffsets.indexOf(alignment.sourceOffsets[index])
+            if (tokenIndex <= 0) continue
             val clause = utterance.text.substring(textOffsets[index - 1], textOffsets[index])
             if (PUNCTUATION_CUT.containsMatchIn(clause) && textOffsets[index] < utterance.text.length) {
-                cuts += index to textOffsets[index]
+                cuts += tokenIndex to textOffsets[index]
             }
         }
         cuts += utterance.tokens.size to utterance.text.length
