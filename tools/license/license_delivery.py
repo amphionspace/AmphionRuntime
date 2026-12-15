@@ -573,6 +573,18 @@ def _embedded_public_keys(repo: Path) -> Dict[str, frozenset[str]]:
         )
     if len(set(values.values())) != 1:
         raise LicenseDeliveryError("four SDK embedded public keys do not match")
+    registry_path = repo / "tools/license/test_trust_keys.json"
+    if registry_path.is_file():
+        try:
+            registry = json.loads(registry_path.read_text(encoding="utf-8"))
+            test_keys = {entry["spkiB64"].strip(): entry["id"] for entry in registry["keys"]}
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise LicenseDeliveryError("cannot read test trust key registry") from error
+        found = sorted({test_keys[k] for keys in values.values() for k in keys if k in test_keys})
+        if found:
+            raise LicenseDeliveryError(
+                "embedded trust set contains test-only public key: " + ",".join(found)
+            )
     return values
 
 
