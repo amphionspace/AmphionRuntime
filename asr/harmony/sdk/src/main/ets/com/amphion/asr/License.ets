@@ -10,6 +10,8 @@ import { HarmonyQuotaCrypto, HuksQuotaDeviceKey } from './QuotaDeviceKey';
 
 // Offline-license trust set (comma-separated X.509 SubjectPublicKeyInfo DER base64 values).
 // The original delivery key remains trusted while the AWS KMS Enterprise key signs newly issued licenses.
+/** 签发端 deviceGrantMode:外层双能力设备 + 签名内独立签名的仅 ASR 新增设备组。 */
+const GROUPED_ASR_SUPPLEMENT: string = 'dual-base-asr-supplement-v1';
 const LICENSE_PUBLIC_KEY_B64: string = 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEc5BCEdeeELgXa3tTXeM6i49o+2NslcH9FrgpAMn3o61kFEv1Xlv7fD/kYA5NnXi2eLM8l+w4wEUvPgsbiM9tCQ==,MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEyUsVYVWDZxAsS7QufuJSzp8+3uMJmCQiQAaUxloGYBSY3sCtEHnDdAuwXPjai4KnJzc85JgsnOTGmDsl941/jA==';
 
 export enum AmphionLicenseState {
@@ -213,12 +215,25 @@ export class HarmonyLicenseVerifier {
         publicKeyB64, sdkMajor, sdkReleaseDate, deviceKey ?? new HuksQuotaDeviceKey(), clock);
     }
 
+    return await HarmonyLicenseVerifier.evaluateSigned(status, licenseText as string, bundleName, signingCertDigest,
+      deviceSerial, publicKeyB64, sdkMajor, sdkReleaseDate, undefined);
+  }
+
+  /**
+   * SN 白名单信封。parent 非空时校验的是外层签名内的仅 ASR 设备组(签发端 dual-base-asr-supplement-v1):
+   * 外层只列双能力存量设备,新增设备须由内层独立验签、与外层同策略且两组互斥后按同样规则放行。
+   */
+  private static async evaluateSigned(status: AmphionLicenseStatus, licenseText: string,
+    bundleName: string | undefined, signingCertDigest: string | undefined, deviceSerial: string | undefined,
+    publicKeyB64: string, sdkMajor: number, sdkReleaseDate: string,
+    parent: Record<string, Object> | undefined): Promise<AmphionLicenseStatus> {
+    const armed = publicKeyB64.trim().length > 0;
     // ---- 单次解析:envelope 一次 → native base64 解 payload 一次(bytes 同时喂 ECDSA)→ native UTF-8 → claims 一次 ----
     let payloadBytes: Uint8Array | undefined;
     let sigBytes: Uint8Array | undefined;
     let claims: Record<string, Object> | undefined;
     try {
-      const envelope = JSON.parse(licenseText as string) as Record<string, Object>;
+      const envelope = JSON.parse(licenseText) as Record<string, Object>;
       if (envelope['payload'] !== undefined) {
         // 安全:claims 只取自签名覆盖的 payload_b64;绝不接受未签名的顶层 payload(否则可附伪造 claims 绕过绑定)。
         hilog.warn(0x0000, 'AmphionLicense', '%{public}s',
@@ -299,6 +314,12 @@ export class HarmonyLicenseVerifier {
       if (!signatureOk) {
         return HarmonyLicenseVerifier.fail(status, AsrErrorCode.LICENSE_SIGNATURE_INVALID, 'license signature verification failed');
       }
+      if (parent !== undefined) {
+        const mismatch = HarmonyLicenseVerifier.groupPolicyMismatch(parent, claims);
+        if (mismatch.length > 0) {
+          return HarmonyLicenseVerifier.fail(status, AsrErrorCode.LICENSE_MALFORMED, `asrOnlyGrant ${mismatch}`);
+        }
+      }
       if (deviceHashes.length > 0) {
         if (deviceSerial === undefined || deviceSerial.trim().length === 0) {
           return HarmonyLicenseVerifier.fail(status, AsrErrorCode.LICENSE_DEVICE_MISMATCH, 'device SN not in license whitelist');
@@ -313,6 +334,16 @@ export class HarmonyLicenseVerifier {
             break;
           }
         }
+        // 分组授权:外层只列双能力设备,新增仅 ASR 设备在签名内的独立信封里。
+        const supplement = claims['asrOnlyGrant'];
+        if (!found && parent === undefined && supplement !== undefined && supplement !== null &&
+          typeof supplement === 'object' &&
+          HarmonyLicenseVerifier.stringValue(claims, 'deviceGrantMode') === GROUPED_ASR_SUPPLEMENT) {
+          const supplementStatus = new AmphionLicenseStatus();
+          supplementStatus.bundleName = bundleName;
+          return await HarmonyLicenseVerifier.evaluateSigned(supplementStatus, JSON.stringify(supplement), bundleName,
+            signingCertDigest, deviceSerial, publicKeyB64, sdkMajor, sdkReleaseDate, claims);
+        }
         if (!found) {
           return HarmonyLicenseVerifier.fail(status, AsrErrorCode.LICENSE_DEVICE_MISMATCH, 'device SN not in license whitelist');
         }
@@ -326,6 +357,51 @@ export class HarmonyLicenseVerifier {
       ? 'license accepted; signature and SN whitelist verified'
       : 'license parsed without signature verification; public key is not injected';
     return status;
+  }
+
+  /** 仅 ASR 设备组只能在能力上收窄外层:同客户、同绑定与期限、两组互斥;返回不一致项,一致为空串。 */
+  private static groupPolicyMismatch(parent: Record<string, Object>, grant: Record<string, Object>): string {
+    if (grant['asrOnlyGrant'] !== undefined || HarmonyLicenseVerifier.stringValue(grant, 'deviceGrantMode').length > 0) {
+      return 'must not nest another grant';
+    }
+    if (HarmonyLicenseVerifier.stringValue(grant, 'licenseId') !==
+      `${HarmonyLicenseVerifier.stringValue(parent, 'licenseId')}-ASR`) {
+      return 'licenseId mismatch';
+    }
+    const features = HarmonyLicenseVerifier.stringArray(grant, 'features')
+      .map((feature: string): string => feature.trim().toUpperCase());
+    if (features.length === 0 || features.some((feature: string): boolean => feature !== 'ASR')) {
+      return 'features must be ASR only';
+    }
+    const grantHashes = HarmonyLicenseVerifier.stringArray(grant, 'authorizedDeviceHashes');
+    if (grantHashes.length === 0) {
+      return 'device set is empty';
+    }
+    const parentHashes = new Set<string>(HarmonyLicenseVerifier.stringArray(parent, 'authorizedDeviceHashes')
+      .map((hash: string): string => HarmonyLicenseVerifier.normalizeHex(hash)));
+    for (let i = 0; i < grantHashes.length; i++) {
+      if (parentHashes.has(HarmonyLicenseVerifier.normalizeHex(grantHashes[i]))) {
+        return 'overlaps dual-grant devices';
+      }
+    }
+    const stringKeys = ['customer', 'applicationId', 'bundleName', 'applicationBindingMode', 'signingCertDigest',
+      'certSha256', 'deviceIdHashAlg', 'deviceIdSaltId', 'expiresAt', 'maintenanceUntil', 'installTier'];
+    for (let i = 0; i < stringKeys.length; i++) {
+      if (HarmonyLicenseVerifier.stringValue(parent, stringKeys[i]) !== HarmonyLicenseVerifier.stringValue(grant, stringKeys[i])) {
+        return 'policy differs from the dual grant';
+      }
+    }
+    const arrayKeys = ['applicationIds', 'bundleNames'];
+    for (let i = 0; i < arrayKeys.length; i++) {
+      if (JSON.stringify(HarmonyLicenseVerifier.stringArray(parent, arrayKeys[i])) !==
+        JSON.stringify(HarmonyLicenseVerifier.stringArray(grant, arrayKeys[i]))) {
+        return 'policy differs from the dual grant';
+      }
+    }
+    if (HarmonyLicenseVerifier.numberValue(parent, 'sdkMajor') !== HarmonyLicenseVerifier.numberValue(grant, 'sdkMajor')) {
+      return 'policy differs from the dual grant';
+    }
+    return '';
   }
 
   private static async evaluateQuotaChain(status: AmphionLicenseStatus, licenseText: string,
