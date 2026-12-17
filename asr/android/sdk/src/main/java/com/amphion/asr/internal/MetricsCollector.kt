@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicLong
 internal class MetricsCollector(
     private val sessionId: Int,
     private val language: AsrLanguage,
+    private val elapsedRealtime: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
 
     @Volatile
@@ -57,7 +58,7 @@ internal class MetricsCollector(
 
     fun onPcmAccepted(bytes: Int) {
         if (firstPcmElapsed < 0) {
-            firstPcmElapsed = SystemClock.elapsedRealtime()
+            firstPcmElapsed = elapsedRealtime()
         }
         pcmBytesInUtterance.addAndGet(bytes.toLong())
         totalPcmBytes.addAndGet(bytes.toLong())
@@ -65,16 +66,25 @@ internal class MetricsCollector(
 
     fun onPartialDispatched() {
         if (firstPartialElapsed < 0) {
-            firstPartialElapsed = SystemClock.elapsedRealtime()
+            firstPartialElapsed = elapsedRealtime()
         }
     }
 
     fun onEndpointDetected() {
-        endpointElapsed = SystemClock.elapsedRealtime()
+        endpointElapsed = elapsedRealtime()
+    }
+
+    /**
+     * 本次端点没有发出 final（空端点、被抑制的句子、切分前缀无字）时调用，丢掉端点时刻。
+     * 否则下一句若由 finish 收尾、自身没有端点，[AmphionMetrics.endpointToFinalLatencyMs] 会从这个
+     * 旧端点算起，把整句说话时长当成出字延迟。
+     */
+    fun onEndpointDiscarded() {
+        endpointElapsed = -1L
     }
 
     fun onRawFinalReady() {
-        rawFinalElapsed = SystemClock.elapsedRealtime()
+        rawFinalElapsed = elapsedRealtime()
     }
 
     /**
@@ -85,7 +95,7 @@ internal class MetricsCollector(
         postProcessMs: Long,
         startupBundle: EngineStartupBundle?,
     ): AmphionMetrics {
-        val now = SystemClock.elapsedRealtime()
+        val now = elapsedRealtime()
         val firstPcm = if (firstPcmElapsed < 0L) now else firstPcmElapsed
         val pcmBytes = pcmBytesInUtterance.get()
         val utteranceDurationMs = if (pcmBytes > 0L) {

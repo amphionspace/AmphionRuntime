@@ -930,7 +930,7 @@ internal class SessionImpl(
                 trailingSilenceMs = 0
                 vadEndpointRecheckSample = 0
                 // 语音进行中：按自适应间隔（2–4s 新语音、单次预算内）把 final 滑窗嵌入
-                // 提前算好缓存；只在机主句已确认时运行。
+                // 提前算好缓存；句末要打分的句子都运行。
                 maybeSubmitSpeakerSpeculation(speechActive = true, reason = "speech-active")
             }
             !initialSpeechDetected && !initialSilenceTimeoutSent && initialSilenceTimeoutSamples > 0L -> {
@@ -1157,6 +1157,8 @@ internal class SessionImpl(
             val finalResult = prepareFinal(decoded, hasEvidence, isLastFinal)
             if ((!suppressEmptyFinal || hasEvidence) && finalResult != null) {
                 postFinalToProcessor(finalResult)
+            } else {
+                metrics.onEndpointDiscarded()
             }
             if (restartAfterFinal) {
                 transitionAfterNativeEndpoint(endpointReason, hasEvidence, isFinal)
@@ -1589,15 +1591,16 @@ internal class SessionImpl(
     /**
      * 语音进行中/静音保持期的投机刷新门控（decoder 线程调用）。
      *
-     * 只在机主句已确认、无离场/拒绝挂起时运行（"目标已确认后降频"）；间隔、预算与
-     * 缓冲快照由 [SpeakerFinalScoreSpeculator] 判定。缓冲代由 [SpeakerPcmBuffers.fallbackEpoch]
+     * 句末要打分的句子都运行：机主未确认、离场后或本句已判拒时 final 照样要算分（分数随结果
+     * 交给调用方），不提前算就要在端点后同步现算整句的窗（20 s 长句约 2 s）。这里只是把同一组窗
+     * 提前算好，缓存按窗 PCM 校验和命中，分数逐位不变。间隔、预算与缓冲快照由
+     * [SpeakerFinalScoreSpeculator] 判定。缓冲代由 [SpeakerPcmBuffers.fallbackEpoch]
      * 给出，换代后旧代任务自动中止、缓存自动清空。
      */
     private fun maybeSubmitSpeakerSpeculation(speechActive: Boolean, reason: String) {
         val speculator = speakerSpeculator ?: return
         if (closed.get() || stopped.get()) return
         if (!shouldScoreSpeakerFinal(targetSpeakerEnabled, speakerVadEnabled)) return
-        if (!svTargetConfirmed || svRejectCurrentUtterance || svAwaitingTargetAfterDeparture) return
         val epoch = speakerPcmBuffers.fallbackEpoch()
         speculator.maybeSubmitRefresh(
             bufferLength = speakerPcmBuffers.fallbackSampleCountPublic(),
@@ -2024,7 +2027,8 @@ internal class SessionImpl(
                 "kind=SPEAKER_TURN sessionId=$sessionId decision=arrival-prefix-empty " +
                     "cutSample=${split.cutSample} reason=${finalizer.lastResolutionReason()}",
             )
-            metrics.onEndpointDetected()
+            // 前缀没有 final，不留端点时刻（见 MetricsCollector.onEndpointDiscarded）。
+            metrics.onEndpointDiscarded()
             postEndpoint()
             NativeGuard.runQuietly("speculativeStream.release") { speculativeStream.release() }
             startSpeakerSuffixAsTarget(split, bufferStartSample, decodeStartNs)
@@ -2090,6 +2094,8 @@ internal class SessionImpl(
         val finalResult = prepareFinal(decoded, hasEvidence, isLast = false, forceReject = !split.prefixIsTarget)
         if (finalResult != null) {
             postFinalToProcessor(finalResult, endSample = bufferStartSample + split.cutSample)
+        } else {
+            metrics.onEndpointDiscarded()
         }
         NativeGuard.runQuietly("speculativeStream.release") { speculativeStream.release() }
         if (!split.prefixIsTarget) {

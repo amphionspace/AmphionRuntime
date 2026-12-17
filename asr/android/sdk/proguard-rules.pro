@@ -78,6 +78,8 @@
 -keep class com.amphion.asr.internal.RestartStreamPrewarmer { *; }
 -keep class com.amphion.asr.internal.SpeakerPrefixPredecoder { *; }
 -keep class com.amphion.asr.internal.SpeakerPrefixPredecoder$* { *; }
+# 每句指标的端点口径：release 单测直接驱动（注入时钟）。
+-keep,includedescriptorclasses class com.amphion.asr.internal.MetricsCollector { *; }
 
 # Exercise the real postprocessing fence in Release unit tests.
 -keep,includedescriptorclasses class com.amphion.asr.internal.PostProcessor { *; }
