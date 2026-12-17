@@ -2777,7 +2777,10 @@ export class AsrSession {
     const resetGenerationBefore = this.recognizerResetGeneration;
     await this.feedRecognizerAsync(processedSamples, false);
     if (this.callbackGate.isClosed()) return;
-    if (speakerInferenceNeedsAsrEvidence && !this.initialSilenceTracker.isArmed()) {
+    if (speakerInferenceNeedsAsrEvidence) {
+      // vadBegin 未解除的片等解码后才入队；仍未解除的静音跳在 enqueue 里按 quiet pre-target 延后、不跑 ONNX。
+      // 但时钟必须走过每一片：finalizer 与 speakerPcmBuffers 已收下这段 PCM，少走一片，之后每个窗的 endSample
+      // 都比真实位置早，离场时安全前缀被缩短同样长度（客户 P6：vadBegin=5000 时只剩 0.5 s，机主句被整句拒掉）。
       this.enqueueSpeakerVadInference(rawSamples.length);
     }
     if (this.recognizerResetGeneration !== resetGenerationBefore) {

@@ -89,6 +89,8 @@ export class DeviceStressOptions {
   speakerVadThreshold: number = -2;
   /** speaker-vad-turn 复现客户配置用：>0 时显式传 vadEnd（客户现场 1600），0 跟随 SDK 默认。 */
   speakerVadVadEndMs: number = 0;
+  /** speaker-vad-turn 复现客户配置用：>0 时显式传 vadBegin（客户 tap-vad 5000），0 不传。 */
+  speakerVadVadBeginMs: number = 0;
   /** speaker-vad-turn 复现客户配置用：'short' | 'long'，空串不传。 */
   speakerVadRecognizerMode: string = '';
   /** speaker-vad-turn 复现客户配置用：客户主工程同时传 enableVoiceprintVerification=true。 */
@@ -1768,6 +1770,7 @@ async function runSpeakerVadTurnCycle(engine: SpeechRecognitionEngine,
   }
   // 客户主工程（OfflineAmphionEngine）下发口径：verification + speakerVad 同开、vadEnd=1600、long 模式。
   if (options.speakerVadVadEndMs > 0) params.extraParams['vadEnd'] = options.speakerVadVadEndMs;
+  if (options.speakerVadVadBeginMs > 0) params.extraParams['vadBegin'] = options.speakerVadVadBeginMs;
   if (options.speakerVadRecognizerMode.length > 0) {
     params.extraParams['recognizerMode'] = options.speakerVadRecognizerMode;
   }
@@ -1825,6 +1828,7 @@ async function runSpeakerVadTurnCycle(engine: SpeechRecognitionEngine,
   result.lastFinalsBeforeFinish = lastFinalsBeforeFinish;
   result.speechEndsBeforeFinish = speechEndsBeforeFinish;
   result.finishToFirstNonEmptyResultMs = finishToFirstNonEmptyResultMs;
+  result.requestedVadBeginMs = options.speakerVadVadBeginMs > 0 ? options.speakerVadVadBeginMs : -1;
   return result;
 }
 

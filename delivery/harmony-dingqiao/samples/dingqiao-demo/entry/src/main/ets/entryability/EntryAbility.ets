@@ -178,6 +178,7 @@ export default class EntryAbility extends UIAbility {
       options.speakerVadThreshold =
         this.floatParameter(want, 'stressSpeakerVadThreshold', 0) - 2;
       options.speakerVadVadEndMs = this.numberParameter(want, 'stressSpeakerVadVadEndMs', 0);
+      options.speakerVadVadBeginMs = this.numberParameter(want, 'stressSpeakerVadVadBeginMs', 0);
       const speakerVadMode = this.stringParameter(want, 'stressSpeakerVadRecognizerMode', 'none');
       options.speakerVadRecognizerMode = speakerVadMode === 'none' ? '' : speakerVadMode;
       options.speakerVadVerification =
