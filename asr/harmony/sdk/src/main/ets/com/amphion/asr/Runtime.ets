@@ -75,8 +75,10 @@ import {
   SpeakerTurnSplit,
   shouldRejectSpeakerVadFinal,
   speakerFinalGateScore,
+  speakerFinishSliceGateScore,
   speakerStreamingConfirmCounts
 } from './SpeakerTurnFinalizer';
+import { speechAlignedTail } from './SpeakerTailWindow';
 import { selectSpeakerScoreSamples, speakerScoreSelectionDiagnostic } from './SpeakerScoreFallback';
 import { SessionCallbackGate } from './SessionCallbackGate';
 import { SessionReentryQueue } from './SessionReentryQueue';
@@ -156,6 +158,8 @@ const FINAL_TAIL_SINGLE_DECODE_MIN_PADDING_MS: number = 320;
 // Fresh Speaker VAD replay streams need more right context than the live stream. Device and offline
 // cut-point differentials show the police model preserves the fixed-tail tokens from 800 ms onward.
 const SPEAKER_FINAL_TAIL_MIN_PADDING_MS: number = 800;
+// 收尾离场切片长度（与安卓 FINISH_DEPARTURE_SLICE_MS 相同）：0.8 s 漏判更少，但机主对照误判 1% → 4%。
+const FINISH_DEPARTURE_SLICE_MS: number = 1200;
 const SPEAKER_TURN_SEGMENTATION_MODEL: string = 'pyannote-segmentation-3.0.onnx';
 
 // Unresolved reasons that mean "the boundary could not be placed", as opposed to "this is not a
@@ -1814,6 +1818,16 @@ export class AsrSession {
   private commitSpeakerTurnAtFinish(): boolean {
     const finalizer = this.svTurnFinalizer;
     if (!this.speakerVadEnabled || finalizer === undefined) return false;
+    const config = this.effectiveSpeakerVad();
+    const tail = config === undefined ? undefined : this.finishSliceTail(finalizer);
+    if (config !== undefined && tail !== undefined) {
+      const startedMs = Date.now();
+      // 切片分只用于收尾离场判定，不覆盖流式最后一窗的分数（拒识回调上报用的是它）。
+      const lastWindowScore = this.lastSpeakerVadScore;
+      const score = this.scoreSamples(tail);
+      this.lastSpeakerVadScore = lastWindowScore;
+      this.observeFinishSliceScore(finalizer, config, score, startedMs);
+    }
     const finishRecovery = finalizer.hasPendingFinishDeparture();
     const finishDiarization = finalizer.hasFinishDiarizationCandidate();
     if (!finalizer.hasPendingDeparture() && !finishRecovery && !finishDiarization) {
@@ -1823,6 +1837,32 @@ export class AsrSession {
     const committed = this.commitCleanSpeakerTurn(true, false, finishRecovery || finishDiarization, true);
     if (!committed) this.discardPreparedSpeakerTurnPrefix();
     return committed;
+  }
+
+  /**
+   * 收尾切片检查（与安卓 maybeCommitFinishDeparture 同一规则）的输入：机主已确认、流式没判出离场时，
+   * 取最后一段语音的 1.2 s。旁人只接 1~2 s 时流式窗口被机主尾音稀释，凑不出两跳低分，整句会按机主
+   * 发布（0.3.36 真机：机主说完旁人紧接短句 60 段漏进 9 段）。不满足条件时返回 undefined，不判。
+   */
+  private finishSliceTail(finalizer: SpeakerTurnFinalizer): Float32Array | undefined {
+    if (!finalizer.isTargetConfirmed() || finalizer.hasPendingDeparture()) return undefined;
+    const sliceSamples = Math.round(ASR_SAMPLE_RATE_HZ * FINISH_DEPARTURE_SLICE_MS / 1000);
+    if (finalizer.sampleCount() < sliceSamples) return undefined;
+    const frameSamples = Math.max(1, Math.round(ASR_SAMPLE_RATE_HZ / 50));
+    return speechAlignedTail(
+      this.speakerPcmBuffers.speakerVadTail(sliceSamples * 3), sliceSamples, frameSamples);
+  }
+
+  /** 切片分低于收尾门限即记为离场，随后由收尾提交按收尾语义定位切点、定不出再退保守前缀。 */
+  private observeFinishSliceScore(finalizer: SpeakerTurnFinalizer, config: SpeakerVadConfig,
+    score: number | undefined, startedMs: number): void {
+    if (score === undefined) return;
+    const gate = speakerFinishSliceGateScore(config.threshold, finalizer.lowestTargetScore());
+    const departed = finalizer.observeFinishSlice(score, gate);
+    if (departed) this.syncSpeakerTurnState(finalizer);
+    Logger.metric(`kind=SPEAKER_VAD sessionId=${this.sessionId} speaker_vad ` +
+      `state=${departed ? 'finish_departure' : 'finish_target'} score=${score.toFixed(3)} ` +
+      `threshold=${gate.toFixed(2)} inferMs=${Date.now() - startedMs}`);
   }
 
   /**
@@ -1847,6 +1887,17 @@ export class AsrSession {
     if (!this.speakerVadEnabled) return false;
     const finalizer = this.svTurnFinalizer;
     if (finalizer === undefined) return false;
+    const config = this.effectiveSpeakerVad();
+    const tail = config === undefined ? undefined : this.finishSliceTail(finalizer);
+    if (config !== undefined && tail !== undefined) {
+      const generation = this.speakerInferenceLane.generation();
+      const startedMs = Date.now();
+      const score = await this.scoreSamplesAsync(tail);
+      if (this.callbackGate.isClosed()) return true;
+      if (this.speakerInferenceLane.isCurrent(generation) && this.svTurnFinalizer === finalizer) {
+        this.observeFinishSliceScore(finalizer, config, score, startedMs);
+      }
+    }
     const finishRecovery = finalizer.hasPendingFinishDeparture();
     const finishDiarization = finalizer.hasFinishDiarizationCandidate();
     if (!finalizer.hasPendingDeparture() && !finishRecovery && !finishDiarization) {

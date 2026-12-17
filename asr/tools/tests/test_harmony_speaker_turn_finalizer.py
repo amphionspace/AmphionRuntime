@@ -54,7 +54,8 @@ class HarmonySpeakerTurnFinalizerTest(unittest.TestCase):
             f"""
             import assert from 'node:assert/strict';
             import {{ SpeakerTurnFinalizer, SpeakerTurnSegment, shouldRejectSpeakerVadFinal,
-              speakerFinalGateScore, speakerStreamingConfirmCounts }} from {FINALIZER.as_uri()!r};
+              speakerFinalGateScore, speakerFinishSliceGateScore,
+              speakerStreamingConfirmCounts }} from {FINALIZER.as_uri()!r};
             {body}
             """
         )
@@ -930,6 +931,118 @@ class HarmonySpeakerTurnFinalizerTest(unittest.TestCase):
             assert.equal(resolved.cutSample, 2_100);
             """
         )
+
+    SQUARE_WAVE = """
+            function squareWave(total, firstEnd, secondStart) {
+              const samples = new Float32Array(total);
+              for (let i = 0; i < firstEnd; i++) samples[i] = i % 2 === 0 ? 0.2 : -0.2;
+              for (let i = secondStart; i < total; i++) samples[i] = i % 2 === 0 ? 0.15 : -0.15;
+              return samples;
+            }
+    """
+
+    def test_finish_slice_declares_a_departure_the_streaming_rule_missed(self) -> None:
+        # 与安卓 finishSliceDeclaresADepartureTheStreamingRuleMissed 相同。
+        self.run_finalizer(self.SQUARE_WAVE + """
+            const finalizer = new SpeakerTurnFinalizer(1_000, 1_000, 200, 2, 10_000);
+            finalizer.accept(squareWave(3_600, 2_000, 2_200));
+            finalizer.observeScore(2_000, 0.65, 0.35);
+            // 机主尾音稀释的尾窗凑不出第二跳低分。
+            assert.equal(finalizer.observeScore(3_000, 0.30, 0.35), 'below');
+            assert.equal(finalizer.hasPendingDeparture(), false);
+            assert.equal(finalizer.resolveContainment(), undefined);
+
+            assert.equal(finalizer.observeFinishSlice(0.10, 0.35), true);
+            assert.equal(finalizer.hasPendingDeparture(), true);
+            const split = finalizer.resolveContainment();
+            assert.ok(split);
+            assert.equal(split.cutSample, 1_000);
+            assert.equal(finalizer.lastScore(), 0.10);
+        """)
+
+    def test_finish_slice_leaves_target_departed_and_unconfirmed_turns_alone(self) -> None:
+        self.run_finalizer(self.SQUARE_WAVE + """
+            const target = new SpeakerTurnFinalizer(1_000, 1_000, 200, 2, 10_000);
+            target.accept(squareWave(3_600, 2_000, 2_200));
+            target.observeScore(2_000, 0.65, 0.35);
+            assert.equal(target.observeFinishSlice(0.60, 0.35), false);
+            assert.equal(target.hasPendingDeparture(), false);
+            assert.equal(target.resolveContainment(), undefined);
+
+            const departed = new SpeakerTurnFinalizer(1_000, 1_000, 200, 2, 10_000);
+            departed.accept(squareWave(3_600, 2_000, 2_200));
+            departed.observeScore(2_000, 0.65, 0.35);
+            departed.observeScore(3_000, 0.20, 0.35);
+            departed.observeScore(3_200, 0.10, 0.35);
+            assert.equal(departed.observeFinishSlice(0.10, 0.35), false);
+
+            const unconfirmed = new SpeakerTurnFinalizer(1_000, 1_000, 200, 2, 10_000);
+            unconfirmed.accept(squareWave(3_600, 2_000, 2_200));
+            assert.equal(unconfirmed.observeFinishSlice(0.10, 0.35), false);
+        """)
+
+    def test_finish_slice_gate_follows_owner_lowest_window_and_keeps_floor(self) -> None:
+        # 与安卓 speakerFinishSliceGateScore 两组用例相同（2026-12-04 客户 VR 语料与标定场景）。
+        self.run_finalizer("""
+            const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} != ${expected}`);
+            near(speakerFinishSliceGateScore(0.35, 0.412), 0.362);
+            near(speakerFinishSliceGateScore(0.35, 0.418), 0.368);
+            near(speakerFinishSliceGateScore(0.35, 0.408), 0.358);
+            assert.equal(speakerFinishSliceGateScore(0.35, 0.525), 0.45);
+            assert.equal(speakerFinishSliceGateScore(0.35, 0.45), 0.45);
+            assert.equal(speakerFinishSliceGateScore(0.35, undefined), 0.45);
+            assert.equal(speakerFinishSliceGateScore(0.40, 0.41), 0.40);
+            assert.equal(speakerFinishSliceGateScore(0.60, 0.41), 0.60);
+        """)
+
+    def test_finalizer_tracks_the_lowest_confirmed_target_window(self) -> None:
+        self.run_finalizer(self.SQUARE_WAVE + """
+            const finalizer = new SpeakerTurnFinalizer(1_000, 1_000, 200, 2, 10_000);
+            finalizer.accept(squareWave(3_600, 2_000, 2_200));
+            assert.equal(finalizer.lowestTargetScore(), undefined);
+            finalizer.observeScore(1_000, 0.412, 0.35);
+            finalizer.observeScore(1_500, 0.563, 0.35);
+            finalizer.observeScore(2_000, 0.30, 0.35);
+            assert.equal(finalizer.lowestTargetScore(), 0.412);
+            assert.equal(finalizer.bestTargetScore(), 0.563);
+            // 客户 0011：切片 0.450 对门 0.362，不是离场。
+            const gate = speakerFinishSliceGateScore(0.35, finalizer.lowestTargetScore());
+            assert.equal(finalizer.observeFinishSlice(0.450, gate), false);
+            finalizer.reset();
+            assert.equal(finalizer.lowestTargetScore(), undefined);
+        """)
+
+    def test_finish_slice_departure_gets_a_precise_cut_at_finish(self) -> None:
+        # 鸿蒙收尾：切片判离场后按收尾语义定位，切在真实换人处而不是保守前缀（1_000）。
+        self.run_finalizer("""
+            const samples = new Float32Array(3_700);
+            samples.fill(0.1, 0, 2_100);
+            samples.fill(0.3, 2_100);
+            const finalizer = new SpeakerTurnFinalizer(1_000, 1_500, 500, 2, 10_000);
+            finalizer.accept(samples);
+            finalizer.observeScore(2_100, 0.60, 0.35);
+            assert.equal(finalizer.observeFinishSlice(0.20, speakerFinishSliceGateScore(0.35)), true);
+            const scorer = (_samples, start, end) =>
+              end <= 2_100 ? 0.60 : start >= 2_100 ? 0.10 : undefined;
+            const split = finalizer.resolve([2.1], 0.35, scorer, [], true);
+            assert.ok(split);
+            assert.equal(split.cutSample, 2_100);
+        """)
+
+    def test_finish_commits_score_the_finish_slice_before_resolving(self) -> None:
+        source = RUNTIME.read_text(encoding="utf-8")
+        self.assertIn("const FINISH_DEPARTURE_SLICE_MS: number = 1200;", source)
+        tail = source.split("private finishSliceTail(", 1)[1].split("private observeFinishSliceScore", 1)[0]
+        self.assertIn("!finalizer.isTargetConfirmed() || finalizer.hasPendingDeparture()", tail)
+        self.assertIn("speechAlignedTail(", tail)
+        observe = source.split("private observeFinishSliceScore(", 1)[1].split("/**", 1)[0]
+        self.assertIn("speakerFinishSliceGateScore(config.threshold, finalizer.lowestTargetScore())", observe)
+        self.assertIn("finalizer.observeFinishSlice(score, gate)", observe)
+        for name in ("private commitSpeakerTurnAtFinish(): boolean", "private async commitSpeakerTurnAtFinishAsync()"):
+            body = source.split(name, 1)[1].split("return committed;", 1)[0]
+            self.assertLess(body.index("this.finishSliceTail(finalizer)"),
+                            body.index("const finishRecovery = finalizer.hasPendingFinishDeparture()"))
+            self.assertIn("this.observeFinishSliceScore(finalizer, config, score, startedMs)", body)
 
     def test_finish_does_not_wait_for_a_late_hint_right_context(self) -> None:
         # 客户场景（12-16）：机主说完旁人只接了 1~2 s 就结束，晚到的强提示没有右侧上下文。
