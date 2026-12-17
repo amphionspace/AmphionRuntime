@@ -67,4 +67,17 @@ internal class FinalTailFlushPlanner(
         if (decodeOpportunities == 0) firstDecodePaddingMs = paddingDurationMs
         decodeOpportunities += 1
     }
+
+    /**
+     * 计入补尾开始前已在同一条流上做过的解码（切分前缀的后台预解码）。从头解码时这些块会在补任何静音之前
+     * 依次解出、逐次计入；预先计入后，后续的补静音与完成判定与从头解码完全相同。
+     * 只在尚未补静音、且完成必须先补足 [minimumPaddingMs] 时成立（否则从头解码会在中途提前完成）。
+     */
+    fun recordPriorDecodes(count: Int) {
+        require(count >= 0) { "count must be >= 0" }
+        if (count == 0) return
+        check(paddingDurationMs == 0 && decodeOpportunities == 0) { "prior decodes must precede the flush" }
+        check(minimumPaddingMs > 0) { "prior decodes are only equivalent when completion requires padding" }
+        repeat(count) { recordDecode() }
+    }
 }
