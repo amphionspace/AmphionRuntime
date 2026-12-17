@@ -30,6 +30,13 @@ internal object DingqiaoEngineConfig {
     private const val MAX_VAD_BEGIN_MS = 10_000
     private const val MAX_AUDIO_DURATION_MS = 28_800_000L
     private const val DEFAULT_SPEAKER_VAD_THRESHOLD = 0.35f
+
+    /**
+     * 识别时声纹 extractor 的线程数，与鸿蒙鼎桥层 `SPEAKER_EXTRACTOR_THREADS` 一致。
+     * 机主模式下 Speaker VAD 每跳嵌入、换人边界校验、收尾切片与句末打分都在 decoder 线程上与 ASR 串行，
+     * 单线程嵌入（1.5 s 窗约 143 ms）是安卓机主尾包与积压的主要来源。
+     */
+    private const val SPEAKER_EXTRACTOR_THREADS = 8
     private const val DEFAULT_SPEAKER_VAD_WINDOW_MS = 1500
     private const val DEFAULT_SPEAKER_VAD_HOP_MS = 500
     private const val DEFAULT_SPEAKER_VAD_CONSECUTIVE_BELOW = 2
@@ -78,6 +85,7 @@ internal object DingqiaoEngineConfig {
             builder.targetSpeaker(
                 TargetSpeakerConfig(
                     modelPath = speakerModelPath,
+                    numThreads = SPEAKER_EXTRACTOR_THREADS,
                     threshold = SCORE_ONLY_THRESHOLD,
                     minSegSec = 0f,
                     preload = true,
