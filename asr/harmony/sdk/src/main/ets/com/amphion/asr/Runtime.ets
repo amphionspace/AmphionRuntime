@@ -1820,7 +1820,7 @@ export class AsrSession {
       this.discardPreparedSpeakerTurnPrefix();
       return false;
     }
-    const committed = this.commitCleanSpeakerTurn(true, false, finishRecovery || finishDiarization);
+    const committed = this.commitCleanSpeakerTurn(true, false, finishRecovery || finishDiarization, true);
     if (!committed) this.discardPreparedSpeakerTurnPrefix();
     return committed;
   }
@@ -1853,8 +1853,10 @@ export class AsrSession {
       this.discardPreparedSpeakerTurnPrefix();
       return false;
     }
+    // 收尾不会再有音频：按收尾语义解析（不再等晚到强提示的右侧上下文），与安卓 containFinishDeparture 一致；
+    // 否则只能退回保守前缀，把机主句尾 0.5~0.9 s 和旁人的话一起拒掉。
     const committed = await this.commitCleanSpeakerTurnAsync(
-      true, false, finishRecovery || finishDiarization);
+      true, false, finishRecovery || finishDiarization, true);
     // 没切分（fail-open / fail-closed / 配置已重置）就不会再用这条前缀流：收尾前关掉，别留到 close()。
     if (!committed && !this.callbackGate.isClosed()) this.discardPreparedSpeakerTurnPrefix();
     return committed;
@@ -4012,12 +4014,12 @@ export class AsrSession {
    * a known contaminated result is never used as an error fallback.
    */
   private commitCleanSpeakerTurn(isLast: boolean, endpointTriggered: boolean,
-    finishTriggered: boolean = false): boolean {
+    finishTriggered: boolean = false, atFinish: boolean = false): boolean {
     const config = this.effectiveSpeakerVad();
     const finalizer = this.svTurnFinalizer;
     if (config === undefined || finalizer === undefined) return false;
     let split = this.svPendingSplit ??
-      this.resolveSpeakerTurnSplit(finalizer, config, finishTriggered);
+      this.resolveSpeakerTurnSplit(finalizer, config, finishTriggered, atFinish);
     this.svPendingSplit = undefined;
     if (split === undefined) {
       const unresolvedReason = finalizer.lastResolutionReason();
@@ -4161,7 +4163,7 @@ export class AsrSession {
   }
 
   private async commitCleanSpeakerTurnAsync(isLast: boolean, endpointTriggered: boolean,
-    finishTriggered: boolean = false): Promise<boolean> {
+    finishTriggered: boolean = false, atFinish: boolean = false): Promise<boolean> {
     const config = this.effectiveSpeakerVad();
     const finalizer = this.svTurnFinalizer;
     if (config === undefined || finalizer === undefined) return false;
@@ -4170,7 +4172,7 @@ export class AsrSession {
     let split = this.svPendingSplit;
     if (split === undefined) {
       split = await this.resolveSpeakerTurnSplitAsync(
-        finalizer, config, finishTriggered, isCurrent);
+        finalizer, config, finishTriggered, isCurrent, atFinish);
       if (this.callbackGate.isClosed()) return true;
       // setSpeakerVadEnabled() is a supported live reset. Its generation change discards this old
       // decision; the caller falls back to the current configuration instead of killing the session.
@@ -4398,13 +4400,14 @@ export class AsrSession {
   }
 
   private resolveSpeakerTurnSplit(finalizer: SpeakerTurnFinalizer,
-    config: SpeakerVadConfig, finishTriggered: boolean = false): SpeakerTurnSplit | undefined {
+    config: SpeakerVadConfig, finishTriggered: boolean = false,
+    atFinish: boolean = false): SpeakerTurnSplit | undefined {
     if (!isSpeakerTurnSegmentationModelLoaded()) {
       if (!this.speakerTurnSegmenterUnavailable) {
         finalizer.deferResolution('diarizer-loading');
         return undefined;
       }
-      return this.resolveSpeakerTurnAcoustic(finalizer, config, [], 'unavailable');
+      return this.resolveSpeakerTurnAcoustic(finalizer, config, [], 'unavailable', atFinish);
     }
     const diarizationStartMs = Date.now();
     const segments = processSpeakerTurnSegmentation(finalizer.samples());
@@ -4448,7 +4451,7 @@ export class AsrSession {
     const boundaryHints = resolvedSegments.slice(1).map(
       (segment: SpeakerTurnSegment): number => segment.startSample);
     const acousticSplit = this.resolveSpeakerTurnAcoustic(
-      finalizer, config, boundaryHints, diarizationReason);
+      finalizer, config, boundaryHints, diarizationReason, atFinish);
     if (acousticSplit !== undefined) return acousticSplit;
     // Preserve the independently confirmed target -> other classification while the acoustic
     // resolver waits for right-side context. Otherwise the timeout/finish path would see only
@@ -4462,7 +4465,8 @@ export class AsrSession {
   }
 
   private resolveSpeakerTurnAcoustic(finalizer: SpeakerTurnFinalizer,
-    config: SpeakerVadConfig, boundaryHints: number[], diarizationReason: string): SpeakerTurnSplit | undefined {
+    config: SpeakerVadConfig, boundaryHints: number[], diarizationReason: string,
+    atFinish: boolean = false): SpeakerTurnSplit | undefined {
     const fallbackStartMs = Date.now();
     const speculative = this.recognizer.getResult(this.stream);
     // 边界校验用实测下沿（未确认门限）而不是调用方阈值：非机主窗口可能擦着阈值过线，
@@ -4472,7 +4476,7 @@ export class AsrSession {
       (samples: Float32Array, _start: number, _end: number): number | undefined => {
         if (samples.length === 0) return undefined;
         return this.scoreSamples(samples);
-      }, boundaryHints);
+      }, boundaryHints, atFinish);
     Logger.metric(`kind=SPEAKER_TURN sessionId=${this.sessionId} resolver=acoustic-fallback ` +
       `inferMs=${Date.now() - fallbackStartMs} ` +
       `decision=${fallback === undefined ? 'ambiguous' : 'split'} ` +
@@ -4632,14 +4636,15 @@ export class AsrSession {
 
   private async resolveSpeakerTurnSplitAsync(finalizer: SpeakerTurnFinalizer,
     config: SpeakerVadConfig, finishTriggered: boolean = false,
-    isCurrent: () => boolean = (): boolean => true): Promise<SpeakerTurnSplit | undefined> {
+    isCurrent: () => boolean = (): boolean => true,
+    atFinish: boolean = false): Promise<SpeakerTurnSplit | undefined> {
     if (!isSpeakerTurnSegmentationModelLoaded()) {
       if (!this.speakerTurnSegmenterUnavailable) {
         finalizer.deferResolution('diarizer-loading');
         return undefined;
       }
       return this.resolveSpeakerTurnAcousticAsync(
-        finalizer, config, [], 'unavailable', isCurrent);
+        finalizer, config, [], 'unavailable', isCurrent, atFinish);
     }
     const diarizationStartMs = Date.now();
     const segments = await processSpeakerTurnSegmentationAsync(finalizer.samples());
@@ -4675,7 +4680,7 @@ export class AsrSession {
     const boundaryHints = resolvedSegments.slice(1).map(
       (segment: SpeakerTurnSegment): number => segment.startSample);
     const acousticSplit = await this.resolveSpeakerTurnAcousticAsync(
-      finalizer, config, boundaryHints, diarizationReason, isCurrent);
+      finalizer, config, boundaryHints, diarizationReason, isCurrent, atFinish);
     if (!isCurrent()) return undefined;
     if (acousticSplit !== undefined) return acousticSplit;
     if (diarizationReason.startsWith('diarization-boundary-after-score-transition:')) {
@@ -4689,14 +4694,15 @@ export class AsrSession {
   private async resolveSpeakerTurnAcousticAsync(finalizer: SpeakerTurnFinalizer,
     config: SpeakerVadConfig, boundaryHints: number[],
     diarizationReason: string,
-    isCurrent: () => boolean = (): boolean => true): Promise<SpeakerTurnSplit | undefined> {
+    isCurrent: () => boolean = (): boolean => true,
+    atFinish: boolean = false): Promise<SpeakerTurnSplit | undefined> {
     const fallbackStartMs = Date.now();
     const speculativeTimestamps = this.speculativeTimestampsSnapshot.slice();
     const fallback = await this.resolveWithAsyncSpeakerScores(
       (score: (samples: Float32Array) => number | undefined): SpeakerTurnSplit | undefined =>
         finalizer.resolve(speculativeTimestamps, config.threshold,
           (samples: Float32Array, _start: number, _end: number): number | undefined =>
-          score(samples), boundaryHints), isCurrent,
+          score(samples), boundaryHints, atFinish), isCurrent,
       (): void => { this.extendSpeakerTurnPrefixPreparationAsync(finalizer); });
     if (!isCurrent()) return undefined;
     Logger.metric(`kind=SPEAKER_TURN sessionId=${this.sessionId} resolver=acoustic-fallback-async ` +

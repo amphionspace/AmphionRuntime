@@ -447,7 +447,7 @@ class HarmonySpeakerTurnFinalizerTest(unittest.TestCase):
         self.assertIn("speakerTurnSegmenterUnavailable = true", loader)
         self.assertIn("using acoustic resolver", loader)
         self.assertNotIn("this.close()", loader)
-        self.assertIn("resolveSpeakerTurnAcoustic(finalizer, config, [], 'unavailable')", resolver)
+        self.assertIn("resolveSpeakerTurnAcoustic(finalizer, config, [], 'unavailable', atFinish)", resolver)
 
     def test_native_segmenter_uses_model_declared_io_names(self) -> None:
         source = SPEAKER_TURN_NATIVE.read_text(encoding="utf-8")
@@ -930,6 +930,47 @@ class HarmonySpeakerTurnFinalizerTest(unittest.TestCase):
             assert.equal(resolved.cutSample, 2_100);
             """
         )
+
+    def test_finish_does_not_wait_for_a_late_hint_right_context(self) -> None:
+        # 客户场景（12-16）：机主说完旁人只接了 1~2 s 就结束，晚到的强提示没有右侧上下文。
+        # 流式时等它的证据；收尾不会再有音频，必须用已有候选定位，而不是退回保守前缀截掉机主句尾。
+        self.run_finalizer(
+            """
+            const samples = new Float32Array(3_700);
+            samples.fill(0.1, 0, 2_100);
+            samples.fill(0.3, 2_100);
+            const finalizer = new SpeakerTurnFinalizer(1_000, 1_500, 500, 2, 10_000);
+            finalizer.accept(samples);
+            finalizer.observeScore(2_100, 0.60, 0.35);
+            finalizer.observeScore(3_000, 0.20, 0.35);
+            finalizer.observeScore(3_500, 0.10, 0.35);
+            const scorer = (_samples, start, end) =>
+              end <= 2_100 ? 0.60 : start >= 2_100 ? 0.10 : undefined;
+
+            assert.equal(finalizer.resolve([2.1, 3.0], 0.35, scorer), undefined);
+            assert.equal(finalizer.lastResolutionReason(), 'insufficient-refine-context');
+            const atFinish = finalizer.resolve([2.1, 3.0], 0.35, scorer, [], true);
+            assert.ok(atFinish);
+            assert.equal(atFinish.cutSample, 2_100);
+            """
+        )
+
+    def test_finish_commits_resolve_with_finish_semantics(self) -> None:
+        source = RUNTIME.read_text(encoding="utf-8")
+        commit = source.split("private commitSpeakerTurnAtFinish", 1)[1].split(
+            "setTargetSpeaker", 1
+        )[0]
+        self.assertIn(
+            "this.commitCleanSpeakerTurn(true, false, finishRecovery || finishDiarization, true)",
+            commit,
+        )
+        self.assertIn(
+            "this.commitCleanSpeakerTurnAsync(\n      true, false, finishRecovery || finishDiarization, true)",
+            commit,
+        )
+        for name in ("private resolveSpeakerTurnAcoustic(", "private async resolveSpeakerTurnAcousticAsync("):
+            body = source.split(name, 1)[1].split("Logger.metric", 1)[0]
+            self.assertIn("boundaryHints, atFinish)", body)
 
     def test_departure_uses_candidate_context_not_entire_search_band_context(self) -> None:
         self.run_finalizer(
