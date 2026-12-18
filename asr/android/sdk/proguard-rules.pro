@@ -74,6 +74,12 @@
 -keep class com.amphion.asr.internal.NativeResult$Err { *; }
 -keep class com.amphion.asr.internal.Logger { *; }
 -keep class com.amphion.asr.internal.PcmSubmissionLimiter { *; }
+# 机主模式后台预热与换人前缀预解码：release 单测直接驱动（交接、放弃与只释放一次）。
+-keep class com.amphion.asr.internal.RestartStreamPrewarmer { *; }
+-keep class com.amphion.asr.internal.SpeakerPrefixPredecoder { *; }
+-keep class com.amphion.asr.internal.SpeakerPrefixPredecoder$* { *; }
+# 每句指标的端点口径：release 单测直接驱动（注入时钟）。
+-keep,includedescriptorclasses class com.amphion.asr.internal.MetricsCollector { *; }
 
 # Exercise the real postprocessing fence in Release unit tests.
 -keep,includedescriptorclasses class com.amphion.asr.internal.PostProcessor { *; }
