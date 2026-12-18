@@ -75,8 +75,10 @@ import {
   SpeakerTurnSplit,
   shouldRejectSpeakerVadFinal,
   speakerFinalGateScore,
+  speakerFinishSliceGateScore,
   speakerStreamingConfirmCounts
 } from './SpeakerTurnFinalizer';
+import { speechAlignedTail } from './SpeakerTailWindow';
 import { selectSpeakerScoreSamples, speakerScoreSelectionDiagnostic } from './SpeakerScoreFallback';
 import { SessionCallbackGate } from './SessionCallbackGate';
 import { SessionReentryQueue } from './SessionReentryQueue';
@@ -156,6 +158,8 @@ const FINAL_TAIL_SINGLE_DECODE_MIN_PADDING_MS: number = 320;
 // Fresh Speaker VAD replay streams need more right context than the live stream. Device and offline
 // cut-point differentials show the police model preserves the fixed-tail tokens from 800 ms onward.
 const SPEAKER_FINAL_TAIL_MIN_PADDING_MS: number = 800;
+// 收尾离场切片长度（与安卓 FINISH_DEPARTURE_SLICE_MS 相同）：0.8 s 漏判更少，但机主对照误判 1% → 4%。
+const FINISH_DEPARTURE_SLICE_MS: number = 1200;
 const SPEAKER_TURN_SEGMENTATION_MODEL: string = 'pyannote-segmentation-3.0.onnx';
 
 // Unresolved reasons that mean "the boundary could not be placed", as opposed to "this is not a
@@ -1814,15 +1818,51 @@ export class AsrSession {
   private commitSpeakerTurnAtFinish(): boolean {
     const finalizer = this.svTurnFinalizer;
     if (!this.speakerVadEnabled || finalizer === undefined) return false;
+    const config = this.effectiveSpeakerVad();
+    const tail = config === undefined ? undefined : this.finishSliceTail(finalizer);
+    if (config !== undefined && tail !== undefined) {
+      const startedMs = Date.now();
+      // 切片分只用于收尾离场判定，不覆盖流式最后一窗的分数（拒识回调上报用的是它）。
+      const lastWindowScore = this.lastSpeakerVadScore;
+      const score = this.scoreSamples(tail);
+      this.lastSpeakerVadScore = lastWindowScore;
+      this.observeFinishSliceScore(finalizer, config, score, startedMs);
+    }
     const finishRecovery = finalizer.hasPendingFinishDeparture();
     const finishDiarization = finalizer.hasFinishDiarizationCandidate();
     if (!finalizer.hasPendingDeparture() && !finishRecovery && !finishDiarization) {
       this.discardPreparedSpeakerTurnPrefix();
       return false;
     }
-    const committed = this.commitCleanSpeakerTurn(true, false, finishRecovery || finishDiarization);
+    const committed = this.commitCleanSpeakerTurn(true, false, finishRecovery || finishDiarization, true);
     if (!committed) this.discardPreparedSpeakerTurnPrefix();
     return committed;
+  }
+
+  /**
+   * 收尾切片检查（与安卓 maybeCommitFinishDeparture 同一规则）的输入：机主已确认、流式没判出离场时，
+   * 取最后一段语音的 1.2 s。旁人只接 1~2 s 时流式窗口被机主尾音稀释，凑不出两跳低分，整句会按机主
+   * 发布（0.3.36 真机：机主说完旁人紧接短句 60 段漏进 9 段）。不满足条件时返回 undefined，不判。
+   */
+  private finishSliceTail(finalizer: SpeakerTurnFinalizer): Float32Array | undefined {
+    if (!finalizer.isTargetConfirmed() || finalizer.hasPendingDeparture()) return undefined;
+    const sliceSamples = Math.round(ASR_SAMPLE_RATE_HZ * FINISH_DEPARTURE_SLICE_MS / 1000);
+    if (finalizer.sampleCount() < sliceSamples) return undefined;
+    const frameSamples = Math.max(1, Math.round(ASR_SAMPLE_RATE_HZ / 50));
+    return speechAlignedTail(
+      this.speakerPcmBuffers.speakerVadTail(sliceSamples * 3), sliceSamples, frameSamples);
+  }
+
+  /** 切片分低于收尾门限即记为离场，随后由收尾提交按收尾语义定位切点、定不出再退保守前缀。 */
+  private observeFinishSliceScore(finalizer: SpeakerTurnFinalizer, config: SpeakerVadConfig,
+    score: number | undefined, startedMs: number): void {
+    if (score === undefined) return;
+    const gate = speakerFinishSliceGateScore(config.threshold, finalizer.lowestTargetScore());
+    const departed = finalizer.observeFinishSlice(score, gate);
+    if (departed) this.syncSpeakerTurnState(finalizer);
+    Logger.metric(`kind=SPEAKER_VAD sessionId=${this.sessionId} speaker_vad ` +
+      `state=${departed ? 'finish_departure' : 'finish_target'} score=${score.toFixed(3)} ` +
+      `threshold=${gate.toFixed(2)} inferMs=${Date.now() - startedMs}`);
   }
 
   /**
@@ -1847,14 +1887,27 @@ export class AsrSession {
     if (!this.speakerVadEnabled) return false;
     const finalizer = this.svTurnFinalizer;
     if (finalizer === undefined) return false;
+    const config = this.effectiveSpeakerVad();
+    const tail = config === undefined ? undefined : this.finishSliceTail(finalizer);
+    if (config !== undefined && tail !== undefined) {
+      const generation = this.speakerInferenceLane.generation();
+      const startedMs = Date.now();
+      const score = await this.scoreSamplesAsync(tail);
+      if (this.callbackGate.isClosed()) return true;
+      if (this.speakerInferenceLane.isCurrent(generation) && this.svTurnFinalizer === finalizer) {
+        this.observeFinishSliceScore(finalizer, config, score, startedMs);
+      }
+    }
     const finishRecovery = finalizer.hasPendingFinishDeparture();
     const finishDiarization = finalizer.hasFinishDiarizationCandidate();
     if (!finalizer.hasPendingDeparture() && !finishRecovery && !finishDiarization) {
       this.discardPreparedSpeakerTurnPrefix();
       return false;
     }
+    // 收尾不会再有音频：按收尾语义解析（不再等晚到强提示的右侧上下文），与安卓 containFinishDeparture 一致；
+    // 否则只能退回保守前缀，把机主句尾 0.5~0.9 s 和旁人的话一起拒掉。
     const committed = await this.commitCleanSpeakerTurnAsync(
-      true, false, finishRecovery || finishDiarization);
+      true, false, finishRecovery || finishDiarization, true);
     // 没切分（fail-open / fail-closed / 配置已重置）就不会再用这条前缀流：收尾前关掉，别留到 close()。
     if (!committed && !this.callbackGate.isClosed()) this.discardPreparedSpeakerTurnPrefix();
     return committed;
@@ -4015,12 +4068,12 @@ export class AsrSession {
    * a known contaminated result is never used as an error fallback.
    */
   private commitCleanSpeakerTurn(isLast: boolean, endpointTriggered: boolean,
-    finishTriggered: boolean = false): boolean {
+    finishTriggered: boolean = false, atFinish: boolean = false): boolean {
     const config = this.effectiveSpeakerVad();
     const finalizer = this.svTurnFinalizer;
     if (config === undefined || finalizer === undefined) return false;
     let split = this.svPendingSplit ??
-      this.resolveSpeakerTurnSplit(finalizer, config, finishTriggered);
+      this.resolveSpeakerTurnSplit(finalizer, config, finishTriggered, atFinish);
     this.svPendingSplit = undefined;
     if (split === undefined) {
       const unresolvedReason = finalizer.lastResolutionReason();
@@ -4164,7 +4217,7 @@ export class AsrSession {
   }
 
   private async commitCleanSpeakerTurnAsync(isLast: boolean, endpointTriggered: boolean,
-    finishTriggered: boolean = false): Promise<boolean> {
+    finishTriggered: boolean = false, atFinish: boolean = false): Promise<boolean> {
     const config = this.effectiveSpeakerVad();
     const finalizer = this.svTurnFinalizer;
     if (config === undefined || finalizer === undefined) return false;
@@ -4173,7 +4226,7 @@ export class AsrSession {
     let split = this.svPendingSplit;
     if (split === undefined) {
       split = await this.resolveSpeakerTurnSplitAsync(
-        finalizer, config, finishTriggered, isCurrent);
+        finalizer, config, finishTriggered, isCurrent, atFinish);
       if (this.callbackGate.isClosed()) return true;
       // setSpeakerVadEnabled() is a supported live reset. Its generation change discards this old
       // decision; the caller falls back to the current configuration instead of killing the session.
@@ -4401,13 +4454,14 @@ export class AsrSession {
   }
 
   private resolveSpeakerTurnSplit(finalizer: SpeakerTurnFinalizer,
-    config: SpeakerVadConfig, finishTriggered: boolean = false): SpeakerTurnSplit | undefined {
+    config: SpeakerVadConfig, finishTriggered: boolean = false,
+    atFinish: boolean = false): SpeakerTurnSplit | undefined {
     if (!isSpeakerTurnSegmentationModelLoaded()) {
       if (!this.speakerTurnSegmenterUnavailable) {
         finalizer.deferResolution('diarizer-loading');
         return undefined;
       }
-      return this.resolveSpeakerTurnAcoustic(finalizer, config, [], 'unavailable');
+      return this.resolveSpeakerTurnAcoustic(finalizer, config, [], 'unavailable', atFinish);
     }
     const diarizationStartMs = Date.now();
     const segments = processSpeakerTurnSegmentation(finalizer.samples());
@@ -4451,7 +4505,7 @@ export class AsrSession {
     const boundaryHints = resolvedSegments.slice(1).map(
       (segment: SpeakerTurnSegment): number => segment.startSample);
     const acousticSplit = this.resolveSpeakerTurnAcoustic(
-      finalizer, config, boundaryHints, diarizationReason);
+      finalizer, config, boundaryHints, diarizationReason, atFinish);
     if (acousticSplit !== undefined) return acousticSplit;
     // Preserve the independently confirmed target -> other classification while the acoustic
     // resolver waits for right-side context. Otherwise the timeout/finish path would see only
@@ -4465,7 +4519,8 @@ export class AsrSession {
   }
 
   private resolveSpeakerTurnAcoustic(finalizer: SpeakerTurnFinalizer,
-    config: SpeakerVadConfig, boundaryHints: number[], diarizationReason: string): SpeakerTurnSplit | undefined {
+    config: SpeakerVadConfig, boundaryHints: number[], diarizationReason: string,
+    atFinish: boolean = false): SpeakerTurnSplit | undefined {
     const fallbackStartMs = Date.now();
     const speculative = this.recognizer.getResult(this.stream);
     // 边界校验用实测下沿（未确认门限）而不是调用方阈值：非机主窗口可能擦着阈值过线，
@@ -4475,7 +4530,7 @@ export class AsrSession {
       (samples: Float32Array, _start: number, _end: number): number | undefined => {
         if (samples.length === 0) return undefined;
         return this.scoreSamples(samples);
-      }, boundaryHints);
+      }, boundaryHints, atFinish);
     Logger.metric(`kind=SPEAKER_TURN sessionId=${this.sessionId} resolver=acoustic-fallback ` +
       `inferMs=${Date.now() - fallbackStartMs} ` +
       `decision=${fallback === undefined ? 'ambiguous' : 'split'} ` +
@@ -4635,14 +4690,15 @@ export class AsrSession {
 
   private async resolveSpeakerTurnSplitAsync(finalizer: SpeakerTurnFinalizer,
     config: SpeakerVadConfig, finishTriggered: boolean = false,
-    isCurrent: () => boolean = (): boolean => true): Promise<SpeakerTurnSplit | undefined> {
+    isCurrent: () => boolean = (): boolean => true,
+    atFinish: boolean = false): Promise<SpeakerTurnSplit | undefined> {
     if (!isSpeakerTurnSegmentationModelLoaded()) {
       if (!this.speakerTurnSegmenterUnavailable) {
         finalizer.deferResolution('diarizer-loading');
         return undefined;
       }
       return this.resolveSpeakerTurnAcousticAsync(
-        finalizer, config, [], 'unavailable', isCurrent);
+        finalizer, config, [], 'unavailable', isCurrent, atFinish);
     }
     const diarizationStartMs = Date.now();
     const segments = await processSpeakerTurnSegmentationAsync(finalizer.samples());
@@ -4678,7 +4734,7 @@ export class AsrSession {
     const boundaryHints = resolvedSegments.slice(1).map(
       (segment: SpeakerTurnSegment): number => segment.startSample);
     const acousticSplit = await this.resolveSpeakerTurnAcousticAsync(
-      finalizer, config, boundaryHints, diarizationReason, isCurrent);
+      finalizer, config, boundaryHints, diarizationReason, isCurrent, atFinish);
     if (!isCurrent()) return undefined;
     if (acousticSplit !== undefined) return acousticSplit;
     if (diarizationReason.startsWith('diarization-boundary-after-score-transition:')) {
@@ -4692,14 +4748,15 @@ export class AsrSession {
   private async resolveSpeakerTurnAcousticAsync(finalizer: SpeakerTurnFinalizer,
     config: SpeakerVadConfig, boundaryHints: number[],
     diarizationReason: string,
-    isCurrent: () => boolean = (): boolean => true): Promise<SpeakerTurnSplit | undefined> {
+    isCurrent: () => boolean = (): boolean => true,
+    atFinish: boolean = false): Promise<SpeakerTurnSplit | undefined> {
     const fallbackStartMs = Date.now();
     const speculativeTimestamps = this.speculativeTimestampsSnapshot.slice();
     const fallback = await this.resolveWithAsyncSpeakerScores(
       (score: (samples: Float32Array) => number | undefined): SpeakerTurnSplit | undefined =>
         finalizer.resolve(speculativeTimestamps, config.threshold,
           (samples: Float32Array, _start: number, _end: number): number | undefined =>
-          score(samples), boundaryHints), isCurrent,
+          score(samples), boundaryHints, atFinish), isCurrent,
       (): void => { this.extendSpeakerTurnPrefixPreparationAsync(finalizer); });
     if (!isCurrent()) return undefined;
     Logger.metric(`kind=SPEAKER_TURN sessionId=${this.sessionId} resolver=acoustic-fallback-async ` +
