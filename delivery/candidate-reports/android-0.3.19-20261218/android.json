@@ -34,12 +34,13 @@
     "customer_bug_retest": "#100 (both speakerVad settings), #97, #92 OK and identical to 0.3.18; #102 speakerVad=false/true leaks 1 non-owner segment, identical to 0.3.18 (pre-existing); #87 customer audio leaks the number-reading segment, identical to 0.3.18 (pre-existing); #87 hard samples 5/5 OK, identical",
     "evidence_dir": "~/amphion-evidence/20261217-regress/android; #98 run ~/amphion-evidence/20261212-latency-exp/stress/s12-i98-r2"
   },
+  "archive": "Not archived to remote: owner decided on 2026-12-18 (as with 0.3.30~0.3.36). The staging copy under ~/.cache/amphion-runtime/delivery-staging is the only copy; do not clean it up.",
   "not_run": [
     "low-end device (EC521S) CPU/thermal with 8-thread voiceprint and background prewarm",
     "#87 no-pause speaker-switch case (androidTest asset speaker-turn/enroll-00.wav missing in both 0.3.18 and 0.3.19)",
     "Diagnostics device install",
     "runtime disconnected-network/traffic observation",
-    "release/publish/remote archive"
+    "release/publish"
   ],
   "unpublished_reason": "仅完成组包、静态校验、ZIP 装机验收、包内源码独立构建与上述回归；低端机未测；未对外发布或归档。",
   "baseline": "负责人告知 0.3.18 完整包（a6f07905…ec145）已于 2026-12-15 邮件发出；仓库内 0.3.18 仍只有候选记录（published: false），未补正式发布记录。",

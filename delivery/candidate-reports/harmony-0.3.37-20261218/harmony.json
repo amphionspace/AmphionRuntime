@@ -60,12 +60,13 @@
     "note": "demo-source extracted from the first complete ZIP (demo-source entries CRC-identical to the final ZIP) built with CLT hvigorw (unsigned 71f83ea9…8be4); a local copy received the signing config and license (intentionally absent from the package); signed HAP 8e1d9bf9…4d9b installed, showed the ready state, and a 2-utterance recognition smoke passed."
   },
   "pre_freeze_attempts": "H7_9 first pass failed with 'No space left on device' while copying the signed release HAP (logs kept as *_nospace in the stage scratch and 20261218-release/harmony/h7_9_nospace.out); disk freed and steps 7-9 rerun at the same commit. Step 9 was then repacked once more with the corrected acceptance summary.",
+  "archive": "Not archived to remote: owner decided on 2026-12-18 (as with 0.3.30~0.3.36). The staging copy under ~/.cache/amphion-runtime/delivery-staging is the only copy; do not clean it up.",
   "not_run": [
     "low-end device (EC521S)",
     "functional matrix and finish-compat modes on this build (covered on the #353 PR build only)",
     "diarization DER re-measurement and long-run memory (diarization unchanged in this version)",
     "runtime disconnected-network/traffic observation",
-    "release/publish/remote archive"
+    "release/publish"
   ],
   "previously_verified_customer_receipt": "Per the owner, the 0.3.36 complete package (fd4ec796…a742f1) was emailed on 2026-12-15; the repo still holds only its candidate record (published: false)."
 }
