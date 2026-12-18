@@ -218,6 +218,10 @@ def parse_args() -> argparse.Namespace:
         help="speaker-vad-turn: pass vadEnd explicitly (customer app uses 1600); 0 keeps the SDK default.",
     )
     parser.add_argument(
+        "--speaker-vad-vad-begin-ms", type=int, default=0,
+        help="speaker-vad-turn: pass vadBegin explicitly (customer tap-vad uses 5000); 0 leaves it unset.",
+    )
+    parser.add_argument(
         "--speaker-vad-recognizer-mode", choices=("", "short", "long"), default="",
         help="speaker-vad-turn: pass recognizerMode explicitly; empty keeps the SDK default.",
     )
@@ -1412,6 +1416,7 @@ def run_stress(args: argparse.Namespace) -> Path:
         "--ps", "stressSpeakerVadThreshold",
         str((args.speaker_vad_threshold if args.speaker_vad_threshold is not None else -2) + 2),
         "--ps", "stressSpeakerVadVadEndMs", str(args.speaker_vad_vad_end_ms),
+        "--ps", "stressSpeakerVadVadBeginMs", str(args.speaker_vad_vad_begin_ms),
         "--ps", "stressSpeakerVadRecognizerMode", args.speaker_vad_recognizer_mode or "none",
         "--ps", "stressSpeakerVadVerification", "true" if args.speaker_vad_verification else "false",
         "--ps", "stressVadEndMs", str(args.vad_end_ms),
