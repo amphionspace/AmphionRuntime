@@ -304,8 +304,8 @@ class DiarizationSentenceOutputTest {
         assertEquals(listOf(-1), speakerIndexesFromInternalIds(listOf("UNKNOWN_SECONDARY"), 4, true))
     }
 
-    private fun turn(begin: Int, end: Int, id: String, secondary: List<String> = emptyList()) =
-        SpeakerTimelineTurn(begin, end, id, secondary, .8f, overlap = secondary.isNotEmpty())
+    private fun turn(begin: Int, end: Int, id: String, secondary: List<String> = emptyList(), slot: String? = null) =
+        SpeakerTimelineTurn(begin, end, id, secondary, .8f, overlap = secondary.isNotEmpty(), modelSpeakerId = slot)
 
     private fun sample(turns: List<SpeakerTimelineTurn>, end: Int = 1000, times: List<Int> = listOf(100, 700)) =
         DiarizationTranscriptState().apply {
@@ -436,6 +436,45 @@ class DiarizationSentenceOutputTest {
         assertEquals(listOf("S2"), result.secondarySpeakerIds)
         // 整句的临时归属（更新通道）不放宽，仍按契约给 UNKNOWN。
         assertEquals("UNKNOWN", state.currentAssignment("u1")!!.speakerId)
+    }
+
+    @Test fun inSentenceSpeakerChangeIsCutOnlyOnARealSlotChange() {
+        // 与鸿蒙 test_in_sentence_speaker_change_is_cut_only_on_a_real_slot_change 相同。自录两人对话
+        // "家里现在常住几个人三个"：问答之间没有标点，换人处是 Sortformer 的双槽交接段，前后是不同槽位。
+        fun state(turns: List<SpeakerTimelineTurn>, times: List<Int> = listOf(100, 400, 1100, 1400), text: String = "甲乙丙丁。") =
+            DiarizationTranscriptState().apply {
+                addUtterance("甲乙丙丁", text, listOf("甲", "乙", "丙", "丁"), times, 0, 2000)
+                applySpeakerTurns(turns)
+            }
+        val handoff = listOf(turn(0, 800, "S1", slot = "m0"), turn(800, 1000, "S1", listOf("S2"), "m0"), turn(1000, 2000, "S2", slot = "m1"))
+        val out = state(handoff).commitThrough(2000)
+        assertEquals(listOf("甲乙" to "S1", "丙丁。" to "S2"), out.map { it.text to it.speakerId })
+        assertEquals(listOf("u1", "u1.2"), out.map { it.utteranceId })
+        assertTrue(out.all { it.sourceUtteranceId == "u1" })
+        assertEquals(listOf(0 to 1100, 1100 to 2000), out.map { it.beginTime to it.endTime })
+        // 前段碰到交接段：重叠标记与次说话人照常发布。
+        assertTrue(out[0].overlap)
+        assertEquals(listOf("S2"), out[0].secondarySpeakerIds)
+        assertEquals(false, out[1].overlap)
+        // 整句临时归属（更新通道）不变，仍是 UNKNOWN。
+        assertEquals("UNKNOWN", state(handoff).currentAssignment("u1")!!.speakerId)
+        for ((why, turns, times) in listOf(
+            // 同一槽位只换了身份编号（三人声纹模式窗口边界重映射）：同一个人，不切。
+            Triple("same slot", listOf(turn(0, 1000, "S1", slot = "m0"), turn(1000, 2000, "S2", slot = "m0")), listOf(100, 400, 1100, 1400)),
+            // 没有槽位信息，不据此切分。
+            Triple("no slot", listOf(turn(0, 800, "S1"), turn(800, 1000, "S1", listOf("S2")), turn(1000, 2000, "S2")), listOf(100, 400, 1100, 1400)),
+            // 前一方的字只落在重叠段里（两人同时说"好的"）：没有本人单独说话的证据，不切。
+            Triple("overlap only", listOf(turn(0, 300, "S1", slot = "m0"), turn(300, 800, "S1", listOf("S2"), "m0"), turn(800, 2000, "S2", slot = "m1")), listOf(400, 500, 1100, 1400)),
+            // 单元里 P → Q → P：短插话，不是一处换人。
+            Triple("interjection", listOf(turn(0, 300, "S1", slot = "m0"), turn(300, 600, "S2", slot = "m1"), turn(600, 2000, "S1", slot = "m0")), listOf(100, 400, 1100, 1400)),
+            // 一侧只有一个字：多是边界抖动（句末字时间戳滞后落进下一个人的轨道、下一个人的首字留在上一个人的轨道）。
+            Triple("one-token tail", handoff, listOf(100, 400, 700, 1100)),
+            Triple("one-token head", handoff, listOf(100, 1100, 1300, 1500)),
+        )) {
+            assertEquals(why, listOf("甲乙丙丁。" to "UNKNOWN"), state(turns, times).sentenceUtterances().map { it.text to it.speakerId })
+        }
+        // 改写过、对不回 token 的句子没有安全切点，整句不切。
+        assertEquals(listOf("23。" to "UNKNOWN"), state(handoff, text = "23。").sentenceUtterances().map { it.text to it.speakerId })
     }
 
     @Test fun handoffRuleCannotHideAnInterjectionAMixedTokenOrALongOverlap() {

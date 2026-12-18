@@ -250,6 +250,51 @@ class HarmonyDiarizationSentenceOutputTest(unittest.TestCase):
           ]) assert.equal(sample(turns).sentenceUtterances()[0].speakerId,'UNKNOWN');
         """)
 
+    def test_in_sentence_speaker_change_is_cut_only_on_a_real_slot_change(self):
+        # 与安卓 DiarizationSentenceOutputTest 的句内换人用例相同。自录两人对话"家里现在常住几个人三个"：
+        # 问答之间没有标点，换人处是 Sortformer 的双槽交接段，前后是不同槽位 → 在"三"处切开各归其人。
+        run_node(f"""
+          import assert from 'node:assert/strict';
+          import {{ SpeakerDiarizationTranscriptState as State }} from {TIMELINE.as_uri()!r};
+          const turn=(beginTime,endTime,speakerId,modelSpeakerId,secondarySpeakerIds=[])=>
+            ({{beginTime,endTime,speakerId,modelSpeakerId,secondarySpeakerIds,confidence:.8,overlap:secondarySpeakerIds.length>0}});
+          const sample=(turns,times=[100,400,1100,1400])=>{{const s=new State();s.addUtterance({{rawText:'甲乙丙丁',
+            text:'甲乙丙丁。',tokens:['甲','乙','丙','丁'],tokenTimesMs:times,beginTime:0,endTime:2000}});
+            s.applySpeakerTurns(turns);return s;}};
+          const handoff=[turn(0,800,'S1','m0'),turn(800,1000,'S1','m0',['S2']),turn(1000,2000,'S2','m1')];
+          const out=sample(handoff).commitThrough(2000);
+          assert.deepEqual(out.map(u=>[u.text,u.speakerId]),[['甲乙','S1'],['丙丁。','S2']]);
+          assert.deepEqual(out.map(u=>u.utteranceId),['u1','u1.2']);
+          assert.ok(out.every(u=>u.sourceUtteranceId==='u1'));
+          assert.deepEqual(out.map(u=>[u.beginTime,u.endTime]),[[0,1100],[1100,2000]]);
+          // 前段碰到交接段：重叠标记与次说话人照常发布。
+          assert.equal(out[0].overlap,true);assert.deepEqual(out[0].secondarySpeakerIds,['S2']);
+          assert.equal(out[1].overlap,false);
+          for(const u of out)assert.equal(u.speakerTextSpans.map(p=>u.text.slice(p.textBegin,p.textEnd)).join(''),u.text);
+          // 整句临时归属（更新通道）不变，仍是 UNKNOWN。
+          assert.equal(sample(handoff).currentAssignment('u1').speakerId,'UNKNOWN');
+          for(const [why,turns,times] of [
+            // 同一槽位只换了身份编号（三人声纹模式窗口边界重映射）：同一个人，不切。
+            ['same slot',[turn(0,1000,'S1','m0'),turn(1000,2000,'S2','m0')]],
+            // 没有槽位信息，不据此切分。
+            ['no slot',[turn(0,800,'S1'),turn(800,1000,'S1',undefined,['S2']),turn(1000,2000,'S2')]],
+            // 前一方的字只落在重叠段里（两人同时说"好的"）：没有本人单独说话的证据，不切。
+            ['overlap only',[turn(0,300,'S1','m0'),turn(300,800,'S1','m0',['S2']),turn(800,2000,'S2','m1')],[400,500,1100,1400]],
+            // 单元里 P → Q → P：短插话，不是一处换人。
+            ['interjection',[turn(0,300,'S1','m0'),turn(300,600,'S2','m1'),turn(600,2000,'S1','m0')],[100,400,1100,1400]],
+            // 一侧只有一个字：多是边界抖动（句末字时间戳滞后落进下一个人的轨道、下一个人的首字留在上一个人的轨道）。
+            ['one-token tail',handoff,[100,400,700,1100]],
+            ['one-token head',handoff,[100,1100,1300,1500]],
+          ]) {{
+            const units=sample(turns,times).sentenceUtterances();
+            assert.deepEqual(units.map(u=>[u.text,u.speakerId]),[['甲乙丙丁。','UNKNOWN']],why);
+          }}
+          // 改写过、对不回 token 的句子没有安全切点，整句不切。
+          const s=new State();s.addUtterance({{rawText:'甲乙丙丁',text:'23。',tokens:['甲','乙','丙','丁'],
+            tokenTimesMs:[100,400,1100,1400],beginTime:0,endTime:2000}});s.applySpeakerTurns(handoff);
+          assert.deepEqual(s.sentenceUtterances().map(u=>[u.text,u.speakerId]),[['23。','UNKNOWN']]);
+        """)
+
     def test_punctuation_replacing_english_space_preserves_speaker_boundaries(self):
         run_node(f"""
           import assert from 'node:assert/strict';

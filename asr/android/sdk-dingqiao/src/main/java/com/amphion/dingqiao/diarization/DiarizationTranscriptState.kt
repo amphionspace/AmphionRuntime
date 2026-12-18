@@ -12,6 +12,11 @@ private const val MAX_TOKEN_EMISSION_LAG_MS = 600
 // 超过即视为真实重叠，不按主说话人归属。与鸿蒙 HANDOFF_MAX_OVERLAP_SHARE 相同。
 private const val HANDOFF_MAX_OVERLAP_SHARE = 0.3
 
+// 句内换人切点两侧各自至少要有的 token 数。单字一侧多是边界抖动而不是换人：字时间戳滞后，P 的句末字落进
+// Q 的轨道（"全勤保住|了""登记过|啊"）；Sortformer 起点滞后，Q 的首字留在 P 的轨道（"那|你在外面稍等"）。
+// 与鸿蒙 MIN_SPEAKER_CHANGE_SIDE_TOKENS 相同。
+private const val MIN_SPEAKER_CHANGE_SIDE_TOKENS = 2
+
 internal data class SpeakerTimelineTurn(
     val beginTime: Int,
     val endTime: Int,
@@ -278,21 +283,26 @@ internal class DiarizationTranscriptState {
      * 归属，安卓此前一条 final 只出一条 utterance，于是 16 句 15 句未分配。切点只落在 token 边界、只用
      * 已有归属，不重跑邻接推断；对不回 token 的改写句（ITN）不切。
      */
-    private fun punctuationUnits(utterance: StoredUtterance, alignment: TextAlignment?): List<StoredUtterance> {
+    private fun punctuationUnits(
+        utterance: StoredUtterance,
+        alignment: TextAlignment?,
+        parts: List<DiarizedTranscriptUtterance> = emptyList(),
+    ): List<StoredUtterance> {
         if (alignment == null || alignment.sourceOffsets.size != alignment.textOffsets.size) return listOf(utterance)
         val tokenOffsets = tokenOffsets(utterance.tokens)
         val textOffsets = alignment.textOffsets
-        val cuts = mutableListOf(0 to 0)
+        val punctuation = mutableListOf(0 to 0)
         for (index in 1 until textOffsets.size - 1) {
             // 只在 token 边界上切；ITN 改写单元内部没有边界，整体留在同一单元里。
             val tokenIndex = tokenOffsets.indexOf(alignment.sourceOffsets[index])
             if (tokenIndex <= 0) continue
             val clause = utterance.text.substring(textOffsets[index - 1], textOffsets[index])
             if (PUNCTUATION_CUT.containsMatchIn(clause) && textOffsets[index] < utterance.text.length) {
-                cuts += tokenIndex to textOffsets[index]
+                punctuation += tokenIndex to textOffsets[index]
             }
         }
-        cuts += utterance.tokens.size to utterance.text.length
+        punctuation += utterance.tokens.size to utterance.text.length
+        val cuts = withSpeakerChangeCuts(utterance, parts, alignment, tokenOffsets, punctuation)
         if (cuts.size == 2) return listOf(utterance)
         return cuts.zipWithNext().mapIndexed { index, (cut, next) ->
             val start = cut.first
@@ -309,6 +319,72 @@ internal class DiarizationTranscriptState {
         }
     }
 
+    /**
+     * 句内换人（鸿蒙 `withSpeakerChangeCuts` 的移植）：问答之间没有标点时（"家里现在常住几个人三个"），一个
+     * 标点单元里的 token 归属从 P 换到 Q，整单元按契约只能给 UNKNOWN。声学上确有换人时在 Q 的首 token 处
+     * 再切一刀，两段各走单元归属：单元内恰好两段已知归属 P → Q（无 UNKNOWN、无推断），两侧各有不少于
+     * [MIN_SPEAKER_CHANGE_SIDE_TOKENS] 个 token 且有 token 落在本人单独说话的轨道里，离换人点最近的这两条轨道
+     * 是不同的 Sortformer 槽位（[SpeakerTimelineTurn.modelSpeakerId]）。
+     * 同一槽位只是身份编号变了（声纹身份在窗口边界重映射，三人声纹模式常见，切点常落在词中间）不是换人，
+     * 不切；没有槽位信息、一方只在重叠段里出现或切点不是文本对齐边界时也不切。
+     */
+    private fun withSpeakerChangeCuts(
+        utterance: StoredUtterance,
+        parts: List<DiarizedTranscriptUtterance>,
+        alignment: TextAlignment,
+        tokenOffsets: List<Int>,
+        cuts: List<Pair<Int, Int>>,
+    ): List<Pair<Int, Int>> {
+        data class Run(val speakerId: String, val begin: Int, val end: Int, val inferred: Boolean)
+        val runs = mutableListOf<Run>()
+        var offset = 0
+        for (part in parts) {
+            val begin = tokenOffsets.indexOf(offset)
+            offset += part.rawText.length
+            val end = tokenOffsets.indexOf(offset)
+            if (begin < 0 || end <= begin) return cuts
+            runs += Run(part.speakerId, begin, end, part.speakerInferred)
+        }
+        if (runs.size < 2 || offset != utterance.rawText.length) return cuts
+        val known = { id: String -> id != "UNKNOWN" && id != "UNKNOWN_SECONDARY" }
+        val result = mutableListOf(cuts.first())
+        for (index in 1 until cuts.size) {
+            val start = cuts[index - 1].first
+            val end = cuts[index].first
+            val inside = runs.filter { it.begin < end && it.end > start }
+            if (inside.size == 2 && inside.all { known(it.speakerId) && !it.inferred } &&
+                inside[0].speakerId != inside[1].speakerId
+            ) {
+                val (left, right) = inside
+                val sideTokens = minOf(right.begin - maxOf(left.begin, start), minOf(right.end, end) - right.begin)
+                val boundary = alignment.sourceOffsets.indexOf(tokenOffsets[right.begin])
+                val textOffset = if (boundary > 0) alignment.textOffsets[boundary] else -1
+                val leftSlot = soloSlotNearChange(utterance, left.speakerId, maxOf(left.begin, start), right.begin, fromEnd = true)
+                val rightSlot = soloSlotNearChange(utterance, right.speakerId, right.begin, minOf(right.end, end), fromEnd = false)
+                if (sideTokens >= MIN_SPEAKER_CHANGE_SIDE_TOKENS &&
+                    textOffset > cuts[index - 1].second && textOffset < cuts[index].second && leftSlot != null && rightSlot != null && leftSlot != rightSlot
+                ) {
+                    result += right.begin to textOffset
+                }
+            }
+            result += cuts[index]
+        }
+        return result
+    }
+
+    /** [from, to) 内离换人点最近、落在 [speakerId] 单独说话轨道里的 token 所在轨道的 Sortformer 槽位；与 [turnAt] 同取最后加入的覆盖轨道。 */
+    private fun soloSlotNearChange(utterance: StoredUtterance, speakerId: String, from: Int, to: Int, fromEnd: Boolean): String? {
+        val order = if (fromEnd) (to - 1 downTo from) else (from until to)
+        for (token in order) {
+            val time = utterance.tokenTimesMs[token]
+            val turn = turns.asReversed().find { time >= it.beginTime && time < it.endTime } ?: continue
+            if (turn.speakerId == speakerId && !turn.overlap && turn.secondarySpeakerIds.all { it == speakerId }) {
+                return turn.modelSpeakerId
+            }
+        }
+        return null
+    }
+
     fun sentenceUtterances(throughTime: Int = Int.MAX_VALUE): List<DiarizedTranscriptUtterance> {
         val result = mutableListOf<DiarizedTranscriptUtterance>()
         for (original in utterances.filter { it.audioEndTime <= throughTime }) {
@@ -316,7 +392,7 @@ internal class DiarizationTranscriptState {
             val alignment = exactAlignment(original)
             val aligned = if (alignment == null) listOf(unsplit(original)) else sourceAssignments(original)
             var sourceOffset = 0
-            val units = punctuationUnits(original, alignment).map { unit ->
+            val units = punctuationUnits(original, alignment, if (alignment == null) emptyList() else aligned).map { unit ->
                 val sourceBegin = sourceOffset
                 sourceOffset += unit.rawText.length
                 var partOffset = 0

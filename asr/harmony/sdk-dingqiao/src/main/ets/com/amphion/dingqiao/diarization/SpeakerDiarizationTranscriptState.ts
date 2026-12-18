@@ -88,6 +88,10 @@ const UNKNOWN_SPEAKER = 'UNKNOWN';
 // Fixed authorized inference bound (not the model hop). See delivery/harmony-dingqiao/docs/UNKNOWN_SPEAKER_BACKFILL.md for the
 // measured bounded/unbounded comparison; this is not an identity threshold.
 const MAX_UNKNOWN_BACKFILL_MS = 2_500;
+// 句内换人切点两侧各自至少要有的 token 数。单字一侧多是边界抖动而不是换人：字时间戳滞后，P 的句末字落进
+// Q 的轨道（"全勤保住|了""登记过|啊"）；Sortformer 起点滞后，Q 的首字留在 P 的轨道（"那|你在外面稍等"）。
+// 与安卓 MIN_SPEAKER_CHANGE_SIDE_TOKENS 相同。
+const MIN_SPEAKER_CHANGE_SIDE_TOKENS = 2;
 // Measured streaming ASR token emission lag; not an identity threshold. See the same document.
 const MAX_TOKEN_EMISSION_LAG_MS = 600;
 // 换人交接段（Sortformer 在换人处给出的短暂双槽激活）在单元首末 token 之间的最大占比；
@@ -404,7 +408,8 @@ export class SpeakerDiarizationTranscriptState {
       this.splitByTokenSpeaker(source, boundaries, false);
   }
 
-  private punctuationUnits(utterance: StoredUtterance): StoredUtterance[] {
+  private punctuationUnits(utterance: StoredUtterance,
+    parts: DiarizedTranscriptUtterance[] = []): StoredUtterance[] {
     if (utterance.tokens.length === 0 || utterance.tokens.length !== utterance.tokenTimesMs.length ||
       utterance.tokens.join('') !== utterance.rawText) return [utterance];
     const alignment = this.presentationAlignment(utterance);
@@ -425,6 +430,7 @@ export class SpeakerDiarizationTranscriptState {
         }
       }
       cuts.push({ tokenIndex: utterance.tokens.length, textOffset: utterance.text.length });
+      cuts = this.withSpeakerChangeCuts(utterance, parts, alignment, tokenOffsets, cuts);
     }
     if (cuts.length === 2) return [utterance];
     return cuts.slice(0, -1).map((cut, index) => {
@@ -437,6 +443,65 @@ export class SpeakerDiarizationTranscriptState {
         beginTime: start === 0 ? utterance.beginTime : utterance.tokenTimesMs[start],
         endTime: end === utterance.tokens.length ? utterance.endTime : utterance.tokenTimesMs[end] };
     });
+  }
+
+  // 句内换人：问答之间没有标点时（"家里现在常住几个人三个"），一个标点单元里的 token 归属从 P 换到 Q，
+  // 整单元按契约只能给 UNKNOWN。声学上确有换人时在 Q 的首 token 处再切一刀，两段各走下面的单元归属：
+  // 单元内恰好两段已知归属 P → Q（无 UNKNOWN、无推断），两侧各有不少于 MIN_SPEAKER_CHANGE_SIDE_TOKENS 个
+  // token 且有 token 落在本人单独说话的轨道里，离换人点最近的这两条轨道是不同的 Sortformer 槽位（modelSpeakerId）。同一槽位只是身份编号变了
+  // （声纹身份在窗口边界重映射，三人声纹模式常见，切点常落在词中间）不是换人，不切；没有槽位信息、
+  // 一方只在重叠段里出现（两人同时说"好的"、接话者在重叠里开口）或切点不是文本对齐边界时也不切。
+  private withSpeakerChangeCuts(utterance: StoredUtterance, parts: DiarizedTranscriptUtterance[],
+    alignment: TranscriptPresentationAlignment, tokenOffsets: number[], cuts: TranscriptCut[]): TranscriptCut[] {
+    const runs: { speakerId: string; begin: number; end: number; inferred: boolean }[] = [];
+    let offset = 0;
+    for (const part of parts) {
+      const begin = tokenOffsets.indexOf(offset);
+      offset += part.rawText.length;
+      const end = tokenOffsets.indexOf(offset);
+      if (begin < 0 || end <= begin) return cuts;
+      runs.push({ speakerId: part.speakerId, begin, end, inferred: part.speakerInferred ?? false });
+    }
+    if (runs.length < 2 || offset !== utterance.rawText.length) return cuts;
+    const known = (id: string): boolean => id !== UNKNOWN_SPEAKER && id !== 'UNKNOWN_SECONDARY';
+    const result: TranscriptCut[] = [cuts[0]];
+    for (let index = 1; index < cuts.length; index++) {
+      const start = cuts[index - 1].tokenIndex;
+      const end = cuts[index].tokenIndex;
+      const inside = runs.filter(run => run.begin < end && run.end > start);
+      if (inside.length === 2 && inside.every(run => known(run.speakerId) && !run.inferred) &&
+        inside[0].speakerId !== inside[1].speakerId) {
+        const left = inside[0];
+        const right = inside[1];
+        const sideTokens = Math.min(right.begin - Math.max(left.begin, start), Math.min(right.end, end) - right.begin);
+        const boundary = alignment.sourceOffsets.indexOf(tokenOffsets[right.begin]);
+        const textOffset = boundary > 0 ? alignment.textOffsets[boundary] : -1;
+        const leftSlot = this.soloSlotNearChange(utterance, left.speakerId, Math.max(left.begin, start), right.begin, true);
+        const rightSlot = this.soloSlotNearChange(utterance, right.speakerId, right.begin, Math.min(right.end, end), false);
+        if (sideTokens >= MIN_SPEAKER_CHANGE_SIDE_TOKENS &&
+          textOffset > cuts[index - 1].textOffset && textOffset < cuts[index].textOffset && leftSlot !== undefined && rightSlot !== undefined && leftSlot !== rightSlot) {
+          result.push({ tokenIndex: right.begin, textOffset });
+        }
+      }
+      result.push(cuts[index]);
+    }
+    return result;
+  }
+
+  // [from, to) 内离换人点最近、落在 speakerId 单独说话轨道里的 token 所在轨道的 Sortformer 槽位。
+  // 与 turnAt 相同取最后加入的那条覆盖轨道；没有槽位信息时返回 undefined，不据此切分。
+  private soloSlotNearChange(utterance: StoredUtterance, speakerId: string, from: number, to: number,
+    fromEnd: boolean): string | undefined {
+    for (let step = 0; step < to - from; step++) {
+      const time = utterance.tokenTimesMs[fromEnd ? to - 1 - step : from + step];
+      let turn: SpeakerTimelineTurn | undefined;
+      for (let i = this.turns.length - 1; i >= 0 && turn === undefined; i--) {
+        if (time >= this.turns[i].beginTime && time < this.turns[i].endTime) turn = this.turns[i];
+      }
+      if (turn !== undefined && turn.speakerId === speakerId && !(turn.overlap ?? false) &&
+        turn.secondarySpeakerIds.every(id => id === speakerId)) return turn.modelSpeakerId;
+    }
+    return undefined;
   }
 
   // 换人交接的句尾重叠：本单元每个 token 都归同一个已知说话人 P，首 token 落在 P 单独说话的轨道里，
@@ -522,7 +587,7 @@ export class SpeakerDiarizationTranscriptState {
       const textSpans = alignment === undefined ? [] : this.alignedTextSpans(original, source, alignment);
       let sourceOffset = 0;
       let textOffset = 0;
-      const units = this.punctuationUnits(original).map(utterance => {
+      const units = this.punctuationUnits(original, alignment === undefined ? [] : source).map(utterance => {
         const sourceBegin = sourceOffset;
         const textBegin = textOffset;
         sourceOffset += utterance.rawText.length;
