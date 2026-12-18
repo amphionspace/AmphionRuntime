@@ -270,8 +270,9 @@ class DiarizationSentenceOutputTest {
         // Silence in the gap does not.
         assertEquals(listOf(listOf("u1", "u2")),
             sample(listOf(turn(0, 1000, "S1"), turn(1500, 2500, "S1"))).aggregatedUtterances().map { it.sourceUtteranceIds })
-        // Two UNKNOWN sentences never join, even back to back.
-        val unknown = sample(listOf(turn(0, 500, "S1"), turn(500, 1000, "S2"), turn(1500, 2000, "S1"), turn(2000, 2500, "S2"))).aggregatedUtterances()
+        // Two UNKNOWN sentences never join, even back to back. Each sentence's own tokens
+        // name both voices (a voice only after the last token is a handoff and keeps the owner).
+        val unknown = sample(listOf(turn(0, 50, "S1"), turn(50, 1000, "S2"), turn(1500, 1550, "S1"), turn(1550, 2500, "S2"))).aggregatedUtterances()
         assertEquals(listOf("UNKNOWN" to listOf("u1"), "UNKNOWN" to listOf("u2")), unknown.map { it.speakerId to it.sourceUtteranceIds })
         // A different speaker never joins.
         assertEquals(listOf("S1", "S2"), sample(listOf(turn(0, 1000, "S1"), turn(1500, 2500, "S2"))).aggregatedUtterances().map { it.speakerId })
@@ -483,10 +484,34 @@ class DiarizationSentenceOutputTest {
             listOf(turn(0, 300, "S1"), turn(300, 400, "S2"), turn(400, 850, "S1"), turn(850, 900, "S1", listOf("S2"))),
             // 末 token 落在别人的轨道里：一个单元里真的换了人。
             listOf(turn(0, 500, "S1"), turn(500, 600, "S1", listOf("S2")), turn(600, 1000, "S2")),
-            // 首末 token 之间重叠超过 30%：真实重叠。
-            listOf(turn(0, 300, "S1"), turn(300, 750, "S1", listOf("S2")), turn(750, 1000, "S2")),
             // 一开口就在重叠段里。
             listOf(turn(0, 150, "S1", listOf("S2")), turn(150, 800, "S1"), turn(800, 1000, "S2")),
+        )) {
+            assertEquals("UNKNOWN", sample(turns).sentenceUtterances().single().speakerId)
+        }
+    }
+
+    @Test fun shortSentenceAtAHandoffKeepsItsSpeaker() {
+        // 2026-12-18 用户决定：1~2 s 的短句碰上一整段换人交接（自录"车牌是多少？"交接段 0.9 s），
+        // 重叠不超过 HANDOFF_MAX_OVERLAP_MS 时归主说话人；别人紧接着开口、没有交接段时同理
+        // （"是被人偷了。"）。与鸿蒙 test_short_sentence_at_a_handoff_keeps_its_speaker 相同。
+        // 首末 token 之间重叠 400 ms，占 67%，不超过 1 s：归 S1，重叠与次说话人照常发布。
+        val share = sample(listOf(turn(0, 300, "S1"), turn(300, 750, "S1", listOf("S2")), turn(750, 1000, "S2")))
+        val kept = share.sentenceUtterances().single()
+        assertEquals("S1", kept.speakerId)
+        assertTrue(kept.overlap)
+        assertEquals(listOf("S2"), kept.secondarySpeakerIds)
+        assertEquals("UNKNOWN", share.currentAssignment("u1")!!.speakerId)
+        // 没有交接段，别人在末 token 之后开口。
+        val plain = sample(listOf(turn(0, 800, "S1"), turn(800, 1000, "S2"))).sentenceUtterances().single()
+        assertEquals("S1" to false, plain.speakerId to plain.overlap)
+        // 重叠超过 1 s（也超过 30%）：真实重叠，仍不给单一归属。
+        assertEquals("UNKNOWN", sample(listOf(turn(0, 300, "S1"), turn(300, 1600, "S1", listOf("S2")), turn(1600, 2000, "S2")),
+            end = 2000, times = listOf(100, 1700)).sentenceUtterances().single().speakerId)
+        // 别人在末 token 之前已开口（末 token 落在别人轨道里）、开口前就有别人：仍不给。
+        for (turns in listOf(
+            listOf(turn(0, 600, "S1"), turn(600, 1000, "S2")),
+            listOf(turn(0, 50, "S2"), turn(50, 800, "S1"), turn(800, 1000, "S2")),
         )) {
             assertEquals("UNKNOWN", sample(turns).sentenceUtterances().single().speakerId)
         }

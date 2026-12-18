@@ -12,6 +12,11 @@ private const val MAX_TOKEN_EMISSION_LAG_MS = 600
 // 超过即视为真实重叠，不按主说话人归属。与鸿蒙 HANDOFF_MAX_OVERLAP_SHARE 相同。
 private const val HANDOFF_MAX_OVERLAP_SHARE = 0.3
 
+// 交接段的绝对容许时长：自录三段对话里 Sortformer 的换人交接段 0.4~0.9 s，1~2 s 的短句碰上一整段
+// 交接，占比必然超过 HANDOFF_MAX_OVERLAP_SHARE；不超过这个时长时仍按交接归属（2026-12-18 用户决定，
+// 代价是真实短插话更可能归给主说话人，重叠标记与次说话人照常发布）。与鸿蒙 HANDOFF_MAX_OVERLAP_MS 相同。
+private const val HANDOFF_MAX_OVERLAP_MS = 1_000
+
 // 句内换人切点两侧各自至少要有的 token 数。单字一侧多是边界抖动而不是换人：字时间戳滞后，P 的句末字落进
 // Q 的轨道（"全勤保住|了""登记过|啊"）；Sortformer 起点滞后，Q 的首字留在 P 的轨道（"那|你在外面稍等"）。
 // 与鸿蒙 MIN_SPEAKER_CHANGE_SIDE_TOKENS 相同。
@@ -572,14 +577,15 @@ internal class DiarizationTranscriptState {
 
     /**
      * 换人交接的句尾重叠：本单元每个 token 都归同一个已知说话人 P，首 token 落在 P 单独说话的轨道里，
-     * 首末 token 之间只有 P 自己的轨道或主说话人是 P 的重叠段且重叠不超过 [HANDOFF_MAX_OVERLAP_SHARE]，
-     * 别人只出现在末 token 之后——那是下一单元的开头（单元区间按契约延伸到下一单元首 token）。此时本单元
-     * 归 P，重叠标记与次说话人照常发布。整句重叠、较长重叠、重叠之后 P 又单独说话（别人中途插入）、
-     * 别人的轨道落在首末 token 之间（短插话）或单元里有 UNKNOWN 轨道时，仍按原规则不给单一归属。
+     * 首末 token 之间只有 P 自己的轨道或主说话人是 P 的重叠段，且重叠不超过 [HANDOFF_MAX_OVERLAP_SHARE] 与
+     * [HANDOFF_MAX_OVERLAP_MS] 中较大者，别人只出现在末 token 之后——那是下一单元的开头（单元区间按契约
+     * 延伸到下一单元首 token；没有交接段、别人紧接着开口时同理）。此时本单元归 P，重叠标记与次说话人照常
+     * 发布。一开口就在重叠里、超过上限的重叠、重叠之后 P 又单独说话（别人中途插入）、别人的轨道落在首末
+     * token 之间（短插话）或单元里有 UNKNOWN 轨道时，仍按原规则不给单一归属。
      */
     private fun handoffTailOwner(unit: StoredUtterance, parts: List<DiarizedTranscriptUtterance>,
         resolution: TurnResolution): String? {
-        if (!resolution.overlap || !resolution.bounded || parts.isEmpty() || unit.tokenTimesMs.isEmpty()) return null
+        if (!resolution.bounded || parts.isEmpty() || unit.tokenTimesMs.isEmpty()) return null
         val owner = parts.first().speakerId
         if (owner == "UNKNOWN" || owner == "UNKNOWN_SECONDARY" || parts.any { it.speakerId != owner }) return null
         val firstToken = unit.tokenTimesMs.first()
@@ -589,10 +595,10 @@ internal class DiarizationTranscriptState {
             turn.secondarySpeakerIds.all { it == owner } && firstToken >= turn.beginTime && firstToken < turn.endTime }
         if (!opensAlone) return null
         val overlapMsInSpeech = covered.filter { it.overlap }.sumOf { overlapMs(firstToken, lastToken, it.beginTime, it.endTime) }
-        if (overlapMsInSpeech > (lastToken - firstToken) * HANDOFF_MAX_OVERLAP_SHARE) return null
+        if (overlapMsInSpeech > maxOf((lastToken - firstToken) * HANDOFF_MAX_OVERLAP_SHARE, HANDOFF_MAX_OVERLAP_MS.toDouble())) return null
         // 交接只能是"P 单独 → P 与别人重叠 → 别人"：重叠之后 P 又单独说话，是别人中途插进来的真实重叠。
-        val firstOverlap = covered.filter { it.overlap }.minOfOrNull { it.beginTime } ?: return null
-        if (covered.any { it.speakerId == owner && !it.overlap && it.beginTime >= firstOverlap }) return null
+        val firstOverlap = covered.filter { it.overlap }.minOfOrNull { it.beginTime }
+        if (firstOverlap != null && covered.any { it.speakerId == owner && !it.overlap && it.beginTime >= firstOverlap }) return null
         val clean = covered.all { turn ->
             when {
                 turn.speakerId == "UNKNOWN" -> false

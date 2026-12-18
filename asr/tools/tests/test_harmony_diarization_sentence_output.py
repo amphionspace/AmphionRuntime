@@ -245,8 +245,37 @@ class HarmonyDiarizationSentenceOutputTest(unittest.TestCase):
           for(const turns of [
             [turn(0,300,'S1'),turn(300,400,'S2'),turn(400,850,'S1'),turn(850,900,'S1',['S2'])],
             [turn(0,500,'S1'),turn(500,600,'S1',['S2']),turn(600,1000,'S2')],
-            [turn(0,300,'S1'),turn(300,750,'S1',['S2']),turn(750,1000,'S2')],
             [turn(0,150,'S1',['S2']),turn(150,800,'S1'),turn(800,1000,'S2')],
+          ]) assert.equal(sample(turns).sentenceUtterances()[0].speakerId,'UNKNOWN');
+        """)
+
+    def test_short_sentence_at_a_handoff_keeps_its_speaker(self):
+        # 2026-12-18 用户决定：1~2 s 的短句碰上一整段换人交接（自录"车牌是多少？"交接段 0.9 s），
+        # 重叠不超过 HANDOFF_MAX_OVERLAP_MS 时归主说话人；别人紧接着开口、没有交接段时同理
+        # （"是被人偷了。"）。与安卓 DiarizationSentenceOutputTest 的同名用例相同。
+        run_node(f"""
+          import assert from 'node:assert/strict';
+          import {{ SpeakerDiarizationTranscriptState as State }} from {TIMELINE.as_uri()!r};
+          const turn=(beginTime,endTime,speakerId,secondarySpeakerIds=[])=>
+            ({{beginTime,endTime,speakerId,secondarySpeakerIds,confidence:.8,overlap:secondarySpeakerIds.length>0}});
+          const sample=(turns,times=[100,700],endTime=1000)=>{{const s=new State();s.addUtterance({{rawText:'张三',text:'张三。',
+            tokens:['张','三'],tokenTimesMs:times,beginTime:0,endTime}});s.applySpeakerTurns(turns);return s;}};
+          // 首末 token 之间重叠 400 ms，占 67%，不超过 1 s：归 S1，重叠与次说话人照常发布。
+          const share=sample([turn(0,300,'S1'),turn(300,750,'S1',['S2']),turn(750,1000,'S2')]);
+          const kept=share.sentenceUtterances();
+          assert.deepEqual(kept.map(u=>[u.text,u.speakerId,u.overlap]),[['张三。','S1',true]]);
+          assert.deepEqual(kept[0].secondarySpeakerIds,['S2']);
+          assert.equal(share.currentAssignment('u1').speakerId,'UNKNOWN');
+          // 没有交接段，别人在末 token 之后开口。
+          const plain=sample([turn(0,800,'S1'),turn(800,1000,'S2')]).sentenceUtterances();
+          assert.deepEqual(plain.map(u=>[u.speakerId,u.overlap]),[['S1',false]]);
+          // 重叠超过 1 s（也超过 30%）：真实重叠，仍不给单一归属。
+          assert.equal(sample([turn(0,300,'S1'),turn(300,1600,'S1',['S2']),turn(1600,2000,'S2')],[100,1700],2000)
+            .sentenceUtterances()[0].speakerId,'UNKNOWN');
+          // 别人在末 token 之前已开口（末 token 落在别人轨道里）、开口前就有别人：仍不给。
+          for(const turns of [
+            [turn(0,600,'S1'),turn(600,1000,'S2')],
+            [turn(0,50,'S2'),turn(50,800,'S1'),turn(800,1000,'S2')],
           ]) assert.equal(sample(turns).sentenceUtterances()[0].speakerId,'UNKNOWN');
         """)
 
@@ -808,8 +837,9 @@ class HarmonyDiarizationAggregationTest(unittest.TestCase):
           // Silence in the gap does not.
           assert.deepEqual(sample([turn(0,1000,'S1'),turn(1500,2500,'S1')])
             .aggregatedUtterances().map(u=>u.sourceUtteranceIds),[['u1','u2']]);
-          // Two UNKNOWN sentences never join, even back to back.
-          const unknown=sample([turn(0,500,'S1'),turn(500,1000,'S2'),turn(1500,2000,'S1'),turn(2000,2500,'S2')]).aggregatedUtterances();
+          // Two UNKNOWN sentences never join, even back to back. Each sentence's own tokens
+          // name both voices (a voice only after the last token is a handoff and keeps the owner).
+          const unknown=sample([turn(0,50,'S1'),turn(50,1000,'S2'),turn(1500,1550,'S1'),turn(1550,2500,'S2')]).aggregatedUtterances();
           assert.deepEqual(unknown.map(u=>[u.speakerId,u.sourceUtteranceIds]),[['UNKNOWN',['u1']],['UNKNOWN',['u2']]]);
           // A different speaker never joins.
           assert.deepEqual(sample([turn(0,1000,'S1'),turn(1500,2500,'S2')]).aggregatedUtterances().map(u=>u.speakerId),['S1','S2']);

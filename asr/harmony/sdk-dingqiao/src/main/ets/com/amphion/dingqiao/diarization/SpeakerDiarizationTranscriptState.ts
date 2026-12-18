@@ -97,6 +97,10 @@ const MAX_TOKEN_EMISSION_LAG_MS = 600;
 // 换人交接段（Sortformer 在换人处给出的短暂双槽激活）在单元首末 token 之间的最大占比；
 // 超过即视为真实重叠，不按主说话人归属。与安卓 HANDOFF_MAX_OVERLAP_SHARE 相同。
 const HANDOFF_MAX_OVERLAP_SHARE = 0.3;
+// 交接段的绝对容许时长：自录三段对话里 Sortformer 的换人交接段 0.4~0.9 s，1~2 s 的短句碰上一整段
+// 交接，占比必然超过 HANDOFF_MAX_OVERLAP_SHARE；不超过这个时长时仍按交接归属（2026-12-18 用户决定，
+// 代价是真实短插话更可能归给主说话人，重叠标记与次说话人照常发布）。与安卓 HANDOFF_MAX_OVERLAP_MS 相同。
+const HANDOFF_MAX_OVERLAP_MS = 1_000;
 
 function overlapMs(beginA: number, endA: number, beginB: number, endB: number): number {
   return Math.max(0, Math.min(endA, endB) - Math.max(beginA, beginB));
@@ -505,13 +509,14 @@ export class SpeakerDiarizationTranscriptState {
   }
 
   // 换人交接的句尾重叠：本单元每个 token 都归同一个已知说话人 P，首 token 落在 P 单独说话的轨道里，
-  // 首末 token 之间只有 P 自己的轨道或主说话人是 P 的重叠段且重叠不超过 HANDOFF_MAX_OVERLAP_SHARE，
-  // 别人只出现在末 token 之后——那是下一单元的开头（单元区间按契约延伸到下一单元首 token）。此时本单元
-  // 归 P，重叠标记与次说话人照常发布。整句重叠、较长重叠、重叠之后 P 又单独说话（别人中途插入）、
-  // 别人的轨道落在首末 token 之间（短插话）或单元里有 UNKNOWN 轨道时，仍按原规则不给单一归属。
+  // 首末 token 之间只有 P 自己的轨道或主说话人是 P 的重叠段，且重叠不超过 HANDOFF_MAX_OVERLAP_SHARE 与
+  // HANDOFF_MAX_OVERLAP_MS 中较大者，别人只出现在末 token 之后——那是下一单元的开头（单元区间按契约
+  // 延伸到下一单元首 token；没有交接段、别人紧接着开口时同理）。此时本单元归 P，重叠标记与次说话人照常
+  // 发布。一开口就在重叠里、超过上限的重叠、重叠之后 P 又单独说话（别人中途插入）、别人的轨道落在首末
+  // token 之间（短插话）或单元里有 UNKNOWN 轨道时，仍按原规则不给单一归属。
   private handoffTailOwner(unit: StoredUtterance, parts: DiarizedTranscriptUtterance[],
     turns: SpeakerTimelineTurn[], overlap: boolean, bounded: boolean): string | undefined {
-    if (!overlap || !bounded || parts.length === 0 || unit.tokenTimesMs.length === 0) return undefined;
+    if (!bounded || parts.length === 0 || unit.tokenTimesMs.length === 0) return undefined;
     const owner = parts[0].speakerId;
     if (owner === UNKNOWN_SPEAKER || owner === 'UNKNOWN_SECONDARY' ||
       parts.some(part => part.speakerId !== owner)) return undefined;
@@ -523,12 +528,15 @@ export class SpeakerDiarizationTranscriptState {
       firstToken >= turn.beginTime && firstToken < turn.endTime)) return undefined;
     const overlapInSpeech = turns.filter(turn => turn.overlap ?? false)
       .reduce((sum, turn) => sum + overlapMs(firstToken, lastToken, turn.beginTime, turn.endTime), 0);
-    if (overlapInSpeech > (lastToken - firstToken) * HANDOFF_MAX_OVERLAP_SHARE) return undefined;
+    if (overlapInSpeech > Math.max((lastToken - firstToken) * HANDOFF_MAX_OVERLAP_SHARE, HANDOFF_MAX_OVERLAP_MS)) {
+      return undefined;
+    }
     // 交接只能是"P 单独 → P 与别人重叠 → 别人"：重叠之后 P 又单独说话，是别人中途插进来的真实重叠。
     const overlapBegins = turns.filter(turn => turn.overlap ?? false).map(turn => turn.beginTime);
-    if (overlapBegins.length === 0) return undefined;
-    const firstOverlap = Math.min(...overlapBegins);
-    if (turns.some(turn => turn.speakerId === owner && alone(turn) && turn.beginTime >= firstOverlap)) return undefined;
+    if (overlapBegins.length > 0) {
+      const firstOverlap = Math.min(...overlapBegins);
+      if (turns.some(turn => turn.speakerId === owner && alone(turn) && turn.beginTime >= firstOverlap)) return undefined;
+    }
     const clean = turns.every(turn => {
       if (turn.speakerId === UNKNOWN_SPEAKER) return false;
       if (turn.speakerId === owner) return (turn.overlap ?? false) || alone(turn);
