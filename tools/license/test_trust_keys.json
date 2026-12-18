@@ -1,0 +1,11 @@
+{
+  "_comment": "仅测试用的验签公钥（X.509 SPKI DER base64，公钥，非私钥）。只能经 AMPHION_LICENSE_TEST_TRUST（安卓）或 test_trust.py harmony-apply（鸿蒙）进测试专用构建；正式信任集与正式交付出现任何一把都会被拒绝。",
+  "keys": [
+    {
+      "id": "cn-test-formal-v1",
+      "environment": "国内测试 fourhz-license-worker（TKE cls-fpmfl6uo / amphion-api，Secret fourhz-license-signing-v1）",
+      "spkiB64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAErozAp8aOLm5smxAWuIqHV/wFu88HVFWM8QFb2AYo0gaq8LXFJvD0u87Oyvyx2DWDcelAeie6wL6+6CarD7vngg==",
+      "spkiSha256": "68f5e3883c03cfaec3d9ee1fd828708aedfc52f5f170babf62fe11476d5eecd4"
+    }
+  ]
+}

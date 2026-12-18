@@ -20,6 +20,31 @@ val zhEnOnly: Boolean =
 val licensePublicKeyB64: String =
     providers.gradleProperty("AMPHION_LICENSE_PUBLIC_KEY").orElse("").get()
 
+// 测试专用信任公钥（AF-480）：-PAMPHION_LICENSE_TEST_TRUST=cn-test-formal-v1[,...] 时，把
+// tools/license/test_trust_keys.json 里登记的测试公钥追加到正式信任集之后，用于在设备上验证测试环境签出的授权。
+// 不加该属性时产物与正式构建完全一致；正式信任集本身含测试公钥则直接失败。测试构建产物版本带 -testtrust，不得外发。
+val licenseTestTrustIds: List<String> =
+    providers.gradleProperty("AMPHION_LICENSE_TEST_TRUST").orElse("").get()
+        .split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+@Suppress("UNCHECKED_CAST")
+val licenseTestTrustRegistry: Map<String, String> =
+    ((groovy.json.JsonSlurper().parse(file("../../../tools/license/test_trust_keys.json")) as Map<String, Any>)["keys"]
+        as List<Map<String, String>>).associate { it.getValue("id") to it.getValue("spkiB64").trim() }
+val licenseTrustSet: String = run {
+    val base = licensePublicKeyB64.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+    val leaked = licenseTestTrustRegistry.filterValues { it in base }.keys
+    if (leaked.isNotEmpty()) {
+        throw GradleException("AMPHION_LICENSE_PUBLIC_KEY 含测试公钥 $leaked：正式信任集不得加入测试公钥，请改用 -PAMPHION_LICENSE_TEST_TRUST。")
+    }
+    if (licenseTestTrustIds.isEmpty()) return@run base.joinToString(",")
+    val unknown = licenseTestTrustIds.filter { it !in licenseTestTrustRegistry }
+    if (unknown.isNotEmpty()) throw GradleException("AMPHION_LICENSE_TEST_TRUST 含未登记的测试公钥：$unknown")
+    if (base.isEmpty()) throw GradleException("测试专用构建也必须带正式信任集（AMPHION_LICENSE_PUBLIC_KEY 为空）")
+    logger.warn("[test-trust] 测试专用构建：信任集追加 $licenseTestTrustIds，产物不得外发")
+    (base + licenseTestTrustIds.map { licenseTestTrustRegistry.getValue(it) }).distinct().joinToString(",")
+}
+val testTrustVersionSuffix: String = if (licenseTestTrustIds.isEmpty()) "" else "-testtrust"
+
 // Release 护栏：公钥为空会让 SDK 退化为「不校验 license」。禁止其进入 release 产物，
 // 避免正式交付构建因公钥漏注入而静默关闭验签。
 gradle.taskGraph.whenReady {
@@ -50,13 +75,15 @@ android {
         }
 
         // SDK 版本号通过 BuildConfig 暴露给 Kotlin 代码
-        buildConfigField("String", "SDK_VERSION", "\"$sdkVersion\"")
+        buildConfigField("String", "SDK_VERSION", "\"$sdkVersion$testTrustVersionSuffix\"")
         buildConfigField("int", "SDK_MAJOR", sdkMajor)
         buildConfigField("String", "SDK_RELEASE_DATE", "\"$sdkReleaseDate\"")
         // 通用 SDK-only 交付可只携带中英模型；默认 false，普通构建能力不变。
         buildConfigField("boolean", "ZH_EN_ONLY", zhEnOnly.toString())
         // 离线 license 公钥（空字符串 = SDK 未武装 license，init 不做校验）
-        buildConfigField("String", "LICENSE_PUBLIC_KEY_B64", "\"$licensePublicKeyB64\"")
+        buildConfigField("String", "LICENSE_PUBLIC_KEY_B64", "\"$licenseTrustSet\"")
+        // 测试专用构建追加的测试公钥 ID（逗号分隔）；正式构建为空字符串。
+        buildConfigField("String", "LICENSE_TEST_TRUST", "\"${licenseTestTrustIds.joinToString(",")}\"")
     }
 
     buildFeatures {
@@ -154,7 +181,7 @@ afterEvaluate {
                 from(components["release"])
                 groupId = sdkGroupId
                 artifactId = sdkArtifactId
-                version = sdkVersion
+                version = sdkVersion + testTrustVersionSuffix
 
                 pom {
                     name.set("$sdkGroupId:$sdkArtifactId")
