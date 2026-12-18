@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "product": "asr",
+  "platform": "android",
+  "version": "0.3.19",
+  "source_commit": "44915a0557c9d874e2943d5e573e9f7b1aefc266",
+  "source_commit_scope": "Freeze commit of PR #356 (origin/main 80c88ca2 + merges of #353, #354, #355 + version/doc freeze). asr/android is identical to PR #355 HEAD 2e9d62b5.",
+  "branch": "chore/release-harmony-0.3.37-android-0.3.19",
+  "published": false,
+  "status": "UNPUBLISHED",
+  "supersedes": "0.3.18 (1f2379bb). No earlier 0.3.19 build exists.",
+  "artifact": "Amphion-Android-ASR-Complete-0.3.19.zip",
+  "size_bytes": 2335556516,
+  "sha256": "a8143f7039db667d66000c64f9b73f2c393e488f8ff4892152e6ecfb5f47e1f1",
+  "complete_package": "五目录，126 个条目（98 个文件）；unzip -t 通过；docs/build-identity.json 绑定 44915a05。",
+  "release_subpackage_sha256": "af990bf81ed2558d326fadc3addb94a61c12deac0560b5624de76f216469bf3f",
+  "release_aar_sha256": "2fa6478342e730ee951741eaf812d73a9e596c6d8f7bdd0476b77e40a26183d8",
+  "release_demo_apk_sha256": "364be0f17827ac035f438bab48663b77fafc64397a388e4750de045ba1a0b02f",
+  "diagnostics_aar_sha256": "7fe5a94d32bd266aabb5e30f6e19f74bf90918f96022bb587f286a1fd5b93f67",
+  "diagnostics_demo_apk_sha256": "ec6304fa06b17a34447b75216636eddd4bb76235d78dc9bfa36283993410572e",
+  "release_zip_e2e": "PASS：静态条目、APK 签名、真机安装与“模型已就绪”（测试机已解锁）。",
+  "independent_demo_source_build": "PASS：只解出完整包 demo-source，Release 重编 101 s，真机安装后显示“模型已就绪”。",
+  "independently_built_apk_sha256": "eef7211a86b9346e969676335fba4be6f4d6e3d8e53ce3dfcdf544d688ee7095",
+  "changes": [
+    "机主模式声纹提取 1 → 8 线程，与鸿蒙相同",
+    "句间重启预热与换人前缀解码挪到会话级后台线程；交出前按起点、热词、样本数与校验和核对，对不上从头解码",
+    "机主未确认的长句也在说话过程中预算句末打分窗，分数逐位不变",
+    "AmphionMetrics.endpointToFinalLatencyMs：不出 final 的端点即清除，由 finish 收尾、无自身端点的句子按文档为 -1",
+    "识别文字、句子结构、isLast 与机主接受/拒绝与 0.3.18 逐条相同；机主模式瞬时 CPU 更高，机主未确认长句说话期间进程 CPU 均值约 +8%"
+  ],
+  "reused_evidence": {
+    "basis": "Regression ran on the PR #355 HEAD build (s12, 2e9d62b5); asr/android in 44915a05 is byte-identical apart from AMPHION_RUNTIME_VERSION/AMPHION_SDK_RELEASE_DATE and docs.",
+    "issue98": "5/5 rounds: assertions and finals identical to 0.3.18; published finals since speech end median 236 -> 134 ms; isLast 499~771 -> 427~475 ms",
+    "customer_bug_retest": "#100 (both speakerVad settings), #97, #92 OK and identical to 0.3.18; #102 speakerVad=false/true leaks 1 non-owner segment, identical to 0.3.18 (pre-existing); #87 customer audio leaks the number-reading segment, identical to 0.3.18 (pre-existing); #87 hard samples 5/5 OK, identical",
+    "evidence_dir": "~/amphion-evidence/20261217-regress/android; #98 run ~/amphion-evidence/20261212-latency-exp/stress/s12-i98-r2"
+  },
+  "archive": "Not archived to remote: owner decided on 2026-12-18 (as with 0.3.30~0.3.36). The staging copy under ~/.cache/amphion-runtime/delivery-staging is the only copy; do not clean it up.",
+  "not_run": [
+    "low-end device (EC521S) CPU/thermal with 8-thread voiceprint and background prewarm",
+    "#87 no-pause speaker-switch case (androidTest asset speaker-turn/enroll-00.wav missing in both 0.3.18 and 0.3.19)",
+    "Diagnostics device install",
+    "runtime disconnected-network/traffic observation",
+    "release/publish"
+  ],
+  "unpublished_reason": "仅完成组包、静态校验、ZIP 装机验收、包内源码独立构建与上述回归；低端机未测；未对外发布或归档。",
+  "baseline": "负责人告知 0.3.18 完整包（a6f07905…ec145）已于 2026-12-15 邮件发出；仓库内 0.3.18 仍只有候选记录（published: false），未补正式发布记录。",
+  "evidence_base": "同版本/构建提交标准暂存目录的 acceptance/ 与 scratch/；流程日志 ~/amphion-evidence/20261218-release/progress.log。组包期间为腾磁盘删除了展开目录与独立构建树（ZIP 与日志保留，见 stage 下 EXPANDED-DIRS-REMOVED.txt、scratch/INDEP-TREE-REMOVED.txt）。"
+}

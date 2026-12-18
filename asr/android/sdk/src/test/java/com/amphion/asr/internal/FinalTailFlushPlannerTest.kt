@@ -146,4 +146,44 @@ class FinalTailFlushPlannerTest {
         planner.recordDecode()
         assertTrue(planner.isComplete)
     }
+
+    /**
+     * 前缀预解码的等价性：模拟同一段前缀（总长 L、每 640 ms 一块就绪）分别“从头喂入”与“先预解码到 a 再补喂”，
+     * 预解码路径预先计入后台已解的块后，补尾的静音量与完成时的解码次数与从头解码逐一相同。
+     */
+    @Test
+    fun priorDecodesMakeSplitFeedingFlushIdenticalToFromScratch() {
+        fun flush(planner: FinalTailFlushPlanner, initiallyReadyMs: Int): Pair<Int, Int> {
+            var ready = initiallyReadyMs
+            while (!planner.isComplete) {
+                if (ready >= 640) {
+                    ready -= 640
+                    planner.recordDecode()
+                    continue
+                }
+                val p = planner.nextPaddingMs()
+                if (p <= 0) break
+                planner.recordPadding(p)
+                ready += p
+            }
+            return planner.paddingDurationMs to planner.decodeOpportunities
+        }
+        fun planner() = FinalTailFlushPlanner(
+            stepMs = 20, maxPaddingMs = 1280, requiredDecodes = 2, singleDecodeMinPaddingMs = 320, minimumPaddingMs = 800,
+        )
+        for (totalMs in listOf(300, 640, 1000, 2560, 5000, 9990)) {
+            for (preMs in (0..totalMs step 170)) {
+                val scratch = flush(planner(), totalMs)
+                val prior = preMs / 640                      // 后台把前 preMs 喂入后解出的块
+                val p = planner().also { it.recordPriorDecodes(prior) }
+                val split = flush(p, totalMs - prior * 640)  // 提交时剩余待解的音频
+                assertEquals("total=$totalMs pre=$preMs", scratch, split)
+            }
+        }
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun priorDecodesRequireMinimumPadding() {
+        FinalTailFlushPlanner(stepMs = 20, maxPaddingMs = 1280, requiredDecodes = 2).recordPriorDecodes(1)
+    }
 }

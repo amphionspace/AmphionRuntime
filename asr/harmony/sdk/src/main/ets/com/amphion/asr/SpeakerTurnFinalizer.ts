@@ -38,6 +38,20 @@ export function speakerFinalGateScore(threshold: number, targetConfirmed: boolea
 }
 
 /**
+ * 收尾切片门（与安卓 speakerFinishSliceGateScore 同一规则）：切片只有 1.2 s，落在实测空带，一律按实测
+ * 下沿判离场；本会话机主自己的确认窗已低于下沿时（跨采集路径注册，2026-12-04 安卓 VR 语料），改用
+ * 该最低分再留 [FINISH_SLICE_OWNER_MARGIN]，仍不低于调用方阈值。
+ */
+export function speakerFinishSliceGateScore(threshold: number, lowestTargetScore?: number): number {
+  const floor = UNCONFIRMED_SPEAKER_FINAL_MIN_SCORE;
+  if (lowestTargetScore === undefined || lowestTargetScore >= floor) return Math.max(threshold, floor);
+  return Math.max(threshold, lowestTargetScore - FINISH_SLICE_OWNER_MARGIN);
+}
+
+/** 收尾切片门相对本会话机主最低确认窗的余量（与安卓 FINISH_SLICE_OWNER_MARGIN 相同）。 */
+export const FINISH_SLICE_OWNER_MARGIN = 0.05;
+
+/**
  * 这一句的流式"已确认"能不能把 final 门限降回调用方阈值（缺陷 #87）。
  *
  * 旁人接话时只要**一个** 1.5 s 窗擦过 0.35，流式机就判 target-confirmed，final 门限随之从
@@ -122,6 +136,7 @@ export class SpeakerTurnFinalizer {
   private latestScore?: number;
   private lastTargetScore?: number;
   private maxTargetScore?: number;
+  private minTargetScore?: number;
   private resolutionReason: string = 'not-resolved';
   private pendingCandidatePrefixEndSample: number = -1;
 
@@ -174,6 +189,9 @@ export class SpeakerTurnFinalizer {
       if (this.maxTargetScore === undefined || score > this.maxTargetScore) {
         this.maxTargetScore = score;
       }
+      if (this.minTargetScore === undefined || score < this.minTargetScore) {
+        this.minTargetScore = score;
+      }
       this.firstBelowEndSample = -1;
       this.departureSeen = false;
       this.speechBearingLowScore = false;
@@ -201,6 +219,8 @@ export class SpeakerTurnFinalizer {
   isTargetConfirmed(): boolean { return this.targetSeen; }
   /** 本句里达到门限的窗里的最高分；从未确认过时为 undefined。见 speakerStreamingConfirmCounts。 */
   bestTargetScore(): number | undefined { return this.maxTargetScore; }
+  /** 本句达到门限的窗里的最低分；收尾切片门按它下移（见 speakerFinishSliceGateScore）。 */
+  lowestTargetScore(): number | undefined { return this.minTargetScore; }
   shouldRejectCurrent(): boolean { return this.rejectBeforeTarget; }
   lastScore(): number | undefined { return this.latestScore; }
   consecutiveLowScores(): number { return this.belowCount; }
@@ -235,6 +255,23 @@ export class SpeakerTurnFinalizer {
   }
   hasFinishDiarizationCandidate(): boolean {
     return !this.capped && this.targetSeen && this.lastTargetScore !== undefined;
+  }
+
+  /**
+   * 收尾切片判离场（与安卓 observeFinishSlice 相同）。旁人只接 1~2 s 时，流式窗口被机主尾音稀释，
+   * 凑不出两跳低分；收尾时调用方对最后一段语音的短切片打分，低于门限即按离场处理，
+   * 之后与流式离场一样在收尾定位切点，定不出再退保守前缀。切片对齐到语音，本身就是带语音的低分证据。
+   */
+  observeFinishSlice(score: number, threshold: number): boolean {
+    if (!this.targetSeen || this.departureSeen || this.capped || this.lastTargetEndSample < 0) return false;
+    if (score >= threshold) return false;
+    this.latestScore = score;
+    if (this.belowCount < 1) this.belowCount = 1;
+    if (this.firstBelowEndSample < 0) this.firstBelowEndSample = this.retainedSamples;
+    this.speechBearingLowScore = true;
+    this.departureSeen = true;
+    this.resolutionReason = 'finish-slice-departure';
+    return true;
   }
 
   /**
@@ -589,6 +626,7 @@ export class SpeakerTurnFinalizer {
     this.latestScore = undefined;
     this.lastTargetScore = undefined;
     this.maxTargetScore = undefined;
+    this.minTargetScore = undefined;
     this.resolutionReason = 'not-resolved';
     this.pendingCandidatePrefixEndSample = -1;
   }
