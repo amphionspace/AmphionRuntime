@@ -11,14 +11,19 @@
    python3 -m venv .venv
    .venv/bin/pip install -r requirements.txt
    ```
-2. **文件完整性校验**：先核对交付包内所有文件未被篡改：
+2. **文件完整性校验**（仅确认传输未损坏，不能替代根公钥信任核对）：
    ```bash
    sha256sum -c SHA256SUMS.txt
    ```
-3. **设置签发点私钥口令**（至少 12 个字符，妥善离线保管，不要写进脚本或提交仓库）：
+   安装额度证书前，请通过独立可信渠道（如官方 SDK 发布记录或商务交付确认邮件）核对同目录 `TRUSTED_ROOTS.txt` 中两把正式根公钥的 SHA-256 指纹：
+   - `47d4656c083b835941285f68ba7d0bbdc55ec3f39bb1976bb8acd26df049d396`
+   - `46ed9d0880188f93febc4093fb0478d8363f6e6fd398f041ecbbb3d6bcc56011`
+3. **设置签发点私钥口令**（至少 12 个字符，妥善离线保管，不要写进脚本或明文命令历史）：
    ```bash
-   export AMPHION_SITE_PASSPHRASE='<至少12位口令>'
+   read -r -s -p "Site passphrase: " AMPHION_SITE_PASSPHRASE && echo
+   export AMPHION_SITE_PASSPHRASE
    ```
+   操作完成后执行 `unset AMPHION_SITE_PASSPHRASE` 清除环境变量。
 4. **准备独立见证介质**（`--witness`）：建议把见证文件放在**另一块磁盘或移动介质**上，用于防止签发点整机快照回滚。
 
 > ⚠️ `site-dir` 目录下保存着签发点私钥（`site_key.pem`）与签名日志（`audit.log`），严禁拷贝到其他机器运行，也不要删除或手工编辑。

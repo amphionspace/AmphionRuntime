@@ -215,13 +215,20 @@ def issue(*, repo: Path, request_path: Path, enrollment_path: Path, plan_path: P
                 "issuedAt": r["issuedAt"]}
     roots = sorted(embedded)
     root_flags = " \\\n  ".join(f'--trusted-root "{k}"' for k in roots)
+    root_fps = "\n".join(f"# {i}. SHA-256: {_sha(qc.b64d(k))}" for i, k in enumerate(roots, 1))
     trusted_roots_txt = (
         "# 4Hz 端侧 SDK 内置根公钥（X.509 SubjectPublicKeyInfo DER, Base64）\n"
-        "# 与 Android / 鸿蒙 ASR & TTS 正式 SDK 内置信任集一致。\n"
+        "# 与 Android / 鸿蒙 ASR & TTS 正式 SDK 内置信任集一致：\n"
+        f"{root_fps}\n"
         + "\n".join(roots) + "\n"
     )
+    readme_fps = "\n".join(f"- `{_sha(qc.b64d(k))}`" for k in roots)
     readme = (f"# 额度证书 {r['quotaId']}\n\n授权数量 {r['maxDevices']} 台，签发截止 {r['issueNotAfter']}。\n"
-              "在客户内网签发点执行：\n\n```bash\npython3 site_issuer.py --site-dir <目录> --witness <另一介质>/witness.json \\\n"
+              "\n## 安装前准备\n\n"
+              "1. 校验交付包文件完整性（仅确认传输未损坏，不能替代根公钥信任核对）：`sha256sum -c SHA256SUMS.txt`\n"
+              f"2. 通过独立可信渠道核对 `TRUSTED_ROOTS.txt` 中正式根公钥的 SHA-256 指纹：\n{readme_fps}\n"
+              "3. 不回显读取签发点私钥口令并导出：`read -r -s -p \"Site passphrase: \" AMPHION_SITE_PASSPHRASE && echo && export AMPHION_SITE_PASSPHRASE`（用完后 `unset AMPHION_SITE_PASSPHRASE`）。\n\n"
+              "## 在客户内网签发点安装\n\n```bash\npython3 site_issuer.py --site-dir <目录> --witness <另一介质>/witness.json \\\n"
               f"  install-quota --quota quota.json \\\n  {root_flags}\n```\n"
               "\n> 根公钥清单同时保存在同目录 `TRUSTED_ROOTS.txt` 中。\n"
               + ("" if production else "\n**演练产物，不得交付客户。**\n"))
