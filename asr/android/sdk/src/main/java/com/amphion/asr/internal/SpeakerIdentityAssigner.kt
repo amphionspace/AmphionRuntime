@@ -77,8 +77,9 @@ public class SpeakerIdentityAssigner(
             }
         }
 
-        // 同槽位续接优先：块边界把同一个人切成相邻段时，并回持有前一段的那个身份。
-        val continuation = if (best >= 0 && centroids.size < maximumSpeakers) {
+        // 同槽位续接优先：块边界把同一个人切成相邻段时，并回持有前一段的那个身份（满员后同样生效，
+        // 避免三人声纹模式在 9.92 s 块边界同槽位跳号；若另一人以明显优势 >= 0.15 胜出则不强并）。
+        val continuation = if (best >= 0) {
             slotContinuationIdentity(beginSeconds, slot)
         } else {
             -1
@@ -87,12 +88,14 @@ public class SpeakerIdentityAssigner(
 
         val identitySlot: Int
         val confidence: Double
-        if (best >= 0 && score >= threshold) {
-            identitySlot = best
-            confidence = score
-        } else if (continuation >= 0 && continuationScore >= distinctFloor) {
+        if (continuation >= 0 && continuationScore >= distinctFloor &&
+            (best < 0 || score - continuationScore < SLOT_CONTINUATION_MAX_MARGIN)
+        ) {
             identitySlot = continuation
             confidence = continuationScore
+        } else if (best >= 0 && score >= threshold) {
+            identitySlot = best
+            confidence = score
         } else if (best >= 0 && score >= distinctFloor && centroids.size < maximumSpeakers &&
             (durationSeconds <= floorShortMaximumSeconds ||
                 overlapSeconds(best, beginSeconds, endSeconds) >=
@@ -229,6 +232,7 @@ public class SpeakerIdentityAssigner(
          * 只打 0.407、重叠 0），光靠重叠条件会给它多开一个角色。
          */
         const val SLOT_CONTINUATION_GAP_SECONDS = 0.2
+        private const val SLOT_CONTINUATION_MAX_MARGIN = 0.15
 
         /** 每个身份最多记这么多条已分配时间段，用于算重叠。 */
         private const val RANGE_HISTORY = 16
