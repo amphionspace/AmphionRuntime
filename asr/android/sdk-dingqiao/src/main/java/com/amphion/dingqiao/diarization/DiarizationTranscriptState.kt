@@ -22,6 +22,10 @@ private const val HANDOFF_MAX_OVERLAP_MS = 1_000
 // 与鸿蒙 MIN_SPEAKER_CHANGE_SIDE_TOKENS 相同。
 private const val MIN_SPEAKER_CHANGE_SIDE_TOKENS = 2
 
+// 同槽位短 UNKNOWN 碎片的最大时长（毫秒）：与 SpeakerIdentityAssigner.MIN_ASSIGN_SECONDS (0.5 s) 对齐。
+private const val SHORT_SAME_SLOT_UNKNOWN_MS = 500
+private val TRAILING_PUNCT_REGEX = Regex("[\\s，。？！、,.?!；;：:“”\"'（）()]")
+
 internal data class SpeakerTimelineTurn(
     val beginTime: Int,
     val endTime: Int,
@@ -410,6 +414,7 @@ internal class DiarizationTranscriptState {
                 // 两个 token 的发射间隔里时，本单元会同时碰到两人的轨道而给 UNKNOWN，两端相同
                 // （见 test_harmony_speaker_diarization_session 的 punctuation 契约），不在本端单独放宽。
                 val resolution = resolveTurns(unit.beginTime, unit.endTime, original.beginTime, original.endTime)
+                val coveredTurns = turns.filter { overlapMs(unit.beginTime, unit.endTime, it.beginTime, it.endTime) > 0 }
                 // 推断出来的句尾可能在本单元里没有声学轨道，它的归属来自原句的有界推断。
                 val partOwners = parts.map { it.speakerId }.filter { it != "UNKNOWN" && it != "UNKNOWN_SECONDARY" }
                 val participants = (resolution.participants + partOwners).toSortedSet()
@@ -423,9 +428,14 @@ internal class DiarizationTranscriptState {
                 // no named source still blocks, and the marker itself stays in `overlap`.
                 // 同一个人被 Sortformer 同时放进两个槽位时，次说话人会标成与主说话人同一个身份；
                 // 那不是"这句还有别人"，不能因此阻断整句归属（缺陷 #77：单人听写落到"其他角色"）。
-                val unanimous = known.size == 1 && !resolution.blocked && resolution.bounded && parts.isNotEmpty() &&
-                    parts.all { it.speakerId == known.single() }
-                val owner = if (unanimous) known.single() else handoffTailOwner(unit, parts, resolution)
+                val singleKnown = if (known.size == 1) known.single() else null
+                val allUnknownAreSameSlotShort = singleKnown != null && resolution.unknown.isNotEmpty() &&
+                    resolution.unknown.all { isSameSlotShortUnknown(it, singleKnown, coveredTurns) }
+                val unanimous = singleKnown != null && !resolution.blocked && resolution.bounded && parts.isNotEmpty() &&
+                    (parts.all { it.speakerId == singleKnown } ||
+                        (allUnknownAreSameSlotShort && parts.any { it.speakerId == singleKnown } &&
+                            parts.all { it.speakerId == singleKnown || it.speakerId == "UNKNOWN" }))
+                val owner = if (unanimous) singleKnown else handoffTailOwner(unit, parts, resolution)
                 val single = owner != null
                 val inferred = parts.any { it.speakerInferred } || (single && resolution.unknown.isNotEmpty())
                 DiarizedTranscriptUtterance(
@@ -583,27 +593,53 @@ internal class DiarizationTranscriptState {
      * 发布。一开口就在重叠里、超过上限的重叠、重叠之后 P 又单独说话（别人中途插入）、别人的轨道落在首末
      * token 之间（短插话）或单元里有 UNKNOWN 轨道时，仍按原规则不给单一归属。
      */
+    private fun isSameSlotShortUnknown(
+        turn: SpeakerTimelineTurn,
+        owner: String,
+        covered: List<SpeakerTimelineTurn>,
+    ): Boolean {
+        if (turn.speakerId != "UNKNOWN" || turn.overlap || turn.secondarySpeakerIds.isNotEmpty()) return false
+        if (turn.endTime - turn.beginTime > SHORT_SAME_SLOT_UNKNOWN_MS) return false
+        val slot = turn.modelSpeakerId ?: return false
+        return covered.any {
+            it.speakerId == owner && !it.overlap &&
+                it.secondarySpeakerIds.all { s -> s == owner } && it.modelSpeakerId == slot
+        }
+    }
+
     private fun handoffTailOwner(unit: StoredUtterance, parts: List<DiarizedTranscriptUtterance>,
         resolution: TurnResolution): String? {
         if (!resolution.bounded || parts.isEmpty() || unit.tokenTimesMs.isEmpty()) return null
         val owner = parts.first().speakerId
-        if (owner == "UNKNOWN" || owner == "UNKNOWN_SECONDARY" || parts.any { it.speakerId != owner }) return null
+        if (owner == "UNKNOWN" || owner == "UNKNOWN_SECONDARY") return null
+        val allSameOwner = parts.all { it.speakerId == owner }
+        val trailingSingleTokenLag = !allSameOwner && parts.size >= 2 &&
+            unit.tokenTimesMs.size >= MIN_SPEAKER_CHANGE_SIDE_TOKENS + 1 &&
+            parts.dropLast(1).all { it.speakerId == owner } &&
+            parts.last().speakerId != "UNKNOWN" && parts.last().speakerId != "UNKNOWN_SECONDARY" &&
+            parts.last().rawText.replace(TRAILING_PUNCT_REGEX, "").length <= 1
+        if (!allSameOwner && !trailingSingleTokenLag) return null
         val firstToken = unit.tokenTimesMs.first()
         val lastToken = unit.tokenTimesMs.last()
+        val handoffBoundaryToken = if (trailingSingleTokenLag) unit.tokenTimesMs[unit.tokenTimesMs.size - 2] else lastToken
         val covered = turns.filter { overlapMs(unit.beginTime, unit.endTime, it.beginTime, it.endTime) > 0 }
+        if (trailingSingleTokenLag) {
+            val ownerEnd = covered.filter { it.speakerId == owner }.maxOfOrNull { it.endTime } ?: return null
+            if (lastToken - ownerEnd > MAX_TOKEN_EMISSION_LAG_MS) return null
+        }
         val opensAlone = covered.any { turn -> turn.speakerId == owner && !turn.overlap &&
             turn.secondarySpeakerIds.all { it == owner } && firstToken >= turn.beginTime && firstToken < turn.endTime }
         if (!opensAlone) return null
-        val overlapMsInSpeech = covered.filter { it.overlap }.sumOf { overlapMs(firstToken, lastToken, it.beginTime, it.endTime) }
-        if (overlapMsInSpeech > maxOf((lastToken - firstToken) * HANDOFF_MAX_OVERLAP_SHARE, HANDOFF_MAX_OVERLAP_MS.toDouble())) return null
+        val overlapMsInSpeech = covered.filter { it.overlap }.sumOf { overlapMs(firstToken, handoffBoundaryToken, it.beginTime, it.endTime) }
+        if (overlapMsInSpeech > maxOf((handoffBoundaryToken - firstToken) * HANDOFF_MAX_OVERLAP_SHARE, HANDOFF_MAX_OVERLAP_MS.toDouble())) return null
         // 交接只能是"P 单独 → P 与别人重叠 → 别人"：重叠之后 P 又单独说话，是别人中途插进来的真实重叠。
         val firstOverlap = covered.filter { it.overlap }.minOfOrNull { it.beginTime }
         if (firstOverlap != null && covered.any { it.speakerId == owner && !it.overlap && it.beginTime >= firstOverlap }) return null
         val clean = covered.all { turn ->
             when {
-                turn.speakerId == "UNKNOWN" -> false
+                turn.speakerId == "UNKNOWN" -> isSameSlotShortUnknown(turn, owner, covered)
                 turn.speakerId == owner -> turn.overlap || turn.secondarySpeakerIds.all { it == owner }
-                else -> turn.beginTime >= lastToken
+                else -> turn.beginTime >= handoffBoundaryToken
             }
         }
         return if (clean) owner else null

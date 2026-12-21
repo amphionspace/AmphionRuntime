@@ -311,13 +311,21 @@ class HarmonyDiarizationSentenceOutputTest(unittest.TestCase):
             ['overlap only',[turn(0,300,'S1','m0'),turn(300,800,'S1','m0',['S2']),turn(800,2000,'S2','m1')],[400,500,1100,1400]],
             // 单元里 P → Q → P：短插话，不是一处换人。
             ['interjection',[turn(0,300,'S1','m0'),turn(300,600,'S2','m1'),turn(600,2000,'S1','m0')],[100,400,1100,1400]],
-            // 一侧只有一个字：多是边界抖动（句末字时间戳滞后落进下一个人的轨道、下一个人的首字留在上一个人的轨道）。
-            ['one-token tail',handoff,[100,400,700,1100]],
+            // 首字留在上一个人的轨道里，不切也不归属。
             ['one-token head',handoff,[100,1100,1300,1500]],
           ]) {{
             const units=sample(turns,times).sentenceUtterances();
             assert.deepEqual(units.map(u=>[u.text,u.speakerId]),[['甲乙丙丁。','UNKNOWN']],why);
           }}
+          // 句末单字因发射延迟落进下一个人的交接轨道：不切，整句归属主说话人并保留次说话人。
+          const laggedTail=sample(handoff,[100,400,700,1100]).sentenceUtterances();
+          assert.deepEqual(laggedTail.map(u=>[u.text,u.speakerId]),[['甲乙丙丁。','S1']]);
+          assert.equal(laggedTail[0].overlap,true);
+          assert.deepEqual(laggedTail[0].secondarySpeakerIds,['S2']);
+          // 同槽位 <= 500 ms 的短 UNKNOWN 碎片不阻断同槽位主说话人归属。
+          const shortUnknown=sample([turn(200,250,'UNKNOWN','m0'),turn(260,1200,'S1','m0')],[150,400,700,900]).sentenceUtterances();
+          assert.deepEqual(shortUnknown.map(u=>[u.text,u.speakerId]),[['甲乙丙丁。','S1']]);
+          assert.equal(shortUnknown[0].speakerInferred,true);
           // 改写过、对不回 token 的句子没有安全切点，整句不切。
           const s=new State();s.addUtterance({{rawText:'甲乙丙丁',text:'23。',tokens:['甲','乙','丙','丁'],
             tokenTimesMs:[100,400,1100,1400],beginTime:0,endTime:2000}});s.applySpeakerTurns(handoff);

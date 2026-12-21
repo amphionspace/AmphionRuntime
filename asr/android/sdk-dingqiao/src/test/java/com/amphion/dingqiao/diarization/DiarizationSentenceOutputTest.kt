@@ -468,12 +468,21 @@ class DiarizationSentenceOutputTest {
             Triple("overlap only", listOf(turn(0, 300, "S1", slot = "m0"), turn(300, 800, "S1", listOf("S2"), "m0"), turn(800, 2000, "S2", slot = "m1")), listOf(400, 500, 1100, 1400)),
             // 单元里 P → Q → P：短插话，不是一处换人。
             Triple("interjection", listOf(turn(0, 300, "S1", slot = "m0"), turn(300, 600, "S2", slot = "m1"), turn(600, 2000, "S1", slot = "m0")), listOf(100, 400, 1100, 1400)),
-            // 一侧只有一个字：多是边界抖动（句末字时间戳滞后落进下一个人的轨道、下一个人的首字留在上一个人的轨道）。
-            Triple("one-token tail", handoff, listOf(100, 400, 700, 1100)),
+            // 首字留在上一个人的轨道里，不切也不归属。
             Triple("one-token head", handoff, listOf(100, 1100, 1300, 1500)),
         )) {
             assertEquals(why, listOf("甲乙丙丁。" to "UNKNOWN"), state(turns, times).sentenceUtterances().map { it.text to it.speakerId })
         }
+        // 句末单字因发射延迟落进下一个人的交接轨道：不切，整句归属主说话人并保留次说话人。
+        val laggedTail = state(handoff, listOf(100, 400, 700, 1100)).sentenceUtterances()
+        assertEquals(listOf("甲乙丙丁。" to "S1"), laggedTail.map { it.text to it.speakerId })
+        assertTrue(laggedTail.single().overlap)
+        assertEquals(listOf("S2"), laggedTail.single().secondarySpeakerIds)
+        // 同槽位 <= 500 ms 的短 UNKNOWN 碎片不阻断同槽位主说话人归属。
+        val shortUnknownTurns = listOf(turn(200, 250, "UNKNOWN", slot = "m0"), turn(260, 1200, "S1", slot = "m0"))
+        val shortUnknownOut = state(shortUnknownTurns, listOf(150, 400, 700, 900)).sentenceUtterances()
+        assertEquals(listOf("甲乙丙丁。" to "S1"), shortUnknownOut.map { it.text to it.speakerId })
+        assertTrue(shortUnknownOut.single().speakerInferred)
         // 改写过、对不回 token 的句子没有安全切点，整句不切。
         assertEquals(listOf("23。" to "UNKNOWN"), state(handoff, text = "23。").sentenceUtterances().map { it.text to it.speakerId })
     }

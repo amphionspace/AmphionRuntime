@@ -92,6 +92,8 @@ const MAX_UNKNOWN_BACKFILL_MS = 2_500;
 // Q 的轨道（"全勤保住|了""登记过|啊"）；Sortformer 起点滞后，Q 的首字留在 P 的轨道（"那|你在外面稍等"）。
 // 与安卓 MIN_SPEAKER_CHANGE_SIDE_TOKENS 相同。
 const MIN_SPEAKER_CHANGE_SIDE_TOKENS = 2;
+const SHORT_SAME_SLOT_UNKNOWN_MS = 500;
+const TRAILING_PUNCT_REGEX = /[\s，。？！、,.?!；;：:“”"'（）()]/g;
 // Measured streaming ASR token emission lag; not an identity threshold. See the same document.
 const MAX_TOKEN_EMISSION_LAG_MS = 600;
 // 换人交接段（Sortformer 在换人处给出的短暂双槽激活）在单元首末 token 之间的最大占比；
@@ -514,21 +516,51 @@ export class SpeakerDiarizationTranscriptState {
   // 延伸到下一单元首 token；没有交接段、别人紧接着开口时同理）。此时本单元归 P，重叠标记与次说话人照常
   // 发布。一开口就在重叠里、超过上限的重叠、重叠之后 P 又单独说话（别人中途插入）、别人的轨道落在首末
   // token 之间（短插话）或单元里有 UNKNOWN 轨道时，仍按原规则不给单一归属。
+  private isSameSlotShortUnknown(
+    turn: SpeakerTimelineTurn,
+    owner: string,
+    covered: SpeakerTimelineTurn[],
+  ): boolean {
+    if (turn.speakerId !== UNKNOWN_SPEAKER || (turn.overlap ?? false) || turn.secondarySpeakerIds.length > 0) {
+      return false;
+    }
+    if (turn.endTime - turn.beginTime > SHORT_SAME_SLOT_UNKNOWN_MS) return false;
+    const slot = turn.modelSpeakerId;
+    if (slot === undefined) return false;
+    return covered.some(it =>
+      it.speakerId === owner && !(it.overlap ?? false) &&
+      it.secondarySpeakerIds.every(s => s === owner) && it.modelSpeakerId === slot);
+  }
+
   private handoffTailOwner(unit: StoredUtterance, parts: DiarizedTranscriptUtterance[],
     turns: SpeakerTimelineTurn[], overlap: boolean, bounded: boolean): string | undefined {
     if (!bounded || parts.length === 0 || unit.tokenTimesMs.length === 0) return undefined;
     const owner = parts[0].speakerId;
-    if (owner === UNKNOWN_SPEAKER || owner === 'UNKNOWN_SECONDARY' ||
-      parts.some(part => part.speakerId !== owner)) return undefined;
+    if (owner === UNKNOWN_SPEAKER || owner === 'UNKNOWN_SECONDARY') return undefined;
+    const allSameOwner = parts.every(part => part.speakerId === owner);
+    const lastPart = parts[parts.length - 1];
+    const trailingSingleTokenLag = !allSameOwner && parts.length >= 2 &&
+      unit.tokenTimesMs.length >= MIN_SPEAKER_CHANGE_SIDE_TOKENS + 1 &&
+      parts.slice(0, -1).every(part => part.speakerId === owner) &&
+      lastPart.speakerId !== UNKNOWN_SPEAKER && lastPart.speakerId !== 'UNKNOWN_SECONDARY' &&
+      lastPart.rawText.replace(TRAILING_PUNCT_REGEX, '').length <= 1;
+    if (!allSameOwner && !trailingSingleTokenLag) return undefined;
     const firstToken = unit.tokenTimesMs[0];
     const lastToken = unit.tokenTimesMs[unit.tokenTimesMs.length - 1];
+    const handoffBoundaryToken = trailingSingleTokenLag ? unit.tokenTimesMs[unit.tokenTimesMs.length - 2] : lastToken;
+    if (trailingSingleTokenLag) {
+      const ownerEnds = turns.filter(turn => turn.speakerId === owner).map(turn => turn.endTime);
+      if (ownerEnds.length === 0) return undefined;
+      const ownerEnd = Math.max(...ownerEnds);
+      if (lastToken - ownerEnd > MAX_TOKEN_EMISSION_LAG_MS) return undefined;
+    }
     const alone = (turn: SpeakerTimelineTurn): boolean =>
       !(turn.overlap ?? false) && turn.secondarySpeakerIds.every(id => id === owner);
     if (!turns.some(turn => turn.speakerId === owner && alone(turn) &&
       firstToken >= turn.beginTime && firstToken < turn.endTime)) return undefined;
     const overlapInSpeech = turns.filter(turn => turn.overlap ?? false)
-      .reduce((sum, turn) => sum + overlapMs(firstToken, lastToken, turn.beginTime, turn.endTime), 0);
-    if (overlapInSpeech > Math.max((lastToken - firstToken) * HANDOFF_MAX_OVERLAP_SHARE, HANDOFF_MAX_OVERLAP_MS)) {
+      .reduce((sum, turn) => sum + overlapMs(firstToken, handoffBoundaryToken, turn.beginTime, turn.endTime), 0);
+    if (overlapInSpeech > Math.max((handoffBoundaryToken - firstToken) * HANDOFF_MAX_OVERLAP_SHARE, HANDOFF_MAX_OVERLAP_MS)) {
       return undefined;
     }
     // 交接只能是"P 单独 → P 与别人重叠 → 别人"：重叠之后 P 又单独说话，是别人中途插进来的真实重叠。
@@ -538,9 +570,9 @@ export class SpeakerDiarizationTranscriptState {
       if (turns.some(turn => turn.speakerId === owner && alone(turn) && turn.beginTime >= firstOverlap)) return undefined;
     }
     const clean = turns.every(turn => {
-      if (turn.speakerId === UNKNOWN_SPEAKER) return false;
+      if (turn.speakerId === UNKNOWN_SPEAKER) return this.isSameSlotShortUnknown(turn, owner, turns);
       if (turn.speakerId === owner) return (turn.overlap ?? false) || alone(turn);
-      return turn.beginTime >= lastToken;
+      return turn.beginTime >= handoffBoundaryToken;
     });
     return clean ? owner : undefined;
   }
@@ -662,9 +694,15 @@ export class SpeakerDiarizationTranscriptState {
           const sameSpeakerOverlap = turn.secondarySpeakerIds.length > 0 && others.length === 0;
           return this.blocksBackfillWith(others, (turn.overlap ?? false) && !sameSpeakerOverlap);
         });
-        const unanimous = known.length === 1 && !blocked && bounded && parts.length > 0 &&
-          parts.every(part => part.speakerId === known[0]);
-        const owner = unanimous ? known[0] : this.handoffTailOwner(utterance, parts, turns, overlap, bounded);
+        const singleKnown = known.length === 1 ? known[0] : undefined;
+        const unitUnknownTurns = turns.filter(turn => turn.speakerId === UNKNOWN_SPEAKER);
+        const allUnknownAreSameSlotShort = singleKnown !== undefined && unitUnknownTurns.length > 0 &&
+          unitUnknownTurns.every(turn => this.isSameSlotShortUnknown(turn, singleKnown, turns));
+        const unanimous = singleKnown !== undefined && !blocked && bounded && parts.length > 0 &&
+          (parts.every(part => part.speakerId === singleKnown) ||
+            (allUnknownAreSameSlotShort && parts.some(part => part.speakerId === singleKnown) &&
+              parts.every(part => part.speakerId === singleKnown || part.speakerId === UNKNOWN_SPEAKER)));
+        const owner = unanimous ? singleKnown : this.handoffTailOwner(utterance, parts, turns, overlap, bounded);
         const single = owner !== undefined;
         const inferred = parts.some(part => part.speakerInferred) ||
           (single && turns.some(turn => turn.speakerId === UNKNOWN_SPEAKER));
