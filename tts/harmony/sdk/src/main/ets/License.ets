@@ -2,6 +2,15 @@ import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { applicationMatches } from './RuntimePackagePolicy';
+import {
+  effectiveToday,
+  QuotaChainError,
+  QuotaContext,
+  QuotaDeviceKey,
+  quotaErrorName,
+  verifyQuotaChain,
+} from './QuotaChain';
+import { HarmonyQuotaCrypto, HuksQuotaDeviceKey } from './QuotaDeviceKey';
 
 // License policy error codes, aligned 1:1 with the Android Lits TTS TtsErrorCode LICENSE_* values
 // so Harmony TTS and Android TTS report identical license error codes. verify() returns these directly.
@@ -31,6 +40,11 @@ export enum AmphionLicenseState {
   INVALID = 'INVALID'
 }
 
+export interface LicenseClockWatermark {
+  read(): string;
+  write(day: string): void;
+}
+
 export class AmphionLicenseStatus {
   state: AmphionLicenseState = AmphionLicenseState.NOT_INITIALIZED;
   message: string = 'license not checked';
@@ -49,6 +63,9 @@ export class AmphionLicenseStatus {
   expiresAt?: string;
   installTier: string = '';
   features: string[] = [];
+  /** 额度证书链授权：本机序号与额度总数；白名单授权为 0。 */
+  quotaSeq: number = 0;
+  quotaMaxDevices: number = 0;
 
   hasFeature(feature: string): boolean {
     return this.features.includes(feature);
@@ -173,6 +190,81 @@ export class HarmonyLicenseVerifier {
       ? 'license parsed without signature verification; public key is not injected'
       : 'license accepted; signature verification is expected in delivery build';
     return status;
+  }
+
+  static async evaluateQuotaChain(
+    licenseText: string,
+    bundleName: string | undefined,
+    deviceSerial: string | undefined,
+    publicKeyB64: string = LICENSE_PUBLIC_KEY_B64,
+    sdkMajor: number = 0,
+    sdkReleaseDate: string = '',
+    deviceKey: QuotaDeviceKey = new HuksQuotaDeviceKey(),
+    clock?: LicenseClockWatermark,
+  ): Promise<AmphionLicenseStatus> {
+    const status = new AmphionLicenseStatus();
+    status.bundleName = bundleName;
+    status.installTier = 'quota';
+    const watermark = clock === undefined ? '' : clock.read();
+    const today = effectiveToday(HarmonyLicenseVerifier.today(), watermark);
+    const ctx: QuotaContext = {
+      serial: deviceSerial ?? '',
+      bundleName: bundleName ?? '',
+      sdkMajor: sdkMajor,
+      sdkReleaseDate: sdkReleaseDate,
+      requiredFeature: 'TTS',
+      today: today,
+      deviceKey: deviceKey,
+    };
+    try {
+      const r = await verifyQuotaChain(licenseText, publicKeyB64, ctx, new HarmonyQuotaCrypto());
+      if (clock !== undefined && today !== watermark) {
+        clock.write(today);
+      }
+      status.licenseId = `${r.quotaId}#${r.seq}`;
+      status.customer = r.customer;
+      status.features = r.features;
+      status.expiresAt = r.licenseExpiresAt;
+      status.maintenanceUntil = r.maintenanceUntil;
+      status.deviceIdSaltId = r.deviceIdSaltId;
+      status.deviceIdHashAlg = 'SHA-256';
+      status.quotaSeq = r.seq;
+      status.quotaMaxDevices = r.maxDevices;
+      status.authorizedDeviceCount = r.maxDevices;
+      status.state = AmphionLicenseState.LICENSED;
+      status.valid = true;
+      status.errorCode = AsrErrorCode.OK;
+      status.message = `quota license accepted; seq ${r.seq}/${r.maxDevices}`;
+      return status;
+    } catch (e) {
+      const code = e instanceof QuotaChainError ? (e as QuotaChainError).code : 'MALFORMED';
+      status.state = AmphionLicenseState.INVALID;
+      status.valid = false;
+      status.errorCode = HarmonyLicenseVerifier.quotaErrorCode(code);
+      status.message = `quota license rejected: ${code}`;
+      return status;
+    }
+  }
+
+  private static quotaErrorCode(code: string): number {
+    switch (quotaErrorName(code)) {
+      case 'LICENSE_SIGNATURE_INVALID':
+        return AsrErrorCode.LICENSE_SIGNATURE_INVALID;
+      case 'LICENSE_FEATURE_MISSING':
+        return AsrErrorCode.LICENSE_FEATURE_MISSING;
+      case 'LICENSE_EXPIRED':
+        return AsrErrorCode.LICENSE_EXPIRED;
+      case 'LICENSE_SDK_MAJOR_MISMATCH':
+        return AsrErrorCode.LICENSE_SDK_MAJOR_MISMATCH;
+      case 'LICENSE_MAINTENANCE_EXPIRED':
+        return AsrErrorCode.LICENSE_MAINTENANCE_EXPIRED;
+      case 'LICENSE_APP_MISMATCH':
+        return AsrErrorCode.LICENSE_APP_MISMATCH;
+      case 'LICENSE_DEVICE_MISMATCH':
+        return AsrErrorCode.LICENSE_DEVICE_MISMATCH;
+      default:
+        return AsrErrorCode.LICENSE_MALFORMED;
+    }
   }
 
   /** Injected offline-license public key (empty on a development/unarmed build). */

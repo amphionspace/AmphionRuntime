@@ -67,6 +67,8 @@ data class TtsLicenseStatus(
     val expiresAt: String,
     val installTier: String,
     val features: List<String>,
+    val quotaSeq: Long = 0,
+    val quotaMaxDevices: Long = 0,
 ) {
 
     /** 授权状态机。 */

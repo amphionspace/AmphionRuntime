@@ -14,11 +14,30 @@ import java.io.ByteArrayOutputStream
  */
 internal object Base64Codec {
 
+    private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
     private val DECODE_TABLE: IntArray = IntArray(128) { -1 }.also { table ->
-        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-        for (i in alphabet.indices) {
-            table[alphabet[i].code] = i
+        for (i in ALPHABET.indices) {
+            table[ALPHABET[i].code] = i
         }
+    }
+
+    fun encode(input: ByteArray): String {
+        if (input.isEmpty()) return ""
+        val sb = StringBuilder(((input.size + 2) / 3) * 4)
+        var i = 0
+        while (i < input.size) {
+            val b0 = input[i++].toInt() and 0xFF
+            val hasB1 = i < input.size
+            val b1 = if (hasB1) input[i++].toInt() and 0xFF else 0
+            val hasB2 = i < input.size
+            val b2 = if (hasB2) input[i++].toInt() and 0xFF else 0
+            sb.append(ALPHABET[b0 ushr 2])
+            sb.append(ALPHABET[((b0 and 0x03) shl 4) or (b1 ushr 4)])
+            sb.append(if (hasB1) ALPHABET[((b1 and 0x0F) shl 2) or (b2 ushr 6)] else '=')
+            sb.append(if (hasB2) ALPHABET[b2 and 0x3F] else '=')
+        }
+        return sb.toString()
     }
 
     fun decode(input: String): ByteArray {
