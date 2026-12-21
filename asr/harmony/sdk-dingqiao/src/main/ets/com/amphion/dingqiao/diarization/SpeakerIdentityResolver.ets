@@ -173,13 +173,13 @@ export class SpeakerIdentityResolver {
     let curBegin = beginTimeMs;
     for (const run of silRuns) {
       const sb = run[0], se = run[1], count = run[2];
-      const mid = Math.floor((sb + se) / 20) * 10;
-      const hasAsrGuide = asrBoundaryTimesMs.some(t => mid >= t - 700 && mid <= t + 200);
+      const cut = Math.floor(se / 10) * 10;
+      const hasAsrGuide = asrBoundaryTimesMs.some(t => cut >= t - 700 && cut <= t + 200);
       const requiredFrames = hasAsrGuide ? 7 : 12;
       if (count < requiredFrames) continue;
-      if (sb - curBegin >= 1000 && endTimeMs - se >= 1000) {
-        cuts.push(mid);
-        curBegin = mid;
+      if (sb - curBegin >= 1000 && endTimeMs - se >= 1000 && cut > curBegin && cut < endTimeMs) {
+        cuts.push(cut);
+        curBegin = cut;
       }
     }
     return cuts;

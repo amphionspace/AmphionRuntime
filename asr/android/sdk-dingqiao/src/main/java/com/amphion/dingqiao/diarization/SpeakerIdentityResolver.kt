@@ -148,13 +148,15 @@ internal class SpeakerIdentityResolver(
         val cuts = mutableListOf<Long>()
         var curBegin = beginTimeMs
         for ((sb, se, count) in silRuns) {
-            val mid = ((sb + se) / 20L) * 10L
-            val hasAsrGuide = asrBoundaryTimesMs.any { t -> mid >= t - 700L && mid <= t + 200L }
+            val cut = (se / 10L) * 10L
+            val hasAsrGuide = asrBoundaryTimesMs.any { t -> cut >= t - 700L && cut <= t + 200L }
             val requiredFrames = if (hasAsrGuide) ASR_GUIDED_MIN_SILENCE_FRAMES else MIN_SILENCE_FRAMES
             if (count < requiredFrames) continue
-            if (sb - curBegin >= MIN_PAUSE_SUBTRACK_MS && endTimeMs - se >= MIN_PAUSE_SUBTRACK_MS) {
-                cuts += mid
-                curBegin = mid
+            if (sb - curBegin >= MIN_PAUSE_SUBTRACK_MS && endTimeMs - se >= MIN_PAUSE_SUBTRACK_MS &&
+                cut > curBegin && cut < endTimeMs
+            ) {
+                cuts += cut
+                curBegin = cut
             }
         }
         return cuts
