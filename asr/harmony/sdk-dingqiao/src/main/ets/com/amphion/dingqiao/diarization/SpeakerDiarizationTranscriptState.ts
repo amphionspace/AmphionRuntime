@@ -88,11 +88,21 @@ const UNKNOWN_SPEAKER = 'UNKNOWN';
 // Fixed authorized inference bound (not the model hop). See delivery/harmony-dingqiao/docs/UNKNOWN_SPEAKER_BACKFILL.md for the
 // measured bounded/unbounded comparison; this is not an identity threshold.
 const MAX_UNKNOWN_BACKFILL_MS = 2_500;
+// 句内换人切点两侧各自至少要有的 token 数。单字一侧多是边界抖动而不是换人：字时间戳滞后，P 的句末字落进
+// Q 的轨道（"全勤保住|了""登记过|啊"）；Sortformer 起点滞后，Q 的首字留在 P 的轨道（"那|你在外面稍等"）。
+// 与安卓 MIN_SPEAKER_CHANGE_SIDE_TOKENS 相同。
+const MIN_SPEAKER_CHANGE_SIDE_TOKENS = 2;
+const SHORT_SAME_SLOT_UNKNOWN_MS = 500;
+const TRAILING_PUNCT_REGEX = /[\s，。？！、,.?!；;：:“”"'（）()]/g;
 // Measured streaming ASR token emission lag; not an identity threshold. See the same document.
 const MAX_TOKEN_EMISSION_LAG_MS = 600;
 // 换人交接段（Sortformer 在换人处给出的短暂双槽激活）在单元首末 token 之间的最大占比；
 // 超过即视为真实重叠，不按主说话人归属。与安卓 HANDOFF_MAX_OVERLAP_SHARE 相同。
 const HANDOFF_MAX_OVERLAP_SHARE = 0.3;
+// 交接段的绝对容许时长：自录三段对话里 Sortformer 的换人交接段 0.4~0.9 s，1~2 s 的短句碰上一整段
+// 交接，占比必然超过 HANDOFF_MAX_OVERLAP_SHARE；不超过这个时长时仍按交接归属（2026-12-18 用户决定，
+// 代价是真实短插话更可能归给主说话人，重叠标记与次说话人照常发布）。与安卓 HANDOFF_MAX_OVERLAP_MS 相同。
+const HANDOFF_MAX_OVERLAP_MS = 1_000;
 
 function overlapMs(beginA: number, endA: number, beginB: number, endB: number): number {
   return Math.max(0, Math.min(endA, endB) - Math.max(beginA, beginB));
@@ -292,6 +302,21 @@ export class SpeakerDiarizationTranscriptState {
     return utteranceId;
   }
 
+  /** 返回当前已到达 ASR 句子的起止及句内标点边界时间戳（ms），用于引导长声纹轨道在真实停顿处切分。 */
+  sentenceBoundaryTimesMs(): number[] {
+    if (this.utterances.length === 0) return [];
+    const times = new Set<number>();
+    for (const utterance of this.utterances) {
+      times.add(utterance.beginTime);
+      times.add(utterance.endTime);
+      for (const unit of this.punctuationUnits(utterance)) {
+        times.add(unit.beginTime);
+        times.add(unit.endTime);
+      }
+    }
+    return Array.from(times).sort((a, b) => a - b);
+  }
+
   /**
    * [beginMs, endMs] 内有没有 ASR 语音证据：任一 token 的发射时间落在区间内（允许
    * MAX_TOKEN_EMISSION_LAG_MS 的发射滞后）；没有 token 时间的 final 按整句区间相交算。
@@ -404,7 +429,8 @@ export class SpeakerDiarizationTranscriptState {
       this.splitByTokenSpeaker(source, boundaries, false);
   }
 
-  private punctuationUnits(utterance: StoredUtterance): StoredUtterance[] {
+  private punctuationUnits(utterance: StoredUtterance,
+    parts: DiarizedTranscriptUtterance[] = []): StoredUtterance[] {
     if (utterance.tokens.length === 0 || utterance.tokens.length !== utterance.tokenTimesMs.length ||
       utterance.tokens.join('') !== utterance.rawText) return [utterance];
     const alignment = this.presentationAlignment(utterance);
@@ -425,6 +451,7 @@ export class SpeakerDiarizationTranscriptState {
         }
       }
       cuts.push({ tokenIndex: utterance.tokens.length, textOffset: utterance.text.length });
+      cuts = this.withSpeakerChangeCuts(utterance, parts, alignment, tokenOffsets, cuts);
     }
     if (cuts.length === 2) return [utterance];
     return cuts.slice(0, -1).map((cut, index) => {
@@ -439,35 +466,128 @@ export class SpeakerDiarizationTranscriptState {
     });
   }
 
+  // 句内换人：问答之间没有标点时（"家里现在常住几个人三个"），一个标点单元里的 token 归属从 P 换到 Q，
+  // 整单元按契约只能给 UNKNOWN。声学上确有换人时在 Q 的首 token 处再切一刀，两段各走下面的单元归属：
+  // 单元内恰好两段已知归属 P → Q（无 UNKNOWN、无推断），两侧各有不少于 MIN_SPEAKER_CHANGE_SIDE_TOKENS 个
+  // token 且有 token 落在本人单独说话的轨道里，离换人点最近的这两条轨道是不同的 Sortformer 槽位（modelSpeakerId）。同一槽位只是身份编号变了
+  // （声纹身份在窗口边界重映射，三人声纹模式常见，切点常落在词中间）不是换人，不切；没有槽位信息、
+  // 一方只在重叠段里出现（两人同时说"好的"、接话者在重叠里开口）或切点不是文本对齐边界时也不切。
+  private withSpeakerChangeCuts(utterance: StoredUtterance, parts: DiarizedTranscriptUtterance[],
+    alignment: TranscriptPresentationAlignment, tokenOffsets: number[], cuts: TranscriptCut[]): TranscriptCut[] {
+    const runs: { speakerId: string; begin: number; end: number; inferred: boolean }[] = [];
+    let offset = 0;
+    for (const part of parts) {
+      const begin = tokenOffsets.indexOf(offset);
+      offset += part.rawText.length;
+      const end = tokenOffsets.indexOf(offset);
+      if (begin < 0 || end <= begin) return cuts;
+      runs.push({ speakerId: part.speakerId, begin, end, inferred: part.speakerInferred ?? false });
+    }
+    if (runs.length < 2 || offset !== utterance.rawText.length) return cuts;
+    const known = (id: string): boolean => id !== UNKNOWN_SPEAKER && id !== 'UNKNOWN_SECONDARY';
+    const result: TranscriptCut[] = [cuts[0]];
+    for (let index = 1; index < cuts.length; index++) {
+      const start = cuts[index - 1].tokenIndex;
+      const end = cuts[index].tokenIndex;
+      const inside = runs.filter(run => run.begin < end && run.end > start);
+      if (inside.length === 2 && inside.every(run => known(run.speakerId) && !run.inferred) &&
+        inside[0].speakerId !== inside[1].speakerId) {
+        const left = inside[0];
+        const right = inside[1];
+        const sideTokens = Math.min(right.begin - Math.max(left.begin, start), Math.min(right.end, end) - right.begin);
+        const boundary = alignment.sourceOffsets.indexOf(tokenOffsets[right.begin]);
+        const textOffset = boundary > 0 ? alignment.textOffsets[boundary] : -1;
+        const leftSlot = this.soloSlotNearChange(utterance, left.speakerId, Math.max(left.begin, start), right.begin, true);
+        const rightSlot = this.soloSlotNearChange(utterance, right.speakerId, right.begin, Math.min(right.end, end), false);
+        if (sideTokens >= MIN_SPEAKER_CHANGE_SIDE_TOKENS &&
+          textOffset > cuts[index - 1].textOffset && textOffset < cuts[index].textOffset && leftSlot !== undefined && rightSlot !== undefined && leftSlot !== rightSlot) {
+          result.push({ tokenIndex: right.begin, textOffset });
+        }
+      }
+      result.push(cuts[index]);
+    }
+    return result;
+  }
+
+  // [from, to) 内离换人点最近、落在 speakerId 单独说话轨道里的 token 所在轨道的 Sortformer 槽位。
+  // 与 turnAt 相同取最后加入的那条覆盖轨道；没有槽位信息时返回 undefined，不据此切分。
+  private soloSlotNearChange(utterance: StoredUtterance, speakerId: string, from: number, to: number,
+    fromEnd: boolean): string | undefined {
+    for (let step = 0; step < to - from; step++) {
+      const time = utterance.tokenTimesMs[fromEnd ? to - 1 - step : from + step];
+      let turn: SpeakerTimelineTurn | undefined;
+      for (let i = this.turns.length - 1; i >= 0 && turn === undefined; i--) {
+        if (time >= this.turns[i].beginTime && time < this.turns[i].endTime) turn = this.turns[i];
+      }
+      if (turn !== undefined && turn.speakerId === speakerId && !(turn.overlap ?? false) &&
+        turn.secondarySpeakerIds.every(id => id === speakerId)) return turn.modelSpeakerId;
+    }
+    return undefined;
+  }
+
   // 换人交接的句尾重叠：本单元每个 token 都归同一个已知说话人 P，首 token 落在 P 单独说话的轨道里，
-  // 首末 token 之间只有 P 自己的轨道或主说话人是 P 的重叠段且重叠不超过 HANDOFF_MAX_OVERLAP_SHARE，
-  // 别人只出现在末 token 之后——那是下一单元的开头（单元区间按契约延伸到下一单元首 token）。此时本单元
-  // 归 P，重叠标记与次说话人照常发布。整句重叠、较长重叠、重叠之后 P 又单独说话（别人中途插入）、
-  // 别人的轨道落在首末 token 之间（短插话）或单元里有 UNKNOWN 轨道时，仍按原规则不给单一归属。
+  // 首末 token 之间只有 P 自己的轨道或主说话人是 P 的重叠段，且重叠不超过 HANDOFF_MAX_OVERLAP_SHARE 与
+  // HANDOFF_MAX_OVERLAP_MS 中较大者，别人只出现在末 token 之后——那是下一单元的开头（单元区间按契约
+  // 延伸到下一单元首 token；没有交接段、别人紧接着开口时同理）。此时本单元归 P，重叠标记与次说话人照常
+  // 发布。一开口就在重叠里、超过上限的重叠、重叠之后 P 又单独说话（别人中途插入）、别人的轨道落在首末
+  // token 之间（短插话）或单元里有 UNKNOWN 轨道时，仍按原规则不给单一归属。
+  private isSameSlotShortUnknown(
+    turn: SpeakerTimelineTurn,
+    owner: string,
+    covered: SpeakerTimelineTurn[],
+  ): boolean {
+    if (turn.speakerId !== UNKNOWN_SPEAKER || (turn.overlap ?? false) || turn.secondarySpeakerIds.length > 0) {
+      return false;
+    }
+    if (turn.endTime - turn.beginTime > SHORT_SAME_SLOT_UNKNOWN_MS) return false;
+    const slot = turn.modelSpeakerId;
+    if (slot === undefined) return false;
+    return covered.some(it =>
+      it.speakerId === owner && !(it.overlap ?? false) &&
+      it.secondarySpeakerIds.every(s => s === owner) && it.modelSpeakerId === slot);
+  }
+
   private handoffTailOwner(unit: StoredUtterance, parts: DiarizedTranscriptUtterance[],
     turns: SpeakerTimelineTurn[], overlap: boolean, bounded: boolean): string | undefined {
-    if (!overlap || !bounded || parts.length === 0 || unit.tokenTimesMs.length === 0) return undefined;
+    if (!bounded || parts.length === 0 || unit.tokenTimesMs.length === 0) return undefined;
     const owner = parts[0].speakerId;
-    if (owner === UNKNOWN_SPEAKER || owner === 'UNKNOWN_SECONDARY' ||
-      parts.some(part => part.speakerId !== owner)) return undefined;
+    if (owner === UNKNOWN_SPEAKER || owner === 'UNKNOWN_SECONDARY') return undefined;
+    const allSameOwner = parts.every(part => part.speakerId === owner);
+    const lastPart = parts[parts.length - 1];
+    const trailingSingleTokenLag = !allSameOwner && parts.length >= 2 &&
+      unit.tokenTimesMs.length >= MIN_SPEAKER_CHANGE_SIDE_TOKENS + 1 &&
+      parts.slice(0, -1).every(part => part.speakerId === owner) &&
+      lastPart.speakerId !== UNKNOWN_SPEAKER && lastPart.speakerId !== 'UNKNOWN_SECONDARY' &&
+      lastPart.rawText.replace(TRAILING_PUNCT_REGEX, '').length <= 1;
+    if (!allSameOwner && !trailingSingleTokenLag) return undefined;
     const firstToken = unit.tokenTimesMs[0];
     const lastToken = unit.tokenTimesMs[unit.tokenTimesMs.length - 1];
+    const handoffBoundaryToken = trailingSingleTokenLag ? unit.tokenTimesMs[unit.tokenTimesMs.length - 2] : lastToken;
+    if (trailingSingleTokenLag) {
+      const ownerEnds = turns.filter(turn => turn.speakerId === owner).map(turn => turn.endTime);
+      if (ownerEnds.length === 0) return undefined;
+      const ownerEnd = Math.max(...ownerEnds);
+      if (lastToken - ownerEnd > MAX_TOKEN_EMISSION_LAG_MS) return undefined;
+    }
     const alone = (turn: SpeakerTimelineTurn): boolean =>
       !(turn.overlap ?? false) && turn.secondarySpeakerIds.every(id => id === owner);
     if (!turns.some(turn => turn.speakerId === owner && alone(turn) &&
       firstToken >= turn.beginTime && firstToken < turn.endTime)) return undefined;
     const overlapInSpeech = turns.filter(turn => turn.overlap ?? false)
-      .reduce((sum, turn) => sum + overlapMs(firstToken, lastToken, turn.beginTime, turn.endTime), 0);
-    if (overlapInSpeech > (lastToken - firstToken) * HANDOFF_MAX_OVERLAP_SHARE) return undefined;
+      .reduce((sum, turn) => sum + overlapMs(firstToken, handoffBoundaryToken, turn.beginTime, turn.endTime), 0);
+    if (overlapInSpeech > Math.max((handoffBoundaryToken - firstToken) * HANDOFF_MAX_OVERLAP_SHARE, HANDOFF_MAX_OVERLAP_MS)) {
+      return undefined;
+    }
     // 交接只能是"P 单独 → P 与别人重叠 → 别人"：重叠之后 P 又单独说话，是别人中途插进来的真实重叠。
     const overlapBegins = turns.filter(turn => turn.overlap ?? false).map(turn => turn.beginTime);
-    if (overlapBegins.length === 0) return undefined;
-    const firstOverlap = Math.min(...overlapBegins);
-    if (turns.some(turn => turn.speakerId === owner && alone(turn) && turn.beginTime >= firstOverlap)) return undefined;
+    if (overlapBegins.length > 0) {
+      const firstOverlap = Math.min(...overlapBegins);
+      if (turns.some(turn => turn.speakerId === owner && alone(turn) && turn.beginTime >= firstOverlap)) return undefined;
+    }
     const clean = turns.every(turn => {
-      if (turn.speakerId === UNKNOWN_SPEAKER) return false;
+      if (turn.speakerId === UNKNOWN_SPEAKER) return this.isSameSlotShortUnknown(turn, owner, turns);
       if (turn.speakerId === owner) return (turn.overlap ?? false) || alone(turn);
-      return turn.beginTime >= lastToken;
+      return turn.beginTime >= handoffBoundaryToken;
     });
     return clean ? owner : undefined;
   }
@@ -522,7 +642,7 @@ export class SpeakerDiarizationTranscriptState {
       const textSpans = alignment === undefined ? [] : this.alignedTextSpans(original, source, alignment);
       let sourceOffset = 0;
       let textOffset = 0;
-      const units = this.punctuationUnits(original).map(utterance => {
+      const units = this.punctuationUnits(original, alignment === undefined ? [] : source).map(utterance => {
         const sourceBegin = sourceOffset;
         const textBegin = textOffset;
         sourceOffset += utterance.rawText.length;
@@ -589,9 +709,15 @@ export class SpeakerDiarizationTranscriptState {
           const sameSpeakerOverlap = turn.secondarySpeakerIds.length > 0 && others.length === 0;
           return this.blocksBackfillWith(others, (turn.overlap ?? false) && !sameSpeakerOverlap);
         });
-        const unanimous = known.length === 1 && !blocked && bounded && parts.length > 0 &&
-          parts.every(part => part.speakerId === known[0]);
-        const owner = unanimous ? known[0] : this.handoffTailOwner(utterance, parts, turns, overlap, bounded);
+        const singleKnown = known.length === 1 ? known[0] : undefined;
+        const unitUnknownTurns = turns.filter(turn => turn.speakerId === UNKNOWN_SPEAKER);
+        const allUnknownAreSameSlotShort = singleKnown !== undefined && unitUnknownTurns.length > 0 &&
+          unitUnknownTurns.every(turn => this.isSameSlotShortUnknown(turn, singleKnown, turns));
+        const unanimous = singleKnown !== undefined && !blocked && bounded && parts.length > 0 &&
+          (parts.every(part => part.speakerId === singleKnown) ||
+            (allUnknownAreSameSlotShort && parts.some(part => part.speakerId === singleKnown) &&
+              parts.every(part => part.speakerId === singleKnown || part.speakerId === UNKNOWN_SPEAKER)));
+        const owner = unanimous ? singleKnown : this.handoffTailOwner(utterance, parts, turns, overlap, bounded);
         const single = owner !== undefined;
         const inferred = parts.some(part => part.speakerInferred) ||
           (single && turns.some(turn => turn.speakerId === UNKNOWN_SPEAKER));

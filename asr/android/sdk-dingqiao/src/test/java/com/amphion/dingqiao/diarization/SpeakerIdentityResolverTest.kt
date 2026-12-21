@@ -2,6 +2,7 @@ package com.amphion.dingqiao.diarization
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -135,5 +136,43 @@ class SpeakerIdentityResolverTest {
         val r2 = SpeakerIdentityResolver(sr, 4, fixed, retainSeconds = 5.0)
         r2.appendAudio(silence(8_000))
         assertEquals(0, r2.resolve(listOf(track(3_500, 8_000)))[0])
+    }
+
+    @Test
+    fun longTrackSplitsAtSilencePauseAndSeparatesDistinctVoices() {
+        fun pcmTone(ms: Int, amplitude: Int): ByteArray {
+            val samples = ms * (sr / 1000)
+            val bytes = ByteArray(samples * 2)
+            for (i in 0 until samples) {
+                val v = if ((i / 16) % 2 == 0) amplitude else -amplitude
+                bytes[i * 2] = (v and 0xff).toByte()
+                bytes[i * 2 + 1] = ((v ushr 8) and 0xff).toByte()
+            }
+            return bytes
+        }
+        var call = 0
+        val alternating: SpeakerEmbedFn = {
+            call += 1
+            if (call == 1) floatArrayOf(1f, 0f, 0f) else floatArrayOf(0f, 1f, 0f)
+        }
+        val r = SpeakerIdentityResolver(sr, 4, alternating)
+        // 2 s 有声 -> 320 ms 静音 -> 2 s 有声（4.32 s 共在槽位 0）
+        r.appendAudio(pcmTone(2_000, 4_000))
+        r.appendAudio(silence(320))
+        r.appendAudio(pcmTone(2_000, 4_000))
+
+        val split = r.splitTracksOnPauses(listOf(track(0, 4_320, slot = 0)))
+        assertEquals(2, split.size)
+        assertTrue("切点应落在静音区间内", split[0].endTime in 2_000L..2_320L)
+        assertEquals(split[0].endTime, split[1].beginTime)
+        assertTrue(split[0].allowSlotContinuation)
+        assertEquals(false, split[1].allowSlotContinuation)
+        val ids = r.resolve(split)
+        assertNotEquals("停顿切开后不同声纹应分成两个身份", ids[0], ids[1])
+
+        // 连续有声无静音不切分
+        val r2 = SpeakerIdentityResolver(sr, 4, fixed)
+        r2.appendAudio(pcmTone(4_000, 4_000))
+        assertEquals(1, r2.splitTracksOnPauses(listOf(track(0, 4_000))).size)
     }
 }

@@ -193,7 +193,7 @@ export class SpeakerIdentityAssigner {
    */
   assign(embedding: Float32Array, durationSeconds: number,
     beginSeconds: number = Number.NaN, endSeconds: number = Number.NaN,
-    slot: number = -1): SpeakerIdentityDecision {
+    slot: number = -1, allowSlotContinuation: boolean = true): SpeakerIdentityDecision {
     if (durationSeconds < this.minAssignSeconds || embedding.length === 0) {
       return new SpeakerIdentityDecision(IDENTITY_UNASSIGNED, 0);
     }
@@ -208,20 +208,22 @@ export class SpeakerIdentityAssigner {
       }
     }
 
-    // 同槽位续接优先：块边界把同一个人切成相邻段时，并回持有前一段的那个身份，
-    // 而不是并到"当前最相似"的身份上。
-    const continuation = (best >= 0 && this.centroids.length < this.maxSpeakers) ?
+    // 同槽位续接优先：块边界把同一个人切成相邻段时，并回持有前一段的那个身份（满员后同样生效，
+    // 避免三人声纹模式在 9.92 s 块边界同槽位跳号；若另一人以明显优势 >= 0.15 胜出则不强并）。
+    // 经声学停顿切分出的后半段关闭该续接，交由声纹相似度独立判定是否换人。
+    const continuation = (best >= 0 && allowSlotContinuation) ?
       this.slotContinuationIdentity(beginSeconds, slot) : -1;
     const continuationScore = continuation >= 0 ? dot(this.centroids[continuation], e) : -1;
 
     let k: number;
     let confidence: number;
-    if (best >= 0 && score >= this.threshold) {
-      k = best;
-      confidence = score;
-    } else if (continuation >= 0 && continuationScore >= this.distinctFloor) {
+    if (continuation >= 0 && continuationScore >= this.distinctFloor &&
+      (best < 0 || score - continuationScore < 0.15)) {
       k = continuation;
       confidence = continuationScore;
+    } else if (best >= 0 && score >= this.threshold) {
+      k = best;
+      confidence = score;
     } else if (best >= 0 && score >= this.distinctFloor &&
       this.centroids.length < this.maxSpeakers &&
       (durationSeconds <= this.floorShortSeconds ||

@@ -251,24 +251,26 @@ internal class SpeakerDiarizationSession(
                         "slotToPublicId" to identities.mapping().toList()))
                 } else {
                     val firstSpeech = IntArray(4) { -1 }
-                    val newTracks = mutableListOf<SortformerTrack>()
+                    val rawTracks = mutableListOf<SortformerTrack>()
                     event.runs.forEachIndexed { slot, spans ->
                         if (slot < 4) for (span in spans) {
-                            val track = SortformerTrack(span.begin, span.end, slot)
-                            newTracks += track
-                            finalTracks += track
+                            rawTracks += SortformerTrack(span.begin, span.end, slot)
                             if (firstSpeech[slot] < 0) firstSpeech[slot] = span.begin.toInt()
                         }
                     }
                     // 声纹身份写回 track.identity，timelineTurns 会优先用它；未赋身份时留 -1 落到 UNKNOWN。
                     // 这里算嵌入，是会话期间、不在提交或收尾路径上——后者余量很小。
-                    // 先补分配更早的待定轨道，再分配本批：分配器是增量的，到达顺序决定编号。
-                    identityResolver?.let { resolver ->
-                        if (newTracks.isNotEmpty()) {
-                            resolver.retryPending(speechEvidence)
-                            val resolved = resolver.resolve(newTracks, speechEvidence)
-                            newTracks.forEachIndexed { index, track -> track.identity = resolved[index] }
-                        }
+                    // 先补分配更早的待定轨道，再按声学停顿切开长轨道并分配本批：分配器是增量的，到达顺序决定编号。
+                    val newTracks = if (identityResolver != null && rawTracks.isNotEmpty()) {
+                        identityResolver.retryPending(speechEvidence)
+                        val split = identityResolver.splitTracksOnPauses(rawTracks, transcript.sentenceBoundaryTimesMs())
+                        finalTracks += split
+                        val resolved = identityResolver.resolve(split, speechEvidence)
+                        split.forEachIndexed { index, track -> track.identity = resolved[index] }
+                        split
+                    } else {
+                        finalTracks += rawTracks
+                        rawTracks
                     }
                     val identity = identities.commit(firstSpeech)
                     finalSpeakerCount = publicSpeakerCount(identity.after)
