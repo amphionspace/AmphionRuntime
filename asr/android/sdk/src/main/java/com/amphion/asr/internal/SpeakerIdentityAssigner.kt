@@ -62,6 +62,7 @@ public class SpeakerIdentityAssigner(
         beginSeconds: Double = Double.NaN,
         endSeconds: Double = Double.NaN,
         slot: Int = -1,
+        allowSlotContinuation: Boolean = true,
     ): SpeakerIdentityDecision {
         if (durationSeconds < minimumAssignSeconds || embedding.isEmpty()) {
             return SpeakerIdentityDecision(UNASSIGNED, 0.0)
@@ -79,7 +80,8 @@ public class SpeakerIdentityAssigner(
 
         // 同槽位续接优先：块边界把同一个人切成相邻段时，并回持有前一段的那个身份（满员后同样生效，
         // 避免三人声纹模式在 9.92 s 块边界同槽位跳号；若另一人以明显优势 >= 0.15 胜出则不强并）。
-        val continuation = if (best >= 0) {
+        // 经声学停顿切分出的后半段关闭该续接，交由声纹相似度独立判定是否换人。
+        val continuation = if (best >= 0 && allowSlotContinuation) {
             slotContinuationIdentity(beginSeconds, slot)
         } else {
             -1

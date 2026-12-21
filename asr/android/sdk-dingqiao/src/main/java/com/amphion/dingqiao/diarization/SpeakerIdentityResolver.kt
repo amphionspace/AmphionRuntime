@@ -52,6 +52,117 @@ internal class SpeakerIdentityResolver(
     fun appendAudio(pcm: ByteArray) = window.append(pcm)
 
     /**
+     * 对长轨道按声学静音停顿切分，以拆开 Sortformer 误并入同槽位的多人连续说话。
+     * 仅切在满足双方最短时长（>= 1 s）的静音中点，不挖空时间轴；切出的后续子段关闭块边界同槽位续接。
+     */
+    fun splitTracksOnPauses(
+        tracks: List<SortformerTrack>,
+        asrBoundaryTimesMs: List<Int> = emptyList(),
+    ): List<SortformerTrack> {
+        if (tracks.isEmpty()) return tracks
+        val result = ArrayList<SortformerTrack>(tracks.size)
+        for (track in tracks) {
+            if (track.endTime - track.beginTime < MIN_PAUSE_SPLIT_TRACK_MS) {
+                result += track
+                continue
+            }
+            val samples = window.slice(track.beginTime, track.endTime)
+            if (samples == null) {
+                result += track
+                continue
+            }
+            val splitPoints = findPauseSplitPoints(track.beginTime, track.endTime, samples, asrBoundaryTimesMs)
+            if (splitPoints.isEmpty()) {
+                result += track
+                continue
+            }
+            var curBegin = track.beginTime
+            var first = true
+            for (cutMs in splitPoints) {
+                result += SortformerTrack(
+                    curBegin,
+                    cutMs,
+                    track.slot,
+                    track.identity,
+                    allowSlotContinuation = if (first) track.allowSlotContinuation else false,
+                )
+                curBegin = cutMs
+                first = false
+            }
+            result += SortformerTrack(curBegin, track.endTime, track.slot, track.identity, allowSlotContinuation = false)
+        }
+        return result
+    }
+
+    private fun findPauseSplitPoints(
+        beginTimeMs: Long,
+        endTimeMs: Long,
+        samples: FloatArray,
+        asrBoundaryTimesMs: List<Int>,
+    ): List<Long> {
+        val stepSamples = FRAME_STEP_MS * sampleRatePerMs
+        val winSamples = FRAME_WIN_MS * sampleRatePerMs
+        if (samples.size < winSamples) return emptyList()
+        val frameDbs = ArrayList<Double>((samples.size - winSamples) / stepSamples + 1)
+        var pos = 0
+        while (pos + winSamples <= samples.size) {
+            var sumSq = 0.0
+            for (i in pos until pos + winSamples) {
+                val v = samples[i].toDouble()
+                sumSq += v * v
+            }
+            val meanSq = sumSq / winSamples
+            frameDbs += 10.0 * kotlin.math.log10(maxOf(meanSq, 1e-12))
+            pos += stepSamples
+        }
+        if (frameDbs.isEmpty()) return emptyList()
+        val sortedDbs = frameDbs.sorted()
+        val p75 = sortedDbs[(sortedDbs.size * 3) / 4]
+        val silThresh = minOf(SILENCE_MAX_DB, p75 - SILENCE_REL_DB)
+
+        val silRuns = mutableListOf<Triple<Long, Long, Int>>()
+        var runStart = -1
+        for (i in frameDbs.indices) {
+            if (frameDbs[i] <= silThresh) {
+                if (runStart < 0) runStart = i
+            } else if (runStart >= 0) {
+                val count = i - runStart
+                if (count >= ASR_GUIDED_MIN_SILENCE_FRAMES) {
+                    val sb = beginTimeMs + runStart.toLong() * FRAME_STEP_MS
+                    val se = beginTimeMs + (i - 1).toLong() * FRAME_STEP_MS + FRAME_WIN_MS
+                    silRuns += Triple(sb, se, count)
+                }
+                runStart = -1
+            }
+        }
+        if (runStart >= 0) {
+            val count = frameDbs.size - runStart
+            if (count >= ASR_GUIDED_MIN_SILENCE_FRAMES) {
+                val sb = beginTimeMs + runStart.toLong() * FRAME_STEP_MS
+                val se = beginTimeMs + (frameDbs.size - 1).toLong() * FRAME_STEP_MS + FRAME_WIN_MS
+                silRuns += Triple(sb, se, count)
+            }
+        }
+        if (silRuns.isEmpty()) return emptyList()
+
+        val cuts = mutableListOf<Long>()
+        var curBegin = beginTimeMs
+        for ((sb, se, count) in silRuns) {
+            val mid = ((sb + se) / 20L) * 10L
+            val hasAsrGuide = asrBoundaryTimesMs.any { t -> mid >= t - 700L && mid <= t + 200L }
+            val requiredFrames = if (hasAsrGuide) ASR_GUIDED_MIN_SILENCE_FRAMES else MIN_SILENCE_FRAMES
+            if (count < requiredFrames) continue
+            if (sb - curBegin >= MIN_PAUSE_SUBTRACK_MS && endTimeMs - se >= MIN_PAUSE_SUBTRACK_MS) {
+                cuts += mid
+                curBegin = mid
+            }
+        }
+        return cuts
+    }
+
+    private val sampleRatePerMs: Int = 16
+
+    /**
      * 给一批 final 轨道定身份，返回与入参**同序**的身份数组。
      *
      * 轨道内部按起始时间排序后再分配：分配器是增量的，顺序会影响编号，而 Sortformer 是按
@@ -92,6 +203,7 @@ internal class SpeakerIdentityResolver(
                 track.beginTime / 1000.0,
                 track.endTime / 1000.0,
                 track.slot,
+                track.allowSlotContinuation,
             ).identity
         }
         return identities
@@ -114,6 +226,7 @@ internal class SpeakerIdentityResolver(
                 track.beginTime / 1000.0,
                 track.endTime / 1000.0,
                 track.slot,
+                track.allowSlotContinuation,
             ).identity
             iterator.remove()
             assigned += 1
@@ -147,5 +260,13 @@ internal class SpeakerIdentityResolver(
          * 整段音频带来的内存尖峰。
          */
         const val EMBED_MAX_SECONDS = 3
+        private const val MIN_PAUSE_SPLIT_TRACK_MS = 2_200L
+        private const val MIN_PAUSE_SUBTRACK_MS = 1_000L
+        private const val FRAME_STEP_MS = 20
+        private const val FRAME_WIN_MS = 50
+        private const val SILENCE_MAX_DB = -40.0
+        private const val SILENCE_REL_DB = 16.0
+        private const val MIN_SILENCE_FRAMES = 12
+        private const val ASR_GUIDED_MIN_SILENCE_FRAMES = 7
     }
 }

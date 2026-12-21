@@ -302,6 +302,21 @@ export class SpeakerDiarizationTranscriptState {
     return utteranceId;
   }
 
+  /** 返回当前已到达 ASR 句子的起止及句内标点边界时间戳（ms），用于引导长声纹轨道在真实停顿处切分。 */
+  sentenceBoundaryTimesMs(): number[] {
+    if (this.utterances.length === 0) return [];
+    const times = new Set<number>();
+    for (const utterance of this.utterances) {
+      times.add(utterance.beginTime);
+      times.add(utterance.endTime);
+      for (const unit of this.punctuationUnits(utterance)) {
+        times.add(unit.beginTime);
+        times.add(unit.endTime);
+      }
+    }
+    return Array.from(times).sort((a, b) => a - b);
+  }
+
   /**
    * [beginMs, endMs] 内有没有 ASR 语音证据：任一 token 的发射时间落在区间内（允许
    * MAX_TOKEN_EMISSION_LAG_MS 的发射滞后）；没有 token 时间的 final 按整句区间相交算。

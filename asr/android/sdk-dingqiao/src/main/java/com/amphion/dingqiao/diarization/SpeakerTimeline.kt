@@ -21,6 +21,8 @@ internal data class SortformerTrack(
      * 取不到音频），照实落到 UNKNOWN，不猜。
      */
     var identity: Int? = null,
+    /** 经停顿切分出的后续子段关闭块边界同槽位续接，由声纹独立判是否换人。 */
+    val allowSlotContinuation: Boolean = true,
 )
 
 /** 把并发轨道切成时间线，范围限定在 [beginTime, endTime)。 */
