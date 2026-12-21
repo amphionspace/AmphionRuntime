@@ -27,12 +27,16 @@ const staleModelFiles = [
   'community-feature.f32',
   'community-plda.f64'
 ];
-// Sortformer-66M-4spk streaming diarization: the four ORT-format graphs, the
+// Sortformer-66M-4spk streaming diarization: the four original ONNX graphs, the
 // learnable silence embedding and the two mel tables. Every file must match
 // the manifest byte for byte; a stale or hand-edited copy fails the build.
+// onnxruntime 1.24.3 rejects the 1.16.3-converted .ort graphs (spkcache_update
+// /TopK_3), so Harmony ships the same .onnx set as Android under the rawfile
+// directory name the native loader expects.
+const sortformerSourceSubdir = 'sortformer-66M-4spk-onnx';
 const sortformerModelSubdir = 'sortformer-66M-4spk';
 const sortformerManifest = path.resolve(
-  __dirname, '../../../delivery/harmony-dingqiao/delivery/sortformer_diarization_v1.json');
+  __dirname, '../../../delivery/harmony-dingqiao/delivery/sortformer_diarization_v2.json');
 
 syncSharedModels();
 syncSortformerModels();
@@ -62,7 +66,7 @@ function syncSharedModels(): void {
 
 function syncSortformerModels(): void {
   const manifest = JSON.parse(fs.readFileSync(sortformerManifest, 'utf-8'));
-  const sourceDir = path.join(sharedModelDir, sortformerModelSubdir);
+  const sourceDir = path.join(sharedModelDir, sortformerSourceSubdir);
   const targetDir = path.join(rawfileModelDir, sortformerModelSubdir);
   fs.mkdirSync(targetDir, { recursive: true });
   const expected = new Set<string>();
@@ -74,7 +78,7 @@ function syncSortformerModels(): void {
       throw new Error(`Missing shared Sortformer model resource: ${source}`);
     }
     if (fs.statSync(source).size !== entry.sizeBytes || sha256(source) !== entry.sha256) {
-      throw new Error(`Sortformer model differs from sortformer_diarization_v1.json: ${source}`);
+      throw new Error(`Sortformer model differs from sortformer_diarization_v2.json: ${source}`);
     }
     if (!isUpToDate(source, target)) {
       fs.copyFileSync(source, target);

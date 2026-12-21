@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[3]
 POLICY = ROOT / 'asr/harmony/sdk/src/main/ets/com/amphion/asr/AsrSchedulingConfig.ts'
 PATCH = ROOT / 'third_party/patches/sherpa-amphion/0027-feat-harmony-asr-thread-scheduling.patch'
 IDLE_PATCH = ROOT / 'third_party/patches/sherpa-amphion/0029-perf-harmony-stop-idle-asr-spinning.patch'
+PERFORMANCE_PATCH = next((ROOT / 'third_party/patches/sherpa-amphion').glob('0042-perf-harmony-pin-ASR-workers-*.patch'))
 FIXTURES = Path(__file__).with_name('harmony_scheduling')
 
 
@@ -88,6 +89,21 @@ for (const hop of [2000, 4000, 10000]) {{
   assert.equal(ok.diarizationQos, 'background');
   assert.equal(ok.diarizationHopMs, hop);
 }}
+// cpuPolicy: 'auto' (the default) and 'manual' never pin at this layer;
+// 'performance-cores' asks the native side to derive the IDs, and explicit
+// cpuIds still win over it.
+assert.equal(c.cpuPolicy, 'auto');
+assert.equal(snapshotAsrScheduling({{ ...copy, cpuPolicy: undefined }}).cpuPolicy, 'auto');
+assert.equal(snapshotAsrScheduling({{ ...copy, cpuPolicy: null }}).cpuPolicy, 'auto');
+assert.equal(asrCpuProvider(false, {{ ...new AsrSchedulingConfig(), cpuPolicy: 'auto' }}), 'cpu');
+assert.equal(asrCpuProvider(false, {{ ...new AsrSchedulingConfig(), cpuPolicy: 'manual' }}), 'cpu');
+assert.equal(asrCpuProvider(false, {{ ...new AsrSchedulingConfig(), cpuPolicy: 'performance-cores' }}),
+  'cpu;AmphionCpuPolicy=performance-cores');
+assert.equal(asrCpuProvider(true, {{ ...copy, cpuPolicy: 'performance-cores' }}),
+  'cpu;DisablePrepacking=1;AmphionQos=user-initiated;AmphionCpuIds=4,6;AmphionAllowSpinning=0');
+for (const p of ['big', 'Performance-cores', '', 0]) {{
+  assert.throws(() => snapshotAsrScheduling({{ ...copy, cpuPolicy: p }}), /cpuPolicy/);
+}}
 // Neither knob reaches the recognizer provider string.
 assert.equal(asrCpuProvider(false, {{ ...copy, diarizationQos: 'background', diarizationHopMs: 2000 }}),
   'cpu;AmphionQos=user-initiated;AmphionCpuIds=4,6;AmphionAllowSpinning=0');
@@ -100,6 +116,8 @@ assert.equal(asrCpuProvider(false, {{ ...copy, diarizationQos: 'background', dia
             subprocess.run(['git', 'apply', '--include=sherpa-onnx/csrc/harmony-scheduling.*',
                             str(PATCH)], cwd=destination, check=True)
             subprocess.run(['git', 'apply', str(IDLE_PATCH)], cwd=destination, check=True)
+            subprocess.run(['git', 'apply', '--include=sherpa-onnx/csrc/harmony-scheduling.*',
+                            str(PERFORMANCE_PATCH)], cwd=destination, check=True)
             binary = destination / 'scheduling-test'
             subprocess.run(['c++', '-std=c++17', '-pthread', '-D__OHOS__',
                             '-I' + str(FIXTURES), '-I' + str(destination),

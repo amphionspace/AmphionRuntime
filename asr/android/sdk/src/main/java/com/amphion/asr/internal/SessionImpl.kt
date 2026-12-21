@@ -52,6 +52,39 @@ internal class SessionImpl(
     private val decoderThread = HandlerThread("asr-decode-$sessionId").apply { start() }
     private val decoderHandler = Handler(decoderThread.looper)
 
+    /** 首字预览；未启用 VAD 或会话关闭预览时为 null。见 [PartialPreview]。 */
+    private val partialPreview: PartialPreview? =
+        if (vad != null && sessionConfig?.partialPreview != false) {
+            PartialPreview(recognizer, sampleRate, sessionId) { token, text ->
+                decoderHandler.post { publishPreview(token, text) }
+            }
+        } else {
+            null
+        }
+
+    /**
+     * 后台 ASR 线程：句间硬重启的预热流（[RestartStreamPrewarmer]）与换人切分的前缀预解码
+     * （[SpeakerPrefixPredecoder]）共用，同一时刻至多一路后台解码。
+     */
+    private val asrBackgroundThread = HandlerThread("asr-bg-$sessionId").apply { start() }
+    private val asrBackgroundHandler = Handler(asrBackgroundThread.looper)
+    private val restartPrewarmer: RestartStreamPrewarmer<OnlineStream>? =
+        if (RESTART_STREAM_WARMUP_DURATION_MS > 0) {
+            RestartStreamPrewarmer(
+                post = { task -> asrBackgroundHandler.post(task) },
+                build = ::buildPrewarmedStream,
+                release = { s -> NativeGuard.runQuietly("prewarmStream.release") { s.release() } },
+            )
+        } else {
+            null
+        }
+    private val prefixPredecoder = SpeakerPrefixPredecoder<OnlineStream>(
+        post = { task -> asrBackgroundHandler.post(task) },
+        decode = ::predecodeSpeakerPrefix,
+        extendDecode = ::extendSpeakerPrefixPredecode,
+        release = { s -> NativeGuard.runQuietly("prefixPredecode.release") { s.release() } },
+    )
+
     private val callbackThread = HandlerThread("asr-callback-$sessionId").apply { start() }
     private val callbackHandler = Handler(callbackThread.looper)
     private val finalCallbackOrderGate = FinalCallbackOrderGate()
@@ -89,6 +122,18 @@ internal class SessionImpl(
 
     /** 声纹打分器；decoder 线程独占，首次开关开启时懒加载。 */
     private var speakerVerifier: SpeakerVerifier? = null
+
+    /**
+     * 会话内声纹提取串行锁：decoder 线程打分与投机刷新（后台单线程）共用，
+     * 保证任何时刻最多一路 ONNX 在算 embedding（缺陷 #98：两路 8 线程争抢引发 5x 尖峰）。
+     */
+    private val speakerScoreLock = Any()
+
+    /**
+     * 语音进行中的投机 final 打分组件：把端点同步现算的滑窗 embedding 提前算好缓存，
+     * 端点 [prepareFinal] 按窗内容校验命中消费，未命中按原路径现算。分数语义零变化。
+     */
+    private var speakerSpeculator: SpeakerFinalScoreSpeculator? = null
 
     /** 生效的 speaker VAD 配置：优先会话级 [sessionConfig] 覆盖，否则回落 engine 级。 */
     private val effectiveSpeakerVad: SpeakerVadConfig?
@@ -226,6 +271,13 @@ internal class SessionImpl(
             onProcessed = { processed, postProcessMs -> dispatchFinal(processed, postProcessMs) },
             onError = { err -> postError(err) },
         )
+
+    init {
+        // 解码线程在首块解码时由 native 绑到快核（AsrCpuPlacement）；回调线程（鼎桥警务增强在此同步执行）
+        // 与后处理线程（标点/ITN）也绑上。息屏时只绑解码线程会让下游留在被限频的小核上，收尾反而更慢。
+        callbackHandler.post { runCatching { recognizer.pinCurrentThread() } }
+        postProcessor.afterPendingFinals { runCatching { recognizer.pinCurrentThread() } }
+    }
 
     init {
         stream = when (val r = NativeGuard.run("recognizer.createStream") {
@@ -453,6 +505,7 @@ internal class SessionImpl(
         decoderSubmissionFence.submitStop {
             stopped.set(true)
             decoderHandler.post {
+                partialPreview?.stop()
                 val agcOk = agcIngress.flush("agc.flush(stop)", ::feedAndDecode)
                 if (agcOk && resumeEncoderFromIdle("stop")) {
                     maybeCommitFinishDeparture()
@@ -495,8 +548,12 @@ internal class SessionImpl(
         pcmSubmissionLimiter.stopAccepting()
         val closing = decoderSubmissionFence.submitClose {
             closed.set(true)
+            partialPreview?.close()
+            restartPrewarmer?.close()
             decoderHandler.removeCallbacksAndMessages(null)
             decoderHandler.post {
+                prefixPredecoder.discard()
+                asrBackgroundThread.quitSafely()
                 NativeGuard.runQuietly("stream.release") { stream.release() }
                 // VAD 是 per-engine 共享的，session 关闭只 reset（清内部 buffer），不 release
                 NativeGuard.runQuietly("vad.reset(close)") { vad?.reset() }
@@ -511,6 +568,8 @@ internal class SessionImpl(
         engineImpl.unregister(this)
 
         try { postProcessor.close() } catch (_: Throwable) {}
+        speakerSpeculator?.close()
+        speakerSpeculator = null
 
         // 派发 SESSION 维度指标（在 callback 线程上执行）
         val sessionMetrics = metrics.snapshotSession()
@@ -554,8 +613,15 @@ internal class SessionImpl(
      */
     internal fun awaitDecoderQuit(timeoutMs: Long): Boolean {
         return try {
+            val deadline = System.nanoTime() + timeoutMs * 1_000_000L
             decoderThread.join(timeoutMs)
-            !decoderThread.isAlive
+            // 预览线程也会调用 recognizer：engine 释放 native 前必须同样等它退出。
+            val previewLeftMs = ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L)
+            val previewQuit = partialPreview?.awaitQuit(previewLeftMs) ?: true
+            // 后台 ASR 线程（预热流 / 前缀预解码）同样会调用 recognizer。
+            val backgroundLeftMs = ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L)
+            asrBackgroundThread.join(backgroundLeftMs)
+            !decoderThread.isAlive && previewQuit && !asrBackgroundThread.isAlive
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             false
@@ -568,20 +634,107 @@ internal class SessionImpl(
         if (closed.get()) return
         val n = (sampleRate.toLong() * durationMs / 1000L).toInt().coerceAtLeast(0)
         if (n == 0) return
-        val silence = FloatArray(n)
-        val r = NativeGuard.run("warmUpEncoder") {
-            stream.acceptWaveform(silence, sampleRate)
-            while (recognizer.isReady(stream)) {
-                recognizer.decode(stream)
-            }
-            recognizer.reset(stream)
-        }
+        val r = NativeGuard.run("warmUpEncoder") { warmUpStream(stream, n) }
         when (r) {
             is NativeResult.Ok -> {
                 lastPartialText = ""
                 Logger.i("session $sessionId encoder warm-up done: ${durationMs}ms silence, $n samples")
             }
             is NativeResult.Err -> Logger.w("session $sessionId encoder warm-up failed: ${r.error.message}")
+        }
+    }
+
+    /**
+     * 预热一条新流：喂 [silenceSamples] 个静音样本并解完，再 reset（只清解码假设，保留 encoder 缓存）。
+     * 同步预热与后台预热（[buildPrewarmedStream]）共用，保证两条路径对流做的操作完全相同。
+     */
+    private fun warmUpStream(target: OnlineStream, silenceSamples: Int) {
+        target.acceptWaveform(FloatArray(silenceSamples), sampleRate)
+        while (recognizer.isReady(target)) {
+            recognizer.decode(target)
+        }
+        recognizer.reset(target)
+    }
+
+    /**
+     * decoder 线程：按安全前缀（最后一次确认机主的窗口之前）启动前缀预解码；本句已有预解码（机主掉分后又回来，
+     * 之后再掉分）时只把变长的那一段补喂进去。
+     */
+    private fun startSpeakerPrefixPredecode(finalizer: SpeakerTurnFinalizer) {
+        if (!PREFIX_PREDECODE_ENABLED || closed.get()) return
+        val safeEnd = finalizer.safePrefixEndSample()
+        if (safeEnd <= 0) return
+        val processed = finalizer.processedSamples()
+        if (safeEnd > processed.size) return
+        if (prefixPredecoder.isActive()) {
+            if (safeEnd <= prefixPredecoder.coveredSamples()) return
+            if (prefixPredecoder.extend(svTurnBufferStartSample, processed.copyOfRange(0, safeEnd), currentHotwords)) {
+                Logger.metric("kind=SPEAKER_TURN sessionId=$sessionId decision=prefix-predecode-extend samples=$safeEnd")
+            }
+            return
+        }
+        prefixPredecoder.start(svTurnBufferStartSample, processed.copyOfRange(0, safeEnd), currentHotwords)
+        Logger.metric("kind=SPEAKER_TURN sessionId=$sessionId decision=prefix-predecode-start samples=$safeEnd")
+    }
+
+    /** 后台线程：新流喂入前缀并解完所有就绪块（不补尾、不 inputFinished）；中途关闭则作废。 */
+    private fun predecodeSpeakerPrefix(
+        prefix: FloatArray,
+        hotwords: String,
+    ): SpeakerPrefixPredecoder.Prepared<OnlineStream>? {
+        if (closed.get()) return null
+        val created = when (val r = NativeGuard.run("prefixPredecode.createStream") {
+            recognizer.createStream(hotwords = hotwords)
+        }) {
+            is NativeResult.Ok -> r.value
+            is NativeResult.Err -> return null
+        }
+        val decoded = NativeGuard.run("prefixPredecode.decode") {
+            created.acceptWaveform(prefix, sampleRate)
+            var decodes = 0
+            while (!closed.get() && recognizer.isReady(created)) {
+                recognizer.decode(created)
+                decodes++
+            }
+            if (closed.get()) -1 else decodes
+        }
+        val decodes = (decoded as? NativeResult.Ok)?.value ?: -1
+        if (decodes < 0) {
+            NativeGuard.runQuietly("prefixPredecode.release") { created.release() }
+            return null
+        }
+        return SpeakerPrefixPredecoder.Prepared(created, decodes)
+    }
+
+    /** 后台线程：把安全前缀新增的一段补喂进预解码流并解完就绪块；返回本次解码次数，失败或会话已关闭时为 null。 */
+    private fun extendSpeakerPrefixPredecode(stream: OnlineStream, samples: FloatArray): Int? {
+        if (closed.get()) return null
+        val decoded = NativeGuard.run("prefixPredecode.extend") {
+            stream.acceptWaveform(samples, sampleRate)
+            var decodes = 0
+            while (!closed.get() && recognizer.isReady(stream)) {
+                recognizer.decode(stream)
+                decodes++
+            }
+            if (closed.get()) -1 else decodes
+        }
+        return (decoded as? NativeResult.Ok)?.value?.takeIf { it >= 0 }
+    }
+
+    /** 在预热线程上新建一条流并按硬重启的时长预热；失败或会话已关闭时返回 null。 */
+    private fun buildPrewarmedStream(hotwords: String): OnlineStream? {
+        if (closed.get()) return null
+        val n = (sampleRate.toLong() * RESTART_STREAM_WARMUP_DURATION_MS / 1000L).toInt()
+        val created = when (val r = NativeGuard.run("prewarm.createStream") { recognizer.createStream(hotwords = hotwords) }) {
+            is NativeResult.Ok -> r.value
+            is NativeResult.Err -> return null
+        }
+        return when (NativeGuard.run("prewarm.warmUp") { warmUpStream(created, n) }) {
+            is NativeResult.Ok -> created
+            is NativeResult.Err -> {
+                NativeGuard.runQuietly("prewarm.release") { created.release() }
+                null
+            }
         }
     }
 
@@ -592,7 +745,7 @@ internal class SessionImpl(
         stream.acceptWaveform(FloatArray(n), sampleRate)
     }
 
-    private fun flushAdaptiveFinalTail(scope: String = "session", minimumPaddingMs: Int = 0) {
+    private fun flushAdaptiveFinalTail(scope: String = "session", minimumPaddingMs: Int = 0, priorDecodes: Int = 0) {
         val flushStartedNs = System.nanoTime()
         val planner = FinalTailFlushPlanner(
             stepMs = FINAL_TAIL_STEP_MS,
@@ -601,6 +754,8 @@ internal class SessionImpl(
             singleDecodeMinPaddingMs = FINAL_TAIL_SINGLE_DECODE_MIN_PADDING_MS,
             minimumPaddingMs = minimumPaddingMs,
         )
+        // 前缀预解码在后台已解出的块，从头解码时会在补静音之前逐个解出并计入。
+        planner.recordPriorDecodes(priorDecodes)
         var decodeDurationMs = 0L
         while (!planner.isComplete && !closed.get()) {
             if (recognizer.isReady(stream)) {
@@ -688,6 +843,7 @@ internal class SessionImpl(
         if (!replay) {
             publicSamplesFed += processedSamples.size
             stablePrefixSamples += processedSamples.size
+            partialPreview?.observe(processedSamples)
         }
 
         // 发布门禁（resolveFinal）要靠这里的窗证据判断"非空文本有没有独立于识别器的语音支撑"，
@@ -768,10 +924,14 @@ internal class SessionImpl(
                     vadSpeechActive = true
                     Logger.d("session $sessionId VAD speech onset")
                     postSpeechBeginIfNeeded()
+                    if (!replay && lastPartialText.isEmpty()) partialPreview?.start()
                 }
                 initialSpeechDetected = true
                 trailingSilenceMs = 0
                 vadEndpointRecheckSample = 0
+                // 语音进行中：按自适应间隔（2–4s 新语音、单次预算内）把 final 滑窗嵌入
+                // 提前算好缓存；句末要打分的句子都运行。
+                maybeSubmitSpeakerSpeculation(speechActive = true, reason = "speech-active")
             }
             !initialSpeechDetected && !initialSilenceTimeoutSent && initialSilenceTimeoutSamples > 0L -> {
                 initialSilenceSamples += i.toLong()
@@ -819,6 +979,9 @@ internal class SessionImpl(
                 } else {
                     trailingSilenceMs + (i * 1000L / sampleRate).toInt()
                 }
+                // 语音已结束、vadEnd 等待期：投机刷新保持 final 窗缓存完整，
+                // 让端点同步现算被等待期吃掉（与鸿蒙语音结束点投机同口径）。
+                maybeSubmitSpeakerSpeculation(speechActive = false, reason = "vad-trailing-silence")
                 if (activeEpSilenceMs > 0 && trailingSilenceMs >= activeEpSilenceMs &&
                     publicSamplesFed >= vadEndpointRecheckSample
                 ) {
@@ -994,6 +1157,8 @@ internal class SessionImpl(
             val finalResult = prepareFinal(decoded, hasEvidence, isLastFinal)
             if ((!suppressEmptyFinal || hasEvidence) && finalResult != null) {
                 postFinalToProcessor(finalResult)
+            } else {
+                metrics.onEndpointDiscarded()
             }
             if (restartAfterFinal) {
                 transitionAfterNativeEndpoint(endpointReason, hasEvidence, isFinal)
@@ -1016,9 +1181,16 @@ internal class SessionImpl(
                 postFinalToProcessor(finalResult)
             }
             if (restartAfterFinal) restartStreamAfterUtterance(r) else lastPartialText = ""
-        } else if (r.text != lastPartialText) {
-            lastPartialText = r.text
-            postPartial(toAsrResult(r))
+        } else {
+            // 正式 stream 已出字：本会话的首字已有，预览到此为止，之后只发正式 partial。
+            if (r.text.isNotEmpty()) {
+                partialPreview?.finishForSession()
+                restartPrewarmer?.prepare(currentHotwords)
+            }
+            if (r.text != lastPartialText) {
+                lastPartialText = r.text
+                postPartial(toAsrResult(r))
+            }
         }
         return hasEvidence
     }
@@ -1151,8 +1323,13 @@ internal class SessionImpl(
 
     private fun hardRestartStream(): Boolean {
         if (closed.get()) return false
-        val r = NativeGuard.run("recognizer.createStream(hardRestart)") {
-            recognizer.createStream(hotwords = currentHotwords)
+        val prewarmed = restartPrewarmer?.take(currentHotwords)
+        val r: NativeResult<OnlineStream> = if (prewarmed != null) {
+            NativeResult.Ok(prewarmed)
+        } else {
+            NativeGuard.run("recognizer.createStream(hardRestart)") {
+                recognizer.createStream(hotwords = currentHotwords)
+            }
         }
         when (r) {
             is NativeResult.Ok -> {
@@ -1170,7 +1347,14 @@ internal class SessionImpl(
                 leaveSpeakerTurnUtterance()
                 resetSpeakerVadState()
                 Logger.i("session $sessionId hard-restarted stream after long utterance")
-                warmUpEncoder(RESTART_STREAM_WARMUP_DURATION_MS)
+                if (prewarmed != null) {
+                    // 与 warmUpEncoder 成功后的状态一致：预热已在后台完成。
+                    lastPartialText = ""
+                } else {
+                    warmUpEncoder(RESTART_STREAM_WARMUP_DURATION_MS)
+                }
+                Logger.metric("kind=RESTART_PREWARM sessionId=$sessionId used=${prewarmed != null}")
+                restartPrewarmer?.prepare(currentHotwords)
                 return true
             }
             is NativeResult.Err -> {
@@ -1250,13 +1434,16 @@ internal class SessionImpl(
                 )
             }
             if (speakerVadEnabled) speakerPcmBuffers.clearNativeSegment()
-            return null
+            return suppressedFinalReplacement(isLast)
         }
         val fallbackSamples = if (targetSpeakerEnabled) {
             speakerPcmBuffers.fallbackSamples()
         } else {
             FloatArray(0)
         }
+        // 缓冲代在取样本时同步捕获：下面 clearAll 会递增代号，打分必须绑到本句所属的
+        // 那一代，投机缓存的命中/写入才不会跨代。
+        val fallbackEpoch = speakerPcmBuffers.fallbackEpoch()
         speakerPcmBuffers.clearAll()
 
         var prepared = terminal
@@ -1292,10 +1479,21 @@ internal class SessionImpl(
             if (target != null && verifier != null && selection.samples.isNotEmpty()) {
                 // final 用多尺度模板（整文件 + 2 s 分段）取最大；没有分段模板时退回整文件模板。
                 val finalTemplates = if (targetFinalTemplates.size > 1) targetFinalTemplates else targetTemplates
+                val speculator = speakerSpeculator
+                speculator?.resetConsumeStats()
+                val windowEmbedding = speakerWindowEmbeddingResolver(fallbackEpoch)
                 val score = if (finalTemplates.size > 1) {
-                    verifier.segmentScoreAny(selection.samples, finalTemplates)
+                    verifier.segmentScoreAny(selection.samples, finalTemplates, windowEmbedding)
                 } else {
-                    verifier.segmentScore(selection.samples, target)
+                    verifier.segmentScore(selection.samples, target, windowEmbedding)
+                }
+                speculator?.let {
+                    val stats = it.consumeStatsSnapshot()
+                    Logger.metric(
+                        "kind=SPEAKER_FINAL_SCORE sessionId=$sessionId phase=consumed " +
+                            "pcmMs=${selection.samples.size * 1000L / sampleRate} " +
+                            "windows=${stats[0]} cached=${stats[1]} ${speakerMemoTag()}",
+                    )
                 }
                 if (score != null) {
                     val callerThreshold = engineImpl.targetSpeakerConfig?.threshold ?: DEFAULT_TS_THRESHOLD
@@ -1344,6 +1542,10 @@ internal class SessionImpl(
         return prepared
     }
 
+    /** 声纹 embedding 记忆的累计命中/现算次数，附在打分指标后供真机分段报告。 */
+    private fun speakerMemoTag(): String =
+        speakerVerifier?.memoStats()?.let { "memoHits=${it[0]} memoMisses=${it[1]}" } ?: ""
+
     /** 懒加载声纹打分器（仅 decoder 线程）。extractor 不可用时返回 null（门控降级为放行）。 */
     private fun ensureVerifier(): SpeakerVerifier? {
         speakerVerifier?.let { return it }
@@ -1352,12 +1554,23 @@ internal class SessionImpl(
             Logger.w("session $sessionId target speaker enabled but extractor unavailable; gating disabled")
             return null
         }
-        return SpeakerVerifier(
+        val verifier = SpeakerVerifier(
             extractor = extractor,
             sampleRate = sampleRate,
             winSec = tsc.winSec,
             hopSec = tsc.hopSec,
-        ).also { speakerVerifier = it }
+            scoreLock = speakerScoreLock,
+        )
+        speakerSpeculator = SpeakerFinalScoreSpeculator(
+            sampleRate = sampleRate,
+            winSamples = (tsc.winSec * sampleRate).toInt().coerceAtLeast(1),
+            hopSamples = (tsc.hopSec * sampleRate).toInt().coerceAtLeast(1),
+            scoreLock = speakerScoreLock,
+            extractEmbedding = { samples -> verifier.extractEmbeddingForSpeculation(samples) },
+            onMetric = { message -> Logger.metric("session $sessionId $message") },
+        )
+        speakerVerifier = verifier
+        return verifier
     }
 
     /**
@@ -1374,6 +1587,40 @@ internal class SessionImpl(
         hasTargetEmbedding = targetEmbedding != null,
         hasWindowConfig = effectiveSpeakerVad != null,
     )
+
+    /**
+     * 语音进行中/静音保持期的投机刷新门控（decoder 线程调用）。
+     *
+     * 句末要打分的句子都运行：机主未确认、离场后或本句已判拒时 final 照样要算分（分数随结果
+     * 交给调用方），不提前算就要在端点后同步现算整句的窗（20 s 长句约 2 s）。这里只是把同一组窗
+     * 提前算好，缓存按窗 PCM 校验和命中，分数逐位不变。间隔、预算与缓冲快照由
+     * [SpeakerFinalScoreSpeculator] 判定。缓冲代由 [SpeakerPcmBuffers.fallbackEpoch]
+     * 给出，换代后旧代任务自动中止、缓存自动清空。
+     */
+    private fun maybeSubmitSpeakerSpeculation(speechActive: Boolean, reason: String) {
+        val speculator = speakerSpeculator ?: return
+        if (closed.get() || stopped.get()) return
+        if (!shouldScoreSpeakerFinal(targetSpeakerEnabled, speakerVadEnabled)) return
+        val epoch = speakerPcmBuffers.fallbackEpoch()
+        speculator.maybeSubmitRefresh(
+            bufferLength = speakerPcmBuffers.fallbackSampleCountPublic(),
+            bufferProvider = { speakerPcmBuffers.fallbackSamples() },
+            epoch = epoch,
+            observedSample = speakerPcmBuffers.fallbackObservedCount().toLong(),
+            speechActive = speechActive,
+            reason = reason,
+        )
+    }
+
+    /** 端点 final 打分的窗嵌入解析器：投机缓存命中复用，未命中按原路径现算。 */
+    private fun speakerWindowEmbeddingResolver(
+        utteranceEpoch: Long,
+    ): ((FloatArray, Int) -> FloatArray?)? {
+        val speculator = speakerSpeculator ?: return null
+        return { samples, start ->
+            speculator.windowEmbedding(samples, utteranceEpoch, start)
+        }
+    }
 
     private fun maybeTriggerSpeakerVadEndpoint(samplesInChunk: Int): Boolean {
         val speakerVad = effectiveSpeakerVad ?: return false
@@ -1435,6 +1682,10 @@ internal class SessionImpl(
                 return false
             }
             SpeakerTurnScoreState.TARGET_ACTIVE -> {
+                // 机主掉分后又回来：保留已做的前缀预解码，之后再掉分时只延长新增的一段（startSpeakerPrefixPredecode）。
+                // 同一句里之后的切点只会更晚，提交时只补喂 [已预解码, 切点)，取用前按句起点/热词/样本校验和核对，
+                // 对不上就从头解码，结果不变。此前在这里丢弃，结尾才切分时只能整段重解（真机 f23c806 结尾重解
+                // 5.5 s 前缀 1.6~1.9 s）。句子结束、换句重置、会话关闭时仍丢弃（resetSpeakerVadState / close）。
                 postSpeakerVadDebug("target_active", score, speakerVad.threshold, scoreElapsedMs, scoreRtf)
                 return false
             }
@@ -1443,6 +1694,8 @@ internal class SessionImpl(
                 return false
             }
             SpeakerTurnScoreState.BELOW -> {
+                // 带语音的低分窗口：可能换人，先在后台预解码安全前缀（与鸿蒙在 below 跳启动一致）。
+                if (speechWasActive) startSpeakerPrefixPredecode(finalizer)
                 postSpeakerVadDebug("below", score, speakerVad.threshold, scoreElapsedMs, scoreRtf)
                 return false
             }
@@ -1711,7 +1964,7 @@ internal class SessionImpl(
             "kind=SPEAKER_TURN sessionId=$sessionId resolver=acoustic " +
                 "inferMs=${(System.nanoTime() - startedNs) / 1_000_000L} " +
                 "decision=${if (split == null) "ambiguous" else "split"} " +
-                "reason=${finalizer.lastResolutionReason()}",
+                "reason=${finalizer.lastResolutionReason()} ${speakerMemoTag()}",
         )
         return split
     }
@@ -1732,11 +1985,32 @@ internal class SessionImpl(
         val speculativeStreamStartSample = streamStartSample
         val bufferStartSample = svTurnBufferStartSample
         val decodeStartNs = System.nanoTime()
+        // 前缀预解码可用时接着它补喂 [已预解码, 切点) 再补尾；与从头解码等价（见 SpeakerPrefixPredecoder）。
+        val prepared = prefixPredecoder.take(
+            bufferStartSample, split.processedPrefix, currentHotwords, PREFIX_PREDECODE_WAIT_MS,
+        )
+        if (prepared != null) {
+            Logger.metric(
+                "kind=SPEAKER_TURN sessionId=$sessionId decision=prefix-predecoded " +
+                    "samples=${prepared.sampleCount} prefixSamples=${split.processedPrefix.size} " +
+                    "decodes=${prepared.decodes} waitMs=${prepared.waitMs}",
+            )
+        }
         val cleanR = NativeGuard.run("speakerTurn.cleanPrefixDecode") {
-            val prefixStream = recognizer.createStream(hotwords = currentHotwords)
+            val prefixStream = prepared?.stream ?: recognizer.createStream(hotwords = currentHotwords)
             stream = prefixStream
-            prefixStream.acceptWaveform(split.processedPrefix, sampleRate)
-            flushAdaptiveFinalTail(scope = "speaker-prefix", minimumPaddingMs = SPEAKER_FINAL_TAIL_MIN_PADDING_MS)
+            val fed = prepared?.sampleCount ?: 0
+            if (fed < split.processedPrefix.size) {
+                prefixStream.acceptWaveform(
+                    if (fed == 0) split.processedPrefix else split.processedPrefix.copyOfRange(fed, split.processedPrefix.size),
+                    sampleRate,
+                )
+            }
+            flushAdaptiveFinalTail(
+                scope = "speaker-prefix",
+                minimumPaddingMs = SPEAKER_FINAL_TAIL_MIN_PADDING_MS,
+                priorDecodes = prepared?.decodes ?: 0,
+            )
             prefixStream.inputFinished()
             while (recognizer.isReady(prefixStream)) recognizer.decode(prefixStream)
             recognizer.getResult(prefixStream)
@@ -1753,7 +2027,8 @@ internal class SessionImpl(
                 "kind=SPEAKER_TURN sessionId=$sessionId decision=arrival-prefix-empty " +
                     "cutSample=${split.cutSample} reason=${finalizer.lastResolutionReason()}",
             )
-            metrics.onEndpointDetected()
+            // 前缀没有 final，不留端点时刻（见 MetricsCollector.onEndpointDiscarded）。
+            metrics.onEndpointDiscarded()
             postEndpoint()
             NativeGuard.runQuietly("speculativeStream.release") { speculativeStream.release() }
             startSpeakerSuffixAsTarget(split, bufferStartSample, decodeStartNs)
@@ -1819,6 +2094,8 @@ internal class SessionImpl(
         val finalResult = prepareFinal(decoded, hasEvidence, isLast = false, forceReject = !split.prefixIsTarget)
         if (finalResult != null) {
             postFinalToProcessor(finalResult, endSample = bufferStartSample + split.cutSample)
+        } else {
+            metrics.onEndpointDiscarded()
         }
         NativeGuard.runQuietly("speculativeStream.release") { speculativeStream.release() }
         if (!split.prefixIsTarget) {
@@ -1980,6 +2257,7 @@ internal class SessionImpl(
     }
 
     private fun resetSpeakerVadState() {
+        prefixPredecoder.discard()
         svScoreScheduler?.reset()
         svTurnFinalizer?.reset()
         svPendingSplit = null
@@ -1995,6 +2273,15 @@ internal class SessionImpl(
 
     // -------- callback dispatch --------
 
+    /** decoder 线程：复核预览仍属于当前句且正式 stream 尚未出字，才作为 partial 发布。 */
+    private fun publishPreview(token: Long, text: String) {
+        val preview = partialPreview ?: return
+        if (closed.get() || stopped.get() || !preview.isCurrent(token) || lastPartialText.isNotEmpty()) return
+        preview.finishForSession()
+        Logger.metric("kind=PREVIEW action=publish sessionId=$sessionId chars=${text.length}")
+        postPartial(AsrResult(text = text))
+    }
+
     private fun postPartial(result: AsrResult) {
         // Speaker VAD only corrects committed finals. Partials remain speculative; the public
         // adapter still applies the caller's enablePartialResult setting at delivery time.
@@ -2009,6 +2296,12 @@ internal class SessionImpl(
      * 如果 ITN / 标点都没启用，PostProcessor 的处理是 no-op，链路一致但不增加耗时。
      */
     private fun postFinalToProcessor(raw: AsrResult, endSample: Long = publicSamplesFed) {
+        if (raw.text.isNotEmpty()) {
+            partialPreview?.finishForSession()
+            restartPrewarmer?.prepare(currentHotwords)
+        } else {
+            partialPreview?.stop()
+        }
         ResultAudioTimeline.record(raw, endSample)
         finalCallbackOrderGate.onFinalQueued()
         postProcessor.postFinal(raw)
@@ -2041,6 +2334,7 @@ internal class SessionImpl(
     }
 
     private fun postEndpoint() {
+        partialPreview?.stop()
         speechBoundarySignals.endpoint()
         callbackHandler.post {
             safeCallback { callback.onEndpoint() }
@@ -2093,6 +2387,7 @@ internal class SessionImpl(
     private fun quitThreadsQuietly() {
         try { decoderThread.quitSafely() } catch (_: Throwable) {}
         try { callbackThread.quitSafely() } catch (_: Throwable) {}
+        try { asrBackgroundThread.quitSafely() } catch (_: Throwable) {}
     }
 
     private companion object {
@@ -2113,6 +2408,12 @@ internal class SessionImpl(
 
         /** 句间硬重启仍需恢复 encoder cache，避免连续短指令吞掉下一句开头。 */
         const val RESTART_STREAM_WARMUP_DURATION_MS = 800
+
+        /** 换人切分的前缀预解码（见 [SpeakerPrefixPredecoder]）。 */
+        const val PREFIX_PREDECODE_ENABLED = true
+
+        /** 切分提交时等待前缀预解码完成的上限；超时放弃，照常从头解码（同一结果）。 */
+        const val PREFIX_PREDECODE_WAIT_MS = 5_000L
 
         /**
          * 端点后的静音段不送 encoder，起音时回灌这么多毫秒的预滚。要盖住 silero 的起音确认

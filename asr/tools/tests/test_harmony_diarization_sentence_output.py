@@ -230,6 +230,26 @@ class HarmonyDiarizationSentenceOutputTest(unittest.TestCase):
           unicode.applySpeakerTurns([turn(0,200,'S1')]);assert.equal(unicode.sentenceUtterances()[0].speakerId,'S1');
         """)
 
+    def test_handoff_overlap_after_the_last_token_keeps_the_speakers_sentence(self):
+        # 与安卓 DiarizationSentenceOutputTest 的两条换人交接用例相同。
+        run_node(f"""
+          import assert from 'node:assert/strict';
+          import {{ SpeakerDiarizationTranscriptState as State }} from {TIMELINE.as_uri()!r};
+          const turn=(beginTime,endTime,speakerId,secondarySpeakerIds=[])=>
+            ({{beginTime,endTime,speakerId,secondarySpeakerIds,confidence:.8,overlap:secondarySpeakerIds.length>0}});
+          const sample=turns=>{{const s=new State();s.addUtterance({{rawText:'张三',text:'张三。',tokens:['张','三'],
+            tokenTimesMs:[100,700],beginTime:0,endTime:1000}});s.applySpeakerTurns(turns);return s;}};
+          const kept=sample([turn(0,750,'S1'),turn(750,900,'S1',['S2']),turn(900,1200,'S2')]).sentenceUtterances();
+          assert.equal(kept.length,1);assert.equal(kept[0].speakerId,'S1');assert.equal(kept[0].overlap,true);
+          assert.deepEqual(kept[0].secondarySpeakerIds,['S2']);
+          for(const turns of [
+            [turn(0,300,'S1'),turn(300,400,'S2'),turn(400,850,'S1'),turn(850,900,'S1',['S2'])],
+            [turn(0,500,'S1'),turn(500,600,'S1',['S2']),turn(600,1000,'S2')],
+            [turn(0,300,'S1'),turn(300,750,'S1',['S2']),turn(750,1000,'S2')],
+            [turn(0,150,'S1',['S2']),turn(150,800,'S1'),turn(800,1000,'S2')],
+          ]) assert.equal(sample(turns).sentenceUtterances()[0].speakerId,'UNKNOWN');
+        """)
+
     def test_punctuation_replacing_english_space_preserves_speaker_boundaries(self):
         run_node(f"""
           import assert from 'node:assert/strict';

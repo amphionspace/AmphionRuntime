@@ -1,0 +1,86 @@
+From 138874cc757a674c512f10bf1ae047e0cc940fcd Mon Sep 17 00:00:00 2001
+From: xiaomin <3303590631@qq.com>
+Date: Mon, 14 Dec 2026 20:40:49 -0800
+Subject: [PATCH] feat(itn): expose WeText alignment provenance through the
+ Android JNI
+
+WetextItn.normalizeWithAlignment returns the normalized text and flattened
+(sourceBegin, sourceEnd, textBegin, textEnd) UTF-16 offsets from the selected
+tagger path, matching the C API and Harmony alignment metadata. Normalize is
+unchanged; empty spans mean provenance is unavailable.
+---
+ sherpa-onnx/jni/wetext-itn.cc | 54 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 54 insertions(+)
+
+diff --git a/sherpa-onnx/jni/wetext-itn.cc b/sherpa-onnx/jni/wetext-itn.cc
+index bfc21f63..b56a97ac 100644
+--- a/sherpa-onnx/jni/wetext-itn.cc
++++ b/sherpa-onnx/jni/wetext-itn.cc
+@@ -4,6 +4,7 @@
+ 
+ #include <memory>
+ #include <string>
++#include <vector>
+ 
+ #include "processor/wetext_processor.h"
+ #include "sherpa-onnx/csrc/macros.h"
+@@ -87,3 +88,56 @@ JNIEXPORT jstring JNICALL Java_com_k2fsa_sherpa_onnx_WetextItn_normalize(
+     return SafeNewStringUTF(env, JstringToUtf8(env, text));
+   }
+ }
++
++namespace {
++
++// UTF-16 code units before byte_offset; GetStringUTFChars encodes a
++// supplementary character as two 3-byte surrogates, which counts the same.
++static jint Utf16Offset(const std::string &text, size_t byte_offset) {
++  jint result = 0;
++  for (size_t i = 0; i < byte_offset && i < text.size(); ++i) {
++    const auto c = static_cast<unsigned char>(text[i]);
++    if ((c & 0xc0) != 0x80) result += c >= 0xf0 ? 2 : 1;
++  }
++  return result;
++}
++
++}  // namespace
++
++// Returns {normalizedText, int[] spans} where spans are flattened
++// (sourceBegin, sourceEnd, textBegin, textEnd) UTF-16 offsets into the input
++// and the normalized text. Empty spans mean provenance is unavailable.
++// Returns null on failure; Normalize output is unaffected.
++SHERPA_ONNX_EXTERN_C
++JNIEXPORT jobjectArray JNICALL
++Java_com_k2fsa_sherpa_onnx_WetextItn_normalizeWithAlignment(
++    JNIEnv *env, jobject /*obj*/, jlong ptr, jstring text) {
++  auto holder = Cast(ptr);
++  if (!holder || !holder->processor) return nullptr;
++  try {
++    const std::string input = JstringToUtf8(env, text);
++    const auto normalized = holder->processor->NormalizeWithAlignment(input);
++    jintArray spans = env->NewIntArray(static_cast<jsize>(normalized.spans.size() * 4));
++    if (spans == nullptr) return nullptr;
++    std::vector<jint> values;
++    values.reserve(normalized.spans.size() * 4);
++    for (const auto &span : normalized.spans) {
++      values.push_back(Utf16Offset(input, span.source_begin));
++      values.push_back(Utf16Offset(input, span.source_end));
++      values.push_back(Utf16Offset(normalized.text, span.text_begin));
++      values.push_back(Utf16Offset(normalized.text, span.text_end));
++    }
++    if (!values.empty()) {
++      env->SetIntArrayRegion(spans, 0, static_cast<jsize>(values.size()), values.data());
++    }
++    jclass object_class = env->FindClass("java/lang/Object");
++    jobjectArray result = env->NewObjectArray(2, object_class, nullptr);
++    if (result == nullptr) return nullptr;
++    env->SetObjectArrayElement(result, 0, SafeNewStringUTF(env, normalized.text));
++    env->SetObjectArrayElement(result, 1, spans);
++    return result;
++  } catch (const std::exception &e) {
++    SHERPA_ONNX_LOGE("WetextItn_normalizeWithAlignment failed: %s", e.what());
++    return nullptr;
++  }
++}
+-- 
+2.54.0 (Apple Git-157)
+

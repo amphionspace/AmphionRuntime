@@ -427,16 +427,18 @@ def _build_plan_snapshot(
     input_dir: Path,
     previous_request_path: Optional[Path] = None,
     previous_input_dir: Optional[Path] = None,
-) -> Tuple[Dict[str, Any], List[str]]:
+) -> Tuple[Dict[str, Any], List[str], List[str]]:
     plan, current_values = _build_plan_with_values(request_path, input_dir)
     previous_license_id = plan["request"]["previousLicenseId"]
+    if "newDeviceFeatures" in plan["request"]["policy"] and not previous_license_id:
+        raise LicenseDeliveryError("mixed grants require a previous dual-feature snapshot")
     provided_previous = previous_request_path is not None or previous_input_dir is not None
     if previous_license_id is None:
         if provided_previous:
             raise LicenseDeliveryError(
                 "previous inputs require request.previousLicenseId"
             )
-        return plan, current_values
+        return plan, current_values, []
     if previous_request_path is None or previous_input_dir is None:
         raise LicenseDeliveryError(
             "previousLicenseId requires --previous-request and --previous-input-dir"
@@ -454,10 +456,30 @@ def _build_plan_snapshot(
         "removed": len(previous_set - current_set),
         "unchanged": len(current_set & previous_set),
     }
+    asr_only: List[str] = []
+    current = plan["request"]
+    if "newDeviceFeatures" in current["policy"]:
+        previous = previous_plan["request"]
+        base_policy = dict(current["policy"])
+        del base_policy["newDeviceFeatures"]
+        if (previous["policy"] != base_policy or any(current[k] != previous[k] for k in ("customerId", "projectId"))
+                or current["licenseId"] == previous_license_id or current["issuedAt"] < previous["issuedAt"]):
+            raise LicenseDeliveryError("mixed grants require the same customer, project and previous dual policy")
+        if previous_set - current_set or not current_set - previous_set:
+            raise LicenseDeliveryError("mixed grants require additions and no removed devices")
+        # Pin the exact prior set, not just its size: exchanging two devices must invalidate approval.
+        plan["diff"]["previousRequestSha256"] = previous_plan["requestSha256"]
+        plan["diff"]["previousSnSetDigest"] = previous_plan["snSetDigest"]
+        asr_only = sorted(current_set - previous_set)
+        plan["snSummary"]["featureCounts"] = {"ASR": len(current_values), "TTS": len(previous_values)}
+        plan["snSummary"]["asrOnlyCount"] = len(asr_only)
+        plan["warnings"].append({"code": "MIXED_GRANT_SELECTION_REQUIRED", "count": len(asr_only),
+                                 "message": "added devices require grant selection before legacy SDK activation"})
+        plan["status"] = "REVIEW_REQUIRED"
     unsigned = dict(plan)
     unsigned.pop("planSha256", None)
     plan["planSha256"] = _sha256_bytes(_canonical_json_bytes(unsigned))
-    return plan, current_values
+    return plan, current_values, asr_only
 
 
 def build_plan(
@@ -466,7 +488,7 @@ def build_plan(
     previous_request_path: Optional[Path] = None,
     previous_input_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    plan, _ = _build_plan_snapshot(
+    plan, _, _ = _build_plan_snapshot(
         request_path,
         input_dir,
         previous_request_path,
@@ -498,10 +520,10 @@ def _load_approved_plan_context(
     input_dir: Path,
     previous_request_path: Optional[Path],
     previous_input_dir: Optional[Path],
-) -> Tuple[Dict[str, Any], List[str]]:
+) -> Tuple[Dict[str, Any], List[str], List[str]]:
     plan = _load_json(plan_path)
     _verify_plan_integrity(plan)
-    recalculated, device_ids = _build_plan_snapshot(
+    recalculated, device_ids, asr_only = _build_plan_snapshot(
         request_path,
         input_dir,
         previous_request_path,
@@ -510,7 +532,7 @@ def _load_approved_plan_context(
     for field in APPROVED_PLAN_FIELDS:
         if recalculated.get(field) != plan.get(field):
             raise LicenseDeliveryError(f"current inputs do not match approved plan: {field}")
-    return plan, device_ids
+    return plan, device_ids, asr_only
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -607,8 +629,13 @@ def _derive_public_key_b64(private_key_path: Path) -> str:
 
 
 def _policy_claims(policy: Dict[str, Any]) -> Dict[str, Any]:
+    if "newDeviceFeatures" in policy and (
+        policy.get("features") != ["ASR", "TTS"] or policy["newDeviceFeatures"] != ["ASR"]
+    ):
+        raise LicenseDeliveryError("only dual base with ASR-only additions is supported")
     allowed_policy_fields = {
         "features",
+        "newDeviceFeatures",
         "sdkMajor",
         "installTier",
         "applicationRecord",
@@ -749,10 +776,69 @@ def _expected_authorized_hashes(device_ids: Sequence[str]) -> set[str]:
     }
 
 
+def open_signed_grant(envelope: Dict[str, Any], trusted_keys: Sequence[str]) -> Tuple[Dict[str, Any], bytes]:
+    if not isinstance(envelope, dict) or set(envelope) != {"alg", "payload_b64", "sig_b64"}:
+        raise LicenseDeliveryError("License envelope is malformed")
+    if envelope["alg"] != "SHA256withECDSA":
+        raise LicenseDeliveryError("License algorithm is invalid")
+    try:
+        data = base64.b64decode(envelope["payload_b64"], validate=True)
+        sig = base64.b64decode(envelope["sig_b64"], validate=True)
+        verified = False
+        for encoded in trusted_keys:
+            key = serialization.load_der_public_key(base64.b64decode(encoded, validate=True))
+            if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(key.curve, ec.SECP256R1):
+                raise LicenseDeliveryError("SDK License public key must use ECDSA P-256")
+            try:
+                key.verify(sig, data, ec.ECDSA(hashes.SHA256()))
+                verified = True
+            except InvalidSignature:
+                continue
+    except (TypeError, ValueError) as error:
+        raise LicenseDeliveryError("License signature verification failed") from error
+    if not verified:
+        raise LicenseDeliveryError("License signature verification failed")
+    return _parse_json_bytes(data, "License claims"), data
+
+
+def mixed_hash_sets(claims: Dict[str, Any], trusted_keys: Sequence[str]) -> Tuple[set[str], set[str]]:
+    """Call only after verifying the outer envelope. Never union the feature lists."""
+    if (claims.get("deviceGrantMode") != "dual-base-asr-supplement-v1"
+            or claims.get("features") != ["ASR", "TTS"] or not claims.get("licenseId")
+            or claims.get("deviceIdHashAlg") != "SHA-256" or claims.get("deviceIdSaltId") != DEFAULT_DEVICE_ID_SALT_ID):
+        raise LicenseDeliveryError("invalid mixed grant mode or base policy")
+    supplement, _ = open_signed_grant(claims.get("asrOnlyGrant"), trusted_keys)
+    expected = {k: v for k, v in claims.items() if k not in ("deviceGrantMode", "asrOnlyGrant")}
+    expected.update(licenseId=claims["licenseId"] + "-ASR", features=["ASR"],
+                    authorizedDeviceHashes=supplement.get("authorizedDeviceHashes"))
+    if supplement != expected:
+        raise LicenseDeliveryError("ASR-only grant does not match the base policy")
+
+    def checked(group: Dict[str, Any]) -> set[str]:
+        values = group.get("authorizedDeviceHashes")
+        if (not isinstance(values, list) or not values
+                or not all(isinstance(v, str) and re.fullmatch(r"[A-F0-9]{64}", v) for v in values)
+                or len(values) != len(set(values))):
+            raise LicenseDeliveryError("invalid or empty mixed grant device set")
+        return set(values)
+
+    base, extra = checked(claims), checked(supplement)
+    if base & extra:
+        raise LicenseDeliveryError("mixed grant device sets overlap")
+    return base, extra
+
+
+def _check_mixed_sets(claims: Dict[str, Any], trusted_keys: Sequence[str],
+                      device_ids: List[str], asr_only: List[str]) -> None:
+    base, extra = mixed_hash_sets(claims, trusted_keys)
+    if extra != _expected_authorized_hashes(asr_only) or base | extra != _expected_authorized_hashes(device_ids):
+        raise LicenseDeliveryError("mixed grant device sets do not match the approved groups")
+
+
 def _build_internal_verification(
     claims: Dict[str, Any], device_count: int, payload_bytes: bytes
 ) -> Dict[str, Any]:
-    return {
+    report = {
         "status": "PASS",
         "signatureAndClaims": "PASS",
         "embeddedPublicKeys": "4/4",
@@ -768,11 +854,34 @@ def _build_internal_verification(
         "certificateBinding": bool(claims["signingCertDigest"]),
         "payloadSha256": _sha256_bytes(payload_bytes),
     }
+    if "deviceGrantMode" in claims:
+        dual = len(claims["authorizedDeviceHashes"])
+        report.update(deviceGrantMode=claims["deviceGrantMode"],
+                      featureCounts={"ASR": device_count, "TTS": dual},
+                      asrOnlyCount=device_count - dual, legacyDirectDevices=dual,
+                      signaturesVerified=2, deviceActivation="NOT_TESTED")
+        report.pop("features")  # Never imply both features are granted to the entire set.
+    return report
 
 
 def _build_customer_readme(
     request: Dict[str, Any], claims: Dict[str, Any], device_count: int
 ) -> bytes:
+    if "deviceGrantMode" in claims:
+        dual = len(claims["authorizedDeviceHashes"])
+        return (
+            "# 离线语音授权｜单文件分组版\n\n"
+            f"授权号：`{request['licenseId']}`  \n"
+            f"运行有效期：{claims['expiresAt'] or '永久'}；SDK 维护期：{claims['maintenanceUntil'] or '不限制'}。\n\n"
+            f"共 {device_count} 台，ASR {device_count} 台，TTS {dual} 台。"
+            f"存量 {dual} 台保留 ASR＋TTS；新增 {device_count - dual} 台仅 ASR。\n\n"
+            "**请勿将此文件直接覆盖到所有旧版终端。** 旧 SDK 直接读取只识别存量设备。"
+            "存量设备无需更换文件；新增设备须先由部署工具或宿主按本机 SN 选取签名内的 "
+            "`asrOnlyGrant`，将该完整签名信封交给 SDK 验签，或使用支持分组的 SDK。"
+            "如新增设备已装旧双授权，需替换旧授权并重启应用；离线授权不会远程撤销。\n\n"
+            "验收范围：本地签名、设备集合与能力分组；不含现场激活。未命中清单应拒绝，"
+            "不要合并白名单或修改任何签名内容。\n"
+        ).encode("utf-8")
     return (
         "# 商用离线 License\n\n"
         f"- License ID：`{request['licenseId']}`\n"
@@ -813,7 +922,7 @@ def _issue_delivery(
 ) -> Dict[str, Any]:
     if not operator.strip():
         raise LicenseDeliveryError("operator is required")
-    plan, device_ids = _load_approved_plan_context(
+    plan, device_ids, asr_only = _load_approved_plan_context(
         plan_path=plan_path,
         request_path=request_path,
         input_dir=input_dir,
@@ -844,8 +953,9 @@ def _issue_delivery(
     embedded_keys = _embedded_public_keys(repo)
     if any(public_b64 not in value for value in embedded_keys.values()):
         raise LicenseDeliveryError("fixed private key does not match all four SDK public keys")
-    request = _load_json(request_path)
+    request = plan["request"]
     policy = _policy_claims(request["policy"])
+    base_ids = sorted(set(device_ids) - set(asr_only)) if asr_only else device_ids
     envelope, claims, payload_bytes = create_license_envelope(
         private_key_path=private_key_path,
         password=None,
@@ -854,7 +964,8 @@ def _issue_delivery(
         customer=request["customerId"],
         license_id=request["licenseId"],
         cert_sha256=policy["certSha256"],
-        device_ids=device_ids,
+        device_ids=base_ids,
+        asr_only_device_ids=asr_only,
         device_id_salt_id=DEFAULT_DEVICE_ID_SALT_ID,
         issued=request["issuedAt"],
         expires=policy["expiresAt"],
@@ -866,8 +977,12 @@ def _issue_delivery(
         application_ids=policy["applicationIds"],
         bundle_names=policy["bundleNames"],
     )
+    if asr_only:
+        trusted = sorted(next(iter(embedded_keys.values())))
+        signed_claims, _ = open_signed_grant(envelope, trusted)
+        _check_mixed_sets(signed_claims, trusted, device_ids, asr_only)
     authorized_hashes = claims.get("authorizedDeviceHashes")
-    expected_hashes = _expected_authorized_hashes(device_ids)
+    expected_hashes = _expected_authorized_hashes(base_ids)
     if (
         not isinstance(authorized_hashes, list)
         or len(authorized_hashes) != len(expected_hashes)
@@ -977,7 +1092,7 @@ def _verify_delivery(
         raise LicenseDeliveryError("operator is required")
     if out_prefix != zip_path:
         raise LicenseDeliveryError("--out-prefix must equal the final ZIP path")
-    plan, device_ids = _load_approved_plan_context(
+    plan, device_ids, asr_only = _load_approved_plan_context(
         plan_path=plan_path,
         request_path=request_path,
         input_dir=input_dir,
@@ -985,7 +1100,7 @@ def _verify_delivery(
         previous_input_dir=previous_input_dir,
     )
     plan_receipt_sha256 = _sha256_bytes(plan_path.read_bytes())
-    request = _load_json(request_path)
+    request = plan["request"]
     delivery_id = request["deliveryId"]
     expected_zip_name = f"{delivery_id}.zip"
     if zip_path.name != expected_zip_name:
@@ -1057,33 +1172,8 @@ def _verify_delivery(
         members["LICENSE_VERIFICATION.json"], "internal verification"
     )
     envelope = _parse_json_bytes(members["amphion-license.lic"], "License envelope")
-    try:
-        payload_bytes = base64.b64decode(envelope["payload_b64"], validate=True)
-        signature = base64.b64decode(envelope["sig_b64"], validate=True)
-    except (KeyError, TypeError, ValueError) as error:
-        raise LicenseDeliveryError("License envelope is malformed") from error
-    if envelope.get("alg") != "SHA256withECDSA":
-        raise LicenseDeliveryError("License algorithm is invalid")
-    embedded_keys = _embedded_public_keys(repo)
-    verified = False
-    for trusted_key in sorted(next(iter(embedded_keys.values()))):
-        try:
-            public_key = serialization.load_der_public_key(
-                base64.b64decode(trusted_key, validate=True)
-            )
-            if not isinstance(public_key, ec.EllipticCurvePublicKey) or not isinstance(
-                public_key.curve, ec.SECP256R1
-            ):
-                raise LicenseDeliveryError("SDK License public key must use ECDSA P-256")
-            public_key.verify(signature, payload_bytes, ec.ECDSA(hashes.SHA256()))
-            verified = True
-        except InvalidSignature:
-            continue
-        except (ValueError, TypeError) as error:
-            raise LicenseDeliveryError("License signature verification failed") from error
-    if not verified:
-        raise LicenseDeliveryError("License signature verification failed")
-    claims = _parse_json_bytes(payload_bytes, "License claims")
+    trusted = sorted(next(iter(_embedded_public_keys(repo).values())))
+    claims, payload_bytes = open_signed_grant(envelope, trusted)
     policy = _policy_claims(request["policy"])
     expected_claims = {
         "applicationId": policy["applicationId"],
@@ -1114,7 +1204,8 @@ def _verify_delivery(
             )
         for field in package_policy_fields:
             del expected_claims[field]
-    if set(claims) != set(expected_claims) | {"authorizedDeviceHashes"}:
+    grant_fields = {"deviceGrantMode", "asrOnlyGrant"} if asr_only else set()
+    if set(claims) != set(expected_claims) | {"authorizedDeviceHashes"} | grant_fields:
         raise LicenseDeliveryError("License claims contain unknown or missing fields")
     for field, expected in expected_claims.items():
         if claims.get(field) != expected:
@@ -1125,7 +1216,9 @@ def _verify_delivery(
     if len(raw_hashes) != len(set(raw_hashes)):
         raise LicenseDeliveryError("License contains duplicate authorized device hashes")
     expected_hashes = _expected_authorized_hashes(device_ids)
-    if set(raw_hashes) != expected_hashes or len(raw_hashes) != len(device_ids):
+    if asr_only:
+        _check_mixed_sets(claims, trusted, device_ids, asr_only)
+    elif set(raw_hashes) != expected_hashes or len(raw_hashes) != len(device_ids):
         raise LicenseDeliveryError("License device hashes do not exactly match the SN set")
     unauthorized = hashlib.sha256(
         f"AMPHION-UNAUTHORIZED-CHECK-{DEFAULT_DEVICE_ID_SALT_ID}".encode("utf-8")
@@ -1205,6 +1298,11 @@ def _verify_delivery(
             "tamperedPayloadRejected": "PASS",
         },
     }
+    if asr_only:
+        receipt["featureCounts"] = plan["snSummary"]["featureCounts"]
+        receipt["checks"]["exactDeviceFeaturePartition"] = "PASS"
+        receipt["checks"]["supplementSignature"] = "PASS"
+        receipt["deviceActivation"] = "NOT_TESTED"
     json_path = Path(str(out_prefix) + ".verification.json")
     markdown_path = Path(str(out_prefix) + ".verification.md")
     _write_json(json_path, receipt)

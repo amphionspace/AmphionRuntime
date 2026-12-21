@@ -4,6 +4,19 @@ export class AsrSchedulingConfig {
   qos: string = 'default';
   /** Experimental, zero-based CPU IDs. Empty leaves affinity unchanged. */
   cpuIds: number[] = [];
+  /**
+   * Where the ASR workers may run when cpuIds is empty.
+   *
+   * 'performance-cores' pins them to every CPU but the efficiency cluster, so a
+   * 640 ms chunk does not start on a down-clocked little core: on a Kirin 9020
+   * (Mate class, ORT 1.24.3) the first packet moved 21 ms earlier and the tail
+   * 31-38 ms, with byte-identical text. HarmonyOS hides cpufreq and topology
+   * from applications, so the cluster is taken to be the four lowest-numbered
+   * CPUs whenever eight or more are configured (Kirin 980 and later); with
+   * fewer nothing is pinned. 'manual' never pins. 'auto' lets the integration layer
+   * decide and means 'manual' here. Explicit cpuIds always win.
+   */
+  cpuPolicy: string = 'auto';
   /** Existing ORT default; false trades wake-up latency for less busy waiting. */
   allowSpinning: boolean = true;
   /**
@@ -123,6 +136,10 @@ export function snapshotAsrScheduling(source: AsrSchedulingConfig = new AsrSched
     typeof source.allowSpinning !== 'boolean') {
     throw new Error('invalid ASR scheduling configuration');
   }
+  const cpuPolicy = source.cpuPolicy ?? 'auto';
+  if (cpuPolicy !== 'auto' && cpuPolicy !== 'manual' && cpuPolicy !== 'performance-cores') {
+    throw new Error('ASR cpuPolicy must be auto, manual, or performance-cores');
+  }
   const diarizationEncoder = source.diarizationEncoder ?? 'auto';
   if (diarizationEncoder !== 'cpu' && diarizationEncoder !== 'npu' && diarizationEncoder !== 'auto') {
     throw new Error('ASR diarizationEncoder must be cpu, npu, or auto');
@@ -160,6 +177,7 @@ export function snapshotAsrScheduling(source: AsrSchedulingConfig = new AsrSched
   }
   const copy = new AsrSchedulingConfig();
   copy.qos = source.qos;
+  copy.cpuPolicy = cpuPolicy;
   copy.diarizationQos = diarizationQos;
   copy.allowSpinning = source.allowSpinning;
   copy.diarizationEncoder = diarizationEncoder;
@@ -182,6 +200,7 @@ export function asrCpuProvider(disablePrepack: boolean, source?: AsrSchedulingCo
   let provider = disablePrepack ? 'cpu;DisablePrepacking=1' : 'cpu';
   if (config.qos !== 'default') provider += `;AmphionQos=${config.qos}`;
   if (config.cpuIds.length > 0) provider += `;AmphionCpuIds=${config.cpuIds.join(',')}`;
+  else if (config.cpuPolicy === 'performance-cores') provider += ';AmphionCpuPolicy=performance-cores';
   if (!config.allowSpinning) provider += ';AmphionAllowSpinning=0';
   return provider;
 }

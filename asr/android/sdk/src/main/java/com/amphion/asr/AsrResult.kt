@@ -16,6 +16,8 @@ package com.amphion.asr
  *   否则为 null（开关关闭 / 未注册目标 / 无 ASR 语音证据或 extractor 技术上无法产生 embedding）
  * @property isTargetSpeaker 该段是否判定为目标说话人；与 [speakerScore] 同步，未判定时为 null
  * @property isLast 该 final 是否由手动 stop/finish 产生，用于区分中间 endpoint final 与会话末尾 final
+ * @property textNormalization ITN 来源范围：[AsrTextNormalization.text] 是加标点前的规整文本，
+ *   来源偏移指向 [rawText]；未做 ITN 或无法明确映射时为 null（与鸿蒙 `AsrResult.textNormalization` 同义）
  */
 public data class AsrResult(
     public val text: String,
@@ -27,4 +29,19 @@ public data class AsrResult(
     public val speakerScore: Float? = null,
     public val isTargetSpeaker: Boolean? = null,
     public val isLast: Boolean = false,
+    public val textNormalization: AsrTextNormalization? = null,
+)
+
+/** ITN 的一段来源范围：[rawText 的 sourceBegin, sourceEnd) 规整成 [text 的 textBegin, textEnd)，均为 UTF-16 偏移。 */
+public data class AsrTextNormalizationSpan(
+    public val sourceBegin: Int,
+    public val sourceEnd: Int,
+    public val textBegin: Int,
+    public val textEnd: Int,
+)
+
+/** ITN 规整结果与逐段来源范围；改写单元整体不可再分，未改写的单元逐字对应。 */
+public data class AsrTextNormalization(
+    public val text: String,
+    public val spans: List<AsrTextNormalizationSpan>,
 )

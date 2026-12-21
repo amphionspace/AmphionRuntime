@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "product": "asr",
+  "platform": "android",
+  "version": "0.3.18",
+  "source_commit": "1f2379bb8889e3fe65bed7f0fc7c1b90b5905ed7",
+  "source_commit_scope": "PR #348 HEAD. Includes the grouped-license support merged to main as PR #351 (cherry-picked bf3c53c5 / 8b076310) and the release-doc update 1f2379bb.",
+  "branch": "perf/asr-preview-tail-latency",
+  "published": false,
+  "status": "UNPUBLISHED",
+  "supersedes": "0.3.17 (451d0ff5, not sent; contents included). Earlier 0.3.18 builds at 1cea, 3e3d3b5a and b2979730 were never sent and are superseded by this build; their package bodies were deleted, hashes kept in each stage's SUPERSEDED.txt.",
+  "artifact": "Amphion-Android-ASR-Complete-0.3.18.zip",
+  "size_bytes": 2335452817,
+  "sha256": "a6f079054ebd371a1b788ea9f92057b18c2740401e6c32ff10126e4f1b6ec145",
+  "complete_package": "五目录，126 个条目；unzip -t 通过；docs/build-identity.json 绑定 1f2379bb。",
+  "release_subpackage_sha256": "5caaa6ea5577c91cf53d856d6a4776c1b7d78c26c68270db1e3540a080b0b273",
+  "release_aar_sha256": "645bd757130a5fb7e7d5f5c03980e51e5eaebdc5cfda4c3a0d831a5ccdaf02a7",
+  "release_demo_apk_sha256": "b472bf983045c8edd5e9155508eec7ec6c3fd75b34ea0b0f09eafb55b4b99f20",
+  "diagnostics_aar_sha256": "d492556222f2b051c73919759489bd3b12563edb954193dca07ba40456d950c2",
+  "diagnostics_demo_apk_sha256": "518620e026b55cb87eb0ca5796614c4c14ec1e498194fe464d6bdfe567f8ed47",
+  "grouped_license_code_present": "LicenseVerifier.class in both the release and diagnostics AAR carries dual-base-asr-supplement-v1",
+  "release_zip_e2e": "PASS：静态条目、APK 签名、真机安装与“模型已就绪”（测试机已解锁）。",
+  "independent_demo_source_build": "PASS：只解出完整包 demo-source，Release 重编 112 s，真机安装后显示“模型已就绪”。",
+  "independently_built_apk_sha256_prefix": "03bffcbad8e41bad",
+  "changes": [
+    "占位首字：首个识别文字相对开口中位 653 → 360 ms",
+    "机主尾包：句末声纹滑窗嵌入提前算好并逐位校验复用，同段音频嵌入只算一次；机主组 95 条句末结果与分数逐条相同",
+    "会话末句被语音证据门禁拦下时仍发出空的 isLast：受影响会话结束到末句定稿中位 1984 → 482 ms",
+    "角色分离：ITN 改写句按来源范围对齐后按标点切分（sherpa 补丁 0045 暴露 WeText 对齐）；换人交接句尾短重叠归本说话人",
+    "单文件分组授权：外层 ASR+TTS 设备 + 签名内 asrOnlyGrant 仅 ASR 设备；组内设备要求 TTS 返回 6010"
+  ],
+  "reused_evidence": {
+    "basis": "Runtime code differs from 3e3d3b5a/b2979730 only in license verification (run once at init); recognition, VAD, voiceprint and diarization paths are byte-identical in source and the native JNI is unchanged.",
+    "owner_group": "95/95 finals and voiceprint scores identical to the memo build on the 3e3d3b5a acceptance carrier; end-to-final median 808 ms (the earlier memo-build run measured 716 ms; the rerun was split 13 + 82 after a USB drop)",
+    "issue98": "5/5 rounds assert PASS, finals/similarity/times bit-identical to baseline",
+    "customer_bug_retest": "all PASS except #102 speakerVad=false/true (1 non-owner segment leaked), identical to 0.3.17"
+  },
+  "license_verification": {
+    "device_tests": "BRA-AL00: LicenseAsrOnlyGrantDeviceTest 6/6 + LicensePackagePolicyDeviceTest 7/7; LicenseVerifierTest debug/release(R8) 6/6",
+    "real_grouped_file": "DEL-TEST-OFFLINE-20261215-MIXED-001 with production trust set: before fix ASR-only 10/10 rejected 6007; after fix dual 81/81 ASR+TTS OK, ASR-only 10/10 ASR OK and TTS 6010, unlisted 6007"
+  },
+  "not_run": [
+    "low-end device (EC521S) CPU/thermal and backlog behaviour (merge blocker)",
+    "Diagnostics device install",
+    "runtime disconnected-network/traffic observation",
+    "release/publish/remote archive"
+  ],
+  "unpublished_reason": "仅完成组包、静态校验、真机冒烟、包内源码独立构建与上述回归；低端机未测（合入阻断项）；未对外发布或归档。",
+  "baseline": "客户实际收货的最近仓库凭据为 0.3.12；0.3.14～0.3.17 为未发出的候选，内容随本版一并交付。",
+  "evidence_base": "同版本/构建提交标准暂存目录的 acceptance/ 与 scratch/；流程日志 ~/amphion-evidence/20261215-release/progress4.log；授权证据 ~/amphion-evidence/20261215-license。"
+}

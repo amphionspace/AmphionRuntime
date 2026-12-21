@@ -1,4 +1,5 @@
 import { ResultAudioTimeline } from './ResultAudioTimeline';
+import { PartialPreview } from './PartialPreview';
 import { asrCpuProvider, snapshotAsrScheduling } from './AsrSchedulingConfig';
 import {
   OfflinePunctuation,
@@ -74,8 +75,10 @@ import {
   SpeakerTurnSplit,
   shouldRejectSpeakerVadFinal,
   speakerFinalGateScore,
+  speakerFinishSliceGateScore,
   speakerStreamingConfirmCounts
 } from './SpeakerTurnFinalizer';
+import { speechAlignedTail } from './SpeakerTailWindow';
 import { selectSpeakerScoreSamples, speakerScoreSelectionDiagnostic } from './SpeakerScoreFallback';
 import { SessionCallbackGate } from './SessionCallbackGate';
 import { SessionReentryQueue } from './SessionReentryQueue';
@@ -155,6 +158,8 @@ const FINAL_TAIL_SINGLE_DECODE_MIN_PADDING_MS: number = 320;
 // Fresh Speaker VAD replay streams need more right context than the live stream. Device and offline
 // cut-point differentials show the police model preserves the fixed-tail tokens from 800 ms onward.
 const SPEAKER_FINAL_TAIL_MIN_PADDING_MS: number = 800;
+// 收尾离场切片长度（与安卓 FINISH_DEPARTURE_SLICE_MS 相同）：0.8 s 漏判更少，但机主对照误判 1% → 4%。
+const FINISH_DEPARTURE_SLICE_MS: number = 1200;
 const SPEAKER_TURN_SEGMENTATION_MODEL: string = 'pyannote-segmentation-3.0.onnx';
 
 // Unresolved reasons that mean "the boundary could not be placed", as opposed to "this is not a
@@ -1510,6 +1515,8 @@ export class AsrSession {
   private engineReadyMs: number = -1;
   private stoppedNotified: boolean = false;
   private stopNotificationPending: boolean = false;
+  /** 首字预览；未启用 VAD 或会话关闭预览时为 undefined。见 PartialPreview。 */
+  private partialPreview: PartialPreview | undefined = undefined;
   private pendingSpeakerFinals: PendingSpeakerFinal[] = [];
   private sessionConfig: SessionConfig;
   private runtimeLease: RuntimeSessionLease;
@@ -1554,6 +1561,11 @@ export class AsrSession {
     try {
       if (config.vad) {
         this.vad = this.createVad();
+        if (sessionConfig.partialPreview !== false) {
+          this.partialPreview = new PartialPreview(recognizer, ASR_SAMPLE_RATE_HZ, sessionId,
+            (token: number, text: string): void => this.publishPreview(token, text),
+            (): void => this.onPreviewSettled());
+        }
       }
       if (this.speakerVadEnabled) this.ensureSpeakerTurnSegmenterLoad();
       // Per session, not per load: a resident engine skips createEngine entirely,
@@ -1723,6 +1735,14 @@ export class AsrSession {
 
   private stopNow(): void {
     if (this.isInputTerminated()) return;
+    this.partialPreview?.stop();
+    if ((this.partialPreview?.pending() ?? 0) > 0) {
+      // 同步路径不能等待预览落定：改走串行的异步收尾，由 stopNowAsync 先等预览 stream 关闭。
+      this.schedulePublicOperation(async (): Promise<void> => {
+        await this.stopNowAsync();
+      });
+      return;
+    }
     this.streamCallDepth += 1;
     try {
       this.agcIngress.flush((frame: ProcessedAudioFrame): void => {
@@ -1754,6 +1774,11 @@ export class AsrSession {
   }
 
   private async stopNowAsync(): Promise<void> {
+    if (this.isInputTerminated()) return;
+    this.partialPreview?.stop();
+    // 预览临时 stream 若仍在解码，先等它关闭：鼎桥层收到 isLast 即发 complete，complete 时
+    // 不得残留本会话的原生 stream（压测 native stream ownership 门禁）。
+    await this.partialPreview?.settle();
     if (this.isInputTerminated()) return;
     this.streamCallDepth += 1;
     try {
@@ -1793,15 +1818,51 @@ export class AsrSession {
   private commitSpeakerTurnAtFinish(): boolean {
     const finalizer = this.svTurnFinalizer;
     if (!this.speakerVadEnabled || finalizer === undefined) return false;
+    const config = this.effectiveSpeakerVad();
+    const tail = config === undefined ? undefined : this.finishSliceTail(finalizer);
+    if (config !== undefined && tail !== undefined) {
+      const startedMs = Date.now();
+      // 切片分只用于收尾离场判定，不覆盖流式最后一窗的分数（拒识回调上报用的是它）。
+      const lastWindowScore = this.lastSpeakerVadScore;
+      const score = this.scoreSamples(tail);
+      this.lastSpeakerVadScore = lastWindowScore;
+      this.observeFinishSliceScore(finalizer, config, score, startedMs);
+    }
     const finishRecovery = finalizer.hasPendingFinishDeparture();
     const finishDiarization = finalizer.hasFinishDiarizationCandidate();
     if (!finalizer.hasPendingDeparture() && !finishRecovery && !finishDiarization) {
       this.discardPreparedSpeakerTurnPrefix();
       return false;
     }
-    const committed = this.commitCleanSpeakerTurn(true, false, finishRecovery || finishDiarization);
+    const committed = this.commitCleanSpeakerTurn(true, false, finishRecovery || finishDiarization, true);
     if (!committed) this.discardPreparedSpeakerTurnPrefix();
     return committed;
+  }
+
+  /**
+   * 收尾切片检查（与安卓 maybeCommitFinishDeparture 同一规则）的输入：机主已确认、流式没判出离场时，
+   * 取最后一段语音的 1.2 s。旁人只接 1~2 s 时流式窗口被机主尾音稀释，凑不出两跳低分，整句会按机主
+   * 发布（0.3.36 真机：机主说完旁人紧接短句 60 段漏进 9 段）。不满足条件时返回 undefined，不判。
+   */
+  private finishSliceTail(finalizer: SpeakerTurnFinalizer): Float32Array | undefined {
+    if (!finalizer.isTargetConfirmed() || finalizer.hasPendingDeparture()) return undefined;
+    const sliceSamples = Math.round(ASR_SAMPLE_RATE_HZ * FINISH_DEPARTURE_SLICE_MS / 1000);
+    if (finalizer.sampleCount() < sliceSamples) return undefined;
+    const frameSamples = Math.max(1, Math.round(ASR_SAMPLE_RATE_HZ / 50));
+    return speechAlignedTail(
+      this.speakerPcmBuffers.speakerVadTail(sliceSamples * 3), sliceSamples, frameSamples);
+  }
+
+  /** 切片分低于收尾门限即记为离场，随后由收尾提交按收尾语义定位切点、定不出再退保守前缀。 */
+  private observeFinishSliceScore(finalizer: SpeakerTurnFinalizer, config: SpeakerVadConfig,
+    score: number | undefined, startedMs: number): void {
+    if (score === undefined) return;
+    const gate = speakerFinishSliceGateScore(config.threshold, finalizer.lowestTargetScore());
+    const departed = finalizer.observeFinishSlice(score, gate);
+    if (departed) this.syncSpeakerTurnState(finalizer);
+    Logger.metric(`kind=SPEAKER_VAD sessionId=${this.sessionId} speaker_vad ` +
+      `state=${departed ? 'finish_departure' : 'finish_target'} score=${score.toFixed(3)} ` +
+      `threshold=${gate.toFixed(2)} inferMs=${Date.now() - startedMs}`);
   }
 
   /**
@@ -1826,14 +1887,27 @@ export class AsrSession {
     if (!this.speakerVadEnabled) return false;
     const finalizer = this.svTurnFinalizer;
     if (finalizer === undefined) return false;
+    const config = this.effectiveSpeakerVad();
+    const tail = config === undefined ? undefined : this.finishSliceTail(finalizer);
+    if (config !== undefined && tail !== undefined) {
+      const generation = this.speakerInferenceLane.generation();
+      const startedMs = Date.now();
+      const score = await this.scoreSamplesAsync(tail);
+      if (this.callbackGate.isClosed()) return true;
+      if (this.speakerInferenceLane.isCurrent(generation) && this.svTurnFinalizer === finalizer) {
+        this.observeFinishSliceScore(finalizer, config, score, startedMs);
+      }
+    }
     const finishRecovery = finalizer.hasPendingFinishDeparture();
     const finishDiarization = finalizer.hasFinishDiarizationCandidate();
     if (!finalizer.hasPendingDeparture() && !finishRecovery && !finishDiarization) {
       this.discardPreparedSpeakerTurnPrefix();
       return false;
     }
+    // 收尾不会再有音频：按收尾语义解析（不再等晚到强提示的右侧上下文），与安卓 containFinishDeparture 一致；
+    // 否则只能退回保守前缀，把机主句尾 0.5~0.9 s 和旁人的话一起拒掉。
     const committed = await this.commitCleanSpeakerTurnAsync(
-      true, false, finishRecovery || finishDiarization);
+      true, false, finishRecovery || finishDiarization, true);
     // 没切分（fail-open / fail-closed / 配置已重置）就不会再用这条前缀流：收尾前关掉，别留到 close()。
     if (!committed && !this.callbackGate.isClosed()) this.discardPreparedSpeakerTurnPrefix();
     return committed;
@@ -2011,6 +2085,7 @@ export class AsrSession {
   isClosed(): boolean { return this.callbackGate.isClosed(); }
   close(): void {
     if (!this.callbackGate.close()) return;
+    this.partialPreview?.stop();
     this.speakerInferenceLane.invalidate();
     this.svDeferredQuietEnd = undefined;
     this.svInferenceLoopActive = false;
@@ -2230,6 +2305,8 @@ export class AsrSession {
       }
       return;
     }
+    // 正式 stream 已出字：本会话的首字已有，预览到此为止，之后只发正式 partial。
+    if (!isFinal && r.text.length > 0) this.partialPreview?.finishForSession();
     if (isFinal) {
       this.dispatchFinal(false, decodeDurationMs, isLastFinal);
       if (!this.callbackGate.isClosed()) this.finishUtterance(restartAfterFinal);
@@ -2251,7 +2328,9 @@ export class AsrSession {
 
   private dispatchFinal(endpointTriggered: boolean, decodeDurationMs: number,
     isLast: boolean = false, audioEndSample: number = this.publicSamplesFed): boolean {
+    this.partialPreview?.stop();
     const native = this.recognizer.getResult(this.stream);
+    if (native.text.length > 0) this.partialPreview?.finishForSession();
     this.rememberSpeculativeTimestamps(native.timestamps);
     // Once vadBegin has conclusively expired without speech, inputFinished() may still expose a
     // speculative decoder token from the bounded non-speech prefix. It cannot retroactively turn
@@ -2324,19 +2403,31 @@ export class AsrSession {
         !this.effectiveSpeechBuffer.hasVadSpeechEvidence()) {
         this.speakerPcmBuffers.clearAll();
       }
-      return hasEvidence;
+      if (!isLast) return hasEvidence;
+      // 末条被门禁拦下时仍以空文本收尾，保证每个正常会话恰好一次 isLast；
+      // 否则鼎桥层收不到末条，只能等 STOP_FALLBACK_DELAY_MS 兜底补发。
+      result.rawText = '';
+      result.text = '';
+      result.tokens = [];
+      result.timestamps = [];
+      result.tokenConfidences = [];
+      result.textNormalization = undefined;
+      result.speakerScore = undefined;
+      result.isTargetSpeaker = undefined;
     }
+    // 被拦下的末条已清空文本，不再拿这句的音频打声纹分。
+    const scoreEvidence = boundary.publish && hasEvidence;
     const targetConfig = this.config.targetSpeaker;
     const minSpeakerSamples = targetConfig === undefined ? Number.MAX_SAFE_INTEGER :
       Math.round(targetConfig.minSegSec * ASR_SAMPLE_RATE_HZ);
     const utteranceSamples = this.targetSpeakerEnabled ?
       this.finalSpeakerScoreSamples() : new Float32Array(0);
     const scoreSelection =
-      selectSpeakerScoreSamples(boundary.samples, utteranceSamples, minSpeakerSamples, hasEvidence);
+      selectSpeakerScoreSamples(boundary.samples, utteranceSamples, minSpeakerSamples, scoreEvidence);
     if (this.targetSpeakerEnabled) {
       Logger.d(`session ${this.sessionId} ` + speakerScoreSelectionDiagnostic(
         scoreSelection, boundary.samples.length, utteranceSamples.length,
-        minSpeakerSamples, ASR_SAMPLE_RATE_HZ, hasEvidence));
+        minSpeakerSamples, ASR_SAMPLE_RATE_HZ, scoreEvidence));
     }
     if (scoreSelection.source === 'utterance') {
       if (!this.callbackGate.invoke((): void => {
@@ -2365,7 +2456,7 @@ export class AsrSession {
       this.svTargetConfirmed,
       this.svBestTargetScore,
       this.lastSpeakerVadScore,
-      hasEvidence);
+      scoreEvidence);
     this.utteranceStartMs = Date.now();
     this.pcmBytesAccepted = 0;
     this.firstPcmMs = -1;
@@ -2561,6 +2652,7 @@ export class AsrSession {
     if (this.callbackGate.isClosed() ||
       (!replay && this.initialSilenceTracker.hasTimedOut())) return;
     if (!replay) this.publicSamplesFed += rawSamples.length;
+    if (!replay) this.partialPreview?.observe(processedSamples);
     if (!replay) this.initialSilenceTracker.observeAcousticSamples(rawSamples);
     // 发布门禁（resolveFinal）要靠这里的窗证据判断"非空文本有没有独立于识别器的语音支撑"，
     // 与是否开机主识别无关：只在声纹开启时喂音频，会让普通转写场景的门禁因 processedWindows=0
@@ -2624,6 +2716,7 @@ export class AsrSession {
       this.vadSpeechActive = true;
       this.trailingSilenceMs = 0;
       this.vadEndpointRecheckSample = 0;
+      if (!replay && notifySpeechBegin && this.lastPartialText.length === 0) this.partialPreview?.start();
       if (!replay && notifySpeechBegin && !this.callbackGate.invoke((): void => {
         this.callback.onSpeechBegin?.();
       })) return;
@@ -2699,6 +2792,7 @@ export class AsrSession {
       }
     }
     if (!replay) this.publicSamplesFed += rawSamples.length;
+    if (!replay) this.partialPreview?.observe(processedSamples);
     if (!replay) this.initialSilenceTracker.observeAcousticSamples(rawSamples);
     // 发布门禁（resolveFinal）要靠这里的窗证据判断"非空文本有没有独立于识别器的语音支撑"，
     // 与是否开机主识别无关：只在声纹开启时喂音频，会让普通转写场景的门禁因 processedWindows=0
@@ -2736,7 +2830,10 @@ export class AsrSession {
     const resetGenerationBefore = this.recognizerResetGeneration;
     await this.feedRecognizerAsync(processedSamples, false);
     if (this.callbackGate.isClosed()) return;
-    if (speakerInferenceNeedsAsrEvidence && !this.initialSilenceTracker.isArmed()) {
+    if (speakerInferenceNeedsAsrEvidence) {
+      // vadBegin 未解除的片等解码后才入队；仍未解除的静音跳在 enqueue 里按 quiet pre-target 延后、不跑 ONNX。
+      // 但时钟必须走过每一片：finalizer 与 speakerPcmBuffers 已收下这段 PCM，少走一片，之后每个窗的 endSample
+      // 都比真实位置早，离场时安全前缀被缩短同样长度（客户 P6：vadBegin=5000 时只剩 0.5 s，机主句被整句拒掉）。
       this.enqueueSpeakerVadInference(rawSamples.length);
     }
     if (this.recognizerResetGeneration !== resetGenerationBefore) {
@@ -2821,6 +2918,7 @@ export class AsrSession {
       this.vadSpeechActive = true;
       this.trailingSilenceMs = 0;
       this.vadEndpointRecheckSample = 0;
+      if (!replay && notifySpeechBegin && this.lastPartialText.length === 0) this.partialPreview?.start();
       if (!replay && notifySpeechBegin && !this.callbackGate.invoke((): void => {
         this.callback.onSpeechBegin?.();
       })) return advance;
@@ -3114,6 +3212,7 @@ export class AsrSession {
   // encoder cache can keep later real speech tokenless. Rule3 continuation uses the dedicated
   // native checkpoint above and never enters this generic reset path.
   private finishUtterance(restart: boolean, reason: string = 'final'): void {
+    this.partialPreview?.stop();
     if (!restart) {
       if (!this.callbackGate.isClosed()) this.recognizer.reset(this.stream);
       this.streamStartSample = this.publicSamplesFed;
@@ -3969,12 +4068,12 @@ export class AsrSession {
    * a known contaminated result is never used as an error fallback.
    */
   private commitCleanSpeakerTurn(isLast: boolean, endpointTriggered: boolean,
-    finishTriggered: boolean = false): boolean {
+    finishTriggered: boolean = false, atFinish: boolean = false): boolean {
     const config = this.effectiveSpeakerVad();
     const finalizer = this.svTurnFinalizer;
     if (config === undefined || finalizer === undefined) return false;
     let split = this.svPendingSplit ??
-      this.resolveSpeakerTurnSplit(finalizer, config, finishTriggered);
+      this.resolveSpeakerTurnSplit(finalizer, config, finishTriggered, atFinish);
     this.svPendingSplit = undefined;
     if (split === undefined) {
       const unresolvedReason = finalizer.lastResolutionReason();
@@ -4011,7 +4110,12 @@ export class AsrSession {
       const preparedSamples = this.svPreparedPrefixSamples <= split.cutSample ?
         this.svPreparedPrefixSamples : 0;
       const preparedDecodeMs = preparedSamples > 0 ? this.svPreparedPrefixDecodeMs : 0;
-      if (preparedSamples > 0) prefixStream = this.svPreparedPrefixStream;
+      if (preparedSamples > 0) {
+        prefixStream = this.svPreparedPrefixStream;
+      } else if (this.svPreparedPrefixTask === undefined) {
+        // 预解码前缀长于切点时整条作废：当场关掉，不留到会话结束才被回收（P6 收尾残留原生流）。
+        this.svPreparedPrefixStream?.close();
+      }
       if (prefixStream === undefined) prefixStream = this.recognizer.createStream();
       const activePrefixStream: OnlineStream = prefixStream;
       this.svPreparedPrefixStream = undefined;
@@ -4031,7 +4135,9 @@ export class AsrSession {
       while (this.recognizer.isReady(prefixStream)) this.recognizer.decode(prefixStream);
       const clean = this.recognizer.getResult(prefixStream);
       if (clean.text.length === 0 && clean.tokens.length === 0) {
-        throw new Error('clean prefix re-decode produced no ASR evidence');
+        this.fallBackFromEmptyCleanPrefix(prefixStream, speculativeStream, speculativeStreamStartSample, split);
+        prefixStream = undefined;
+        return false;
       }
 
       this.speakerPcmBuffers.clearAll();
@@ -4111,7 +4217,7 @@ export class AsrSession {
   }
 
   private async commitCleanSpeakerTurnAsync(isLast: boolean, endpointTriggered: boolean,
-    finishTriggered: boolean = false): Promise<boolean> {
+    finishTriggered: boolean = false, atFinish: boolean = false): Promise<boolean> {
     const config = this.effectiveSpeakerVad();
     const finalizer = this.svTurnFinalizer;
     if (config === undefined || finalizer === undefined) return false;
@@ -4120,7 +4226,7 @@ export class AsrSession {
     let split = this.svPendingSplit;
     if (split === undefined) {
       split = await this.resolveSpeakerTurnSplitAsync(
-        finalizer, config, finishTriggered, isCurrent);
+        finalizer, config, finishTriggered, isCurrent, atFinish);
       if (this.callbackGate.isClosed()) return true;
       // setSpeakerVadEnabled() is a supported live reset. Its generation change discards this old
       // decision; the caller falls back to the current configuration instead of killing the session.
@@ -4170,7 +4276,13 @@ export class AsrSession {
       const preparedSamples = this.svPreparedPrefixSamples <= split.cutSample ?
         this.svPreparedPrefixSamples : 0;
       const preparedDecodeMs = preparedSamples > 0 ? this.svPreparedPrefixDecodeMs : 0;
-      if (preparedSamples > 0) prefixStream = this.svPreparedPrefixStream;
+      if (preparedSamples > 0) {
+        prefixStream = this.svPreparedPrefixStream;
+      } else {
+        // 预解码前缀长于切点时整条作废；上面已冻结扩展并等完其上全部任务，当场关掉，
+        // 不留到会话结束才被回收（P6 收尾残留原生流）。
+        this.svPreparedPrefixStream?.close();
+      }
       if (prefixStream === undefined) prefixStream = this.recognizer.createStream();
       const activePrefixStream: OnlineStream = prefixStream;
       this.svPreparedPrefixStream = undefined;
@@ -4212,13 +4324,16 @@ export class AsrSession {
         this.streamStartSample = speculativeStreamStartSample;
         return false;
       }
+      const clean = this.recognizer.getResult(prefixStream);
+      if (clean.text.length === 0 && clean.tokens.length === 0) {
+        // 判空在写入前缀分数之前：回退后整句按推测结果重新打分，不能沿用只属于前缀的分数。
+        this.fallBackFromEmptyCleanPrefix(prefixStream, speculativeStream, speculativeStreamStartSample, split);
+        prefixStream = undefined;
+        return false;
+      }
       if (!this.svSpeakerScorePrepared) {
         this.svCleanPrefixSpeakerScore = cleanPrefixScore;
         this.svSpeakerScorePrepared = true;
-      }
-      const clean = this.recognizer.getResult(prefixStream);
-      if (clean.text.length === 0 && clean.tokens.length === 0) {
-        throw new Error('clean prefix re-decode produced no ASR evidence');
       }
 
       this.speakerPcmBuffers.clearAll();
@@ -4290,6 +4405,24 @@ export class AsrSession {
     }
   }
 
+  /**
+   * 前缀重解码没有任何 text/token（实测保守前缀只有 0.5 s 且落在无字处）：不切分、不报错，
+   * 退回推测结果，由调用方按正常端点/收尾路径走同一套机主门控，非机主段仍会被相似度拒绝。
+   * 与安卓 clean-prefix-empty-fallback 相同；此前这里抛 DECODE_FAILED 并关闭整个会话。
+   */
+  private fallBackFromEmptyCleanPrefix(prefixStream: OnlineStream, speculativeStream: OnlineStream,
+    speculativeStreamStartSample: number, split: SpeakerTurnSplit): void {
+    prefixStream.close();
+    this.stream = speculativeStream;
+    this.streamStartSample = speculativeStreamStartSample;
+    Logger.metric(`kind=SPEAKER_TURN sessionId=${this.sessionId} decision=clean-prefix-empty-fallback ` +
+      `cutSample=${split.cutSample}`);
+    const message = `speaker turn clean prefix had no ASR evidence (cutSample=${split.cutSample}); keeping speculative final`;
+    this.callbackGate.invoke((): void => {
+      this.callback.onDebug?.(message);
+    });
+  }
+
   private resolveSpeakerTurnContainment(finalizer: SpeakerTurnFinalizer,
     unresolvedReason: string): SpeakerTurnSplit | undefined {
     if (!this.canContainSpeakerTurn(unresolvedReason)) return undefined;
@@ -4321,13 +4454,14 @@ export class AsrSession {
   }
 
   private resolveSpeakerTurnSplit(finalizer: SpeakerTurnFinalizer,
-    config: SpeakerVadConfig, finishTriggered: boolean = false): SpeakerTurnSplit | undefined {
+    config: SpeakerVadConfig, finishTriggered: boolean = false,
+    atFinish: boolean = false): SpeakerTurnSplit | undefined {
     if (!isSpeakerTurnSegmentationModelLoaded()) {
       if (!this.speakerTurnSegmenterUnavailable) {
         finalizer.deferResolution('diarizer-loading');
         return undefined;
       }
-      return this.resolveSpeakerTurnAcoustic(finalizer, config, [], 'unavailable');
+      return this.resolveSpeakerTurnAcoustic(finalizer, config, [], 'unavailable', atFinish);
     }
     const diarizationStartMs = Date.now();
     const segments = processSpeakerTurnSegmentation(finalizer.samples());
@@ -4371,7 +4505,7 @@ export class AsrSession {
     const boundaryHints = resolvedSegments.slice(1).map(
       (segment: SpeakerTurnSegment): number => segment.startSample);
     const acousticSplit = this.resolveSpeakerTurnAcoustic(
-      finalizer, config, boundaryHints, diarizationReason);
+      finalizer, config, boundaryHints, diarizationReason, atFinish);
     if (acousticSplit !== undefined) return acousticSplit;
     // Preserve the independently confirmed target -> other classification while the acoustic
     // resolver waits for right-side context. Otherwise the timeout/finish path would see only
@@ -4385,7 +4519,8 @@ export class AsrSession {
   }
 
   private resolveSpeakerTurnAcoustic(finalizer: SpeakerTurnFinalizer,
-    config: SpeakerVadConfig, boundaryHints: number[], diarizationReason: string): SpeakerTurnSplit | undefined {
+    config: SpeakerVadConfig, boundaryHints: number[], diarizationReason: string,
+    atFinish: boolean = false): SpeakerTurnSplit | undefined {
     const fallbackStartMs = Date.now();
     const speculative = this.recognizer.getResult(this.stream);
     // 边界校验用实测下沿（未确认门限）而不是调用方阈值：非机主窗口可能擦着阈值过线，
@@ -4395,7 +4530,7 @@ export class AsrSession {
       (samples: Float32Array, _start: number, _end: number): number | undefined => {
         if (samples.length === 0) return undefined;
         return this.scoreSamples(samples);
-      }, boundaryHints);
+      }, boundaryHints, atFinish);
     Logger.metric(`kind=SPEAKER_TURN sessionId=${this.sessionId} resolver=acoustic-fallback ` +
       `inferMs=${Date.now() - fallbackStartMs} ` +
       `decision=${fallback === undefined ? 'ambiguous' : 'split'} ` +
@@ -4555,14 +4690,15 @@ export class AsrSession {
 
   private async resolveSpeakerTurnSplitAsync(finalizer: SpeakerTurnFinalizer,
     config: SpeakerVadConfig, finishTriggered: boolean = false,
-    isCurrent: () => boolean = (): boolean => true): Promise<SpeakerTurnSplit | undefined> {
+    isCurrent: () => boolean = (): boolean => true,
+    atFinish: boolean = false): Promise<SpeakerTurnSplit | undefined> {
     if (!isSpeakerTurnSegmentationModelLoaded()) {
       if (!this.speakerTurnSegmenterUnavailable) {
         finalizer.deferResolution('diarizer-loading');
         return undefined;
       }
       return this.resolveSpeakerTurnAcousticAsync(
-        finalizer, config, [], 'unavailable', isCurrent);
+        finalizer, config, [], 'unavailable', isCurrent, atFinish);
     }
     const diarizationStartMs = Date.now();
     const segments = await processSpeakerTurnSegmentationAsync(finalizer.samples());
@@ -4598,7 +4734,7 @@ export class AsrSession {
     const boundaryHints = resolvedSegments.slice(1).map(
       (segment: SpeakerTurnSegment): number => segment.startSample);
     const acousticSplit = await this.resolveSpeakerTurnAcousticAsync(
-      finalizer, config, boundaryHints, diarizationReason, isCurrent);
+      finalizer, config, boundaryHints, diarizationReason, isCurrent, atFinish);
     if (!isCurrent()) return undefined;
     if (acousticSplit !== undefined) return acousticSplit;
     if (diarizationReason.startsWith('diarization-boundary-after-score-transition:')) {
@@ -4612,14 +4748,15 @@ export class AsrSession {
   private async resolveSpeakerTurnAcousticAsync(finalizer: SpeakerTurnFinalizer,
     config: SpeakerVadConfig, boundaryHints: number[],
     diarizationReason: string,
-    isCurrent: () => boolean = (): boolean => true): Promise<SpeakerTurnSplit | undefined> {
+    isCurrent: () => boolean = (): boolean => true,
+    atFinish: boolean = false): Promise<SpeakerTurnSplit | undefined> {
     const fallbackStartMs = Date.now();
     const speculativeTimestamps = this.speculativeTimestampsSnapshot.slice();
     const fallback = await this.resolveWithAsyncSpeakerScores(
       (score: (samples: Float32Array) => number | undefined): SpeakerTurnSplit | undefined =>
         finalizer.resolve(speculativeTimestamps, config.threshold,
           (samples: Float32Array, _start: number, _end: number): number | undefined =>
-          score(samples), boundaryHints), isCurrent,
+          score(samples), boundaryHints, atFinish), isCurrent,
       (): void => { this.extendSpeakerTurnPrefixPreparationAsync(finalizer); });
     if (!isCurrent()) return undefined;
     Logger.metric(`kind=SPEAKER_TURN sessionId=${this.sessionId} resolver=acoustic-fallback-async ` +
@@ -4657,9 +4794,35 @@ export class AsrSession {
     return this.callbackGate.isClosed() || this.stoppedNotified || this.stopNotificationPending;
   }
 
+  /** 复核预览仍属于当前句、会话未收尾且正式 stream 尚未出字，才作为 partial 发布。 */
+  private publishPreview(token: number, text: string): void {
+    const preview = this.partialPreview;
+    if (preview === undefined || this.isInputTerminated() || !preview.isCurrent(token) ||
+      this.lastPartialText.length > 0) return;
+    preview.finishForSession();
+    Logger.metric(`kind=PREVIEW action=publish sessionId=${this.sessionId} chars=${text.length}`);
+    const result = new AsrResult();
+    result.text = text;
+    if (this.firstPartialLatencyMs < 0 && this.firstPcmMs >= 0) {
+      this.firstPartialLatencyMs = Date.now() - this.firstPcmMs;
+    }
+    if (!this.callbackGate.invoke((): void => { this.callback.onPartial?.(result.text); })) return;
+    this.callbackGate.invoke((): void => { this.callback.onPartialResult?.(result); });
+  }
+
+  private onPreviewSettled(): void {
+    if (this.stopNotificationPending && !this.callbackGate.isClosed() &&
+      this.pendingSpeakerFinals.length === 0) {
+      this.stopNotificationPending = false;
+      this.notifyStopped();
+    }
+    this.releaseStreamIfClosed();
+  }
+
   private notifyStopped(): void {
     if (this.stoppedNotified) return;
-    if (this.pendingSpeakerFinals.length > 0) {
+    // 预览解码仍在用 recognizer 上的一条临时 stream：落定后再通知停止，complete 时 liveStreams 才归零。
+    if (this.pendingSpeakerFinals.length > 0 || (this.partialPreview?.pending() ?? 0) > 0) {
       this.stopNotificationPending = true;
       return;
     }
@@ -4670,6 +4833,7 @@ export class AsrSession {
   private releaseStreamIfClosed(): void {
     if (!this.callbackGate.isClosed() || this.streamCallDepth > 0 ||
       this.speakerInferenceLane.pending() > 0 || this.svPrefixPreparationPending > 0 ||
+      (this.partialPreview?.pending() ?? 0) > 0 ||
       this.svSpeculativeScorePending > 0 || this.streamReleased) return;
     if (!this.runtimeLease.releaseAfterClose((): void => {
       this.stream.close();

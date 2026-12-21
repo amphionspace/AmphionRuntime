@@ -155,6 +155,46 @@ assert.equal(other.svTargetConfirmed, false);
 assert.equal(other.decoded, 0, 'no non-owner prefix survives the rejection');
 """)
 
+    def test_armed_vad_begin_keeps_speaker_windows_on_the_pcm_timeline(self):
+        """客户 P6（12-16）：vadBegin 未解除的片推迟到解码后入队，但 Speaker VAD 时钟必须照走。
+
+        时钟少走开口前的静音，之后每个窗的 endSample 都比真实位置早，离场时安全前缀被缩短。同一输入设不设
+        vadBegin，打分窗口、拒绝位置与确认状态必须一致；等待期的静音跳仍不得跑 embedding。
+        """
+        self.run_unconfirmed_hops("""
+async function run(armed, size, scores, speechEnd) {
+  const s = new Session(0, scores);
+  const tracker = { armed, isArmed() { return this.armed; }, hasTimedOut: () => false,
+                    observeAcousticSamples() {} };
+  s.initialSilenceTracker = tracker;
+  // VAD 确认开口即永久解除 vadBegin（InitialSilenceTracker.observeVad）。
+  s.advanceVadGateAsync = async function () {
+    this.vadSpeechActive ||= this.detected;
+    if (this.detected) tracker.armed = false;
+    return { vadEndpoint: false };
+  };
+  await s.feedUntil(19200, false, size);
+  const quietScored = [...s.scored];
+  await s.feedUntil(speechEnd, true, size);
+  return { quietScored, scored: s.scored, rejected: s.rejected, confirmed: s.svTargetConfirmed,
+           clock: s.svScoreScheduler.totalSamples(), fed: s.publicSamplesFed };
+}
+// 1.2 s 开口前静音之后是机主（确认）或旁人（两低拒绝）。分数按窗口真实终点登记，错位的窗会直接断言失败。
+const owner = new Map([[24000, 0.02613], [32000, 0.547], [40000, 0.61]]);
+const other = new Map([[24000, 0.15064], [32000, 0.07536]]);
+for (const [scores, end, expected] of [[owner, 40000, [24000, 32000, 40000]], [other, 32000, [24000, 32000]]]) {
+  for (const size of [320, 3101, 32000]) {
+    const plain = await run(false, size, scores, end);
+    assert.deepEqual(plain.scored, expected);
+    const armed = await run(true, size, scores, end);
+    assert.deepEqual(armed.quietScored, [], 'vadBegin 等待期的静音跳不得跑 embedding');
+    // 旁人被拒后换句会重置时钟，只有未重置的机主句能直接核对时钟与已喂样本。
+    if (scores === owner) assert.equal(armed.clock, armed.fed, 'Speaker VAD 时钟必须走过 vadBegin 等待期的每个样本');
+    assert.deepEqual(armed, plain);
+  }
+}
+""")
+
     def test_deferred_quiet_high_cannot_confirm_a_following_non_owner(self):
         self.run_unconfirmed_hops("""
 // Counterfactual high score on the same kind of evidence-free window, not an AF-709 model score.

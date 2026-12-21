@@ -95,13 +95,18 @@ bash asr/tools/04_build_harmony_so.sh
 bash asr/tools/05_package_har_libs.sh
 ```
 
-`04_build_harmony_so.sh` 会从固定提交重建 ONNX Runtime 1.16.3，应用
-`third_party/patches/onnxruntime-amphion/` 中的 OHOS 补丁和工作线程等待修复。
+`04_build_harmony_so.sh` 会先从固定提交重建 ONNX Runtime 1.24.3，应用
+`third_party/patches/onnxruntime-amphion/` 中的 OHOS 补丁和工作线程等待修复，
+再让 sherpa C API 对着这份 ORT 的头文件和库编译（sherpa 补丁 `0041`），脚本最后核对
+C API 导入的 `OrtGetApiBase@VERS_*` 与运行库导出版本一致。1.24.3 相对 1.16.3 在 Kirin 9020
+上把 ASR 编码中位耗时从约 117 ms 降到约 98 ms，166 条真人 PTT 字错率持平略好。
 它保留原有公开 spinning 开关和算子计算分工，缩短没有任务时的空转等待，
 并在等待并行任务完成时使用条件通知。完成标志与通知由同一互斥锁保护，
 调用方必须等最后一个通知者退出后才能复用或释放状态。
-源码、Eigen 和主机 protoc 均固定版本；构建参数见 `harmony_onnxruntime_flags.cmake`。
-首次构建需要下载依赖，后续使用 `third_party/.derived/` 下的构建目录。
+源码取固定提交的 GitHub 归档并核对其内嵌提交号，其余依赖（含 Eigen、主机 protoc）按 1.24.3
+自带 `cmake/deps.txt` 下载并核对 sha1；构建参数见 `harmony_onnxruntime_flags.cmake`。
+首次构建需要下载依赖，GitHub 访问慢时可设 `AMPHION_GITHUB_MIRROR`（下载地址前缀，校验不变），
+后续使用 `third_party/.derived/` 下的构建目录。
 输出旁的 `libonnxruntime.provenance.json` 记录源码、补丁、编译器和库哈希；
 HAP/HAR 仍须通过原有构建身份与真机门禁。
 
@@ -119,7 +124,7 @@ asr/harmony/sdk/src/main/cpp/libs/arm64-v8a/
 third_party/.derived/sherpa-onnx/harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/libs/arm64-v8a/
 ```
 
-`05_package_har_libs.sh` 会把派生树 `install/lib` 里的 `libsherpa-onnx-c-api.so` 和 `libonnxruntime.so` 一起拷进上面两个目录。派生树 `install/lib` 的 ONNX Runtime 是上游预编译版（12.9 MB），不是本仓自编的 1.16.3（13.4 MB，`libonnxruntime.provenance.json` 记录其哈希）；打包后要核对 `asr/harmony/sdk/src/main/cpp/libs/arm64-v8a/libonnxruntime.so` 的 SHA-256 与 provenance 一致，不一致就把自编版拷回去。派生树里这两个 libs 目录不被 git 跟踪，不会触发 `prepare_sherpa_source.sh` 的"tracked modifications"校验。
+`05_package_har_libs.sh` 会把派生树 `install/lib` 里的 `libsherpa-onnx-c-api.so` 和 `libonnxruntime.so` 一起拷进上面两个目录；两者必须同批构建、一起替换（符号版本不同，只换一个会加载失败）。`install/lib` 的 ONNX Runtime 就是本仓自编版，`libonnxruntime.provenance.json` 记录其哈希，打包后核对 `asr/harmony/sdk/src/main/cpp/libs/arm64-v8a/libonnxruntime.so` 的 SHA-256 与 provenance 一致。派生树里这两个 libs 目录不被 git 跟踪，不会触发 `prepare_sherpa_source.sh` 的"tracked modifications"校验。
 
 ## 模型预优化与资源打包
 

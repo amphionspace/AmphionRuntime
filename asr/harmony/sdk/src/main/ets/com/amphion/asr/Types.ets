@@ -89,6 +89,9 @@ export class SessionConfig {
   initialSilenceTimeoutMs?: number;
   initialSilenceConfirmationGraceMs?: number;
   speakerVad?: SpeakerVadConfig;
+  // 首字预览：VAD 判定开口后用同一识别模型提前解码一次，非空文本作为 partial 先发布，正式 partial
+  // 到来后被替换，不影响 final。undefined 或 true = 开启（需启用 VAD），false = 关闭。
+  partialPreview?: boolean;
 }
 
 export class TargetSpeakerConfig {

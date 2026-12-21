@@ -40,6 +40,13 @@
 -keep class com.amphion.asr.SpeakerEnroller$Companion { *; }
 -keep class com.amphion.asr.internal.SpeakerPcmBuffers { *; }
 -keep class com.amphion.asr.internal.SpeakerVadScoreScheduler { *; }
+# 语音进行中投机 final 打分（窗缓存 + 调度策略）：release 单测直接驱动；仅在开发态
+# proguard-rules.pro 保留，consumer-rules 不保留（交付 AAR 仍按内部实现混淆）。
+-keep class com.amphion.asr.internal.SpeakerFinalScoreSpeculator { *; }
+-keep class com.amphion.asr.internal.SpeakerSpeculationPolicy { *; }
+-keep class com.amphion.asr.internal.SpeakerSpeculationPolicy$* { *; }
+-keep class com.amphion.asr.internal.SpeakerWindowEmbeddingCache { *; }
+-keep class com.amphion.asr.internal.SpeakerWindowEmbeddingCacheKt { *; }
 -keep class com.amphion.asr.internal.SpeakerVadFinalGateKt { *; }
 -keep class com.amphion.asr.internal.AssetRegistry { *; }
 -keep class com.amphion.asr.internal.AssetRegistry$Bundle { *; }
@@ -55,6 +62,7 @@
 -keep class com.amphion.asr.internal.FinalCallbackOrderGate { *; }
 -keep class com.amphion.asr.AsrConfig { *; }
 -keep class com.amphion.asr.internal.StreamingAgcProcessor { *; }
+-keep class com.amphion.asr.internal.AsrCpuPlacement { *; }
 -keep class com.amphion.asr.internal.StreamingAgcIngress { *; }
 -keep class com.amphion.asr.internal.AgcFrameProcessor { *; }
 -keep class com.amphion.asr.internal.ProcessedAudioFrame { *; }
@@ -66,6 +74,12 @@
 -keep class com.amphion.asr.internal.NativeResult$Err { *; }
 -keep class com.amphion.asr.internal.Logger { *; }
 -keep class com.amphion.asr.internal.PcmSubmissionLimiter { *; }
+# 机主模式后台预热与换人前缀预解码：release 单测直接驱动（交接、放弃与只释放一次）。
+-keep class com.amphion.asr.internal.RestartStreamPrewarmer { *; }
+-keep class com.amphion.asr.internal.SpeakerPrefixPredecoder { *; }
+-keep class com.amphion.asr.internal.SpeakerPrefixPredecoder$* { *; }
+# 每句指标的端点口径：release 单测直接驱动（注入时钟）。
+-keep,includedescriptorclasses class com.amphion.asr.internal.MetricsCollector { *; }
 
 # Exercise the real postprocessing fence in Release unit tests.
 -keep,includedescriptorclasses class com.amphion.asr.internal.PostProcessor { *; }

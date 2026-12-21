@@ -130,7 +130,8 @@ internal class SpeakerDiarizationSession(
                 val end = payload.endTime ?: timestamps.lastOrNull() ?: (totalSamples * 1000 / SAMPLE_RATE).toInt()
                 lastAsrEndMs = maxOf(lastAsrEndMs, end)
                 val id = transcript.addUtterance(result.rawText, payload.result, result.tokens, timestamps, begin, end,
-                    ((ResultAudioTimeline.endSample(result) ?: totalSamples) * 1000 / SAMPLE_RATE).toInt())
+                    ((ResultAudioTimeline.endSample(result) ?: totalSamples) * 1000 / SAMPLE_RATE).toInt(),
+                    result.textNormalization)
                 // 新到的 token 可能正是某条待定轨道缺的语音证据。
                 identityResolver?.retryPending(speechEvidence)
                 decoratePayloadLocked(payload.copy(utteranceId = id))
@@ -533,6 +534,7 @@ internal class DegradedSpeakerDiarizationSession(
                     beginTime,
                     endTime,
                     ((ResultAudioTimeline.endSample(result) ?: totalSamples) * 1000 / SAMPLE_RATE).toInt(),
+                    result.textNormalization,
                 )
                 payload.copy(utteranceId = id)
             }

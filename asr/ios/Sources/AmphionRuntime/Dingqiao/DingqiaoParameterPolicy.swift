@@ -41,6 +41,9 @@ internal enum DingqiaoParameterPolicy {
         "endpointMaxUtteranceMs", "sessionGeneralLexicon", "enableVoiceprintVerification",
         "enableSpeakerVad", "voiceprintIds", "speakerVadThreshold", "speakerVadWindowMs",
         "speakerVadHopMs", "speakerVadConsecutiveBelow",
+        // Android/Harmony first-token preview switch. iOS has no preview yet: the key is accepted
+        // and partials keep their existing timing.
+        "enablePartialPreview",
     ]
 
     static func validateCreate(_ params: DingqiaoCreateEngineParams) throws {

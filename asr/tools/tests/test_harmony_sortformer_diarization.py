@@ -3,6 +3,7 @@
 These tests inject engine reports (final/preview events with per-slot runs),
 not audio: acoustic accuracy has its own real-device gate (dq5 DER).
 """
+import json
 import subprocess
 import tempfile
 import unittest
@@ -181,6 +182,30 @@ class HarmonySortformerSourceContractTest(unittest.TestCase):
             self.assertIn(constant, engine)
         self.assertIn('"amphion-dingqiao/sortformer-66M-4spk/"', engine)
         self.assertNotIn("XNNPACK", engine, "the int8 encoder measured 4x slower on XNNPACK")
+
+    def test_harmony_loads_the_onnx_set_that_onnxruntime_1_24_accepts(self):
+        # onnxruntime 1.24.3 rejects the 1.16.3-converted spkcache_update.ort
+        # (/TopK_3); Harmony must ship and read the same .onnx set as Android.
+        engine = ENGINE.read_text(encoding='utf-8')
+        android = ROOT / 'asr/android/sdk-dingqiao/src/main/cpp/sortformer_diarization.cpp'
+        self.assertEqual(engine, android.read_text(encoding='utf-8'))
+        napi = engine[engine.index('// ------------------------------------------------------------- NAPI'):]
+        self.assertIn('std::string(kAssetDir) + SortformerRawfileName(name)', napi)
+        manifest = json.loads((ROOT / 'delivery/harmony-dingqiao/delivery/sortformer_diarization_v2.json')
+                              .read_text(encoding='utf-8'))
+        self.assertEqual(manifest['runtime']['onnxruntime'], '1.24.3')
+        files = {entry['file']: entry['sizeBytes'] for entry in manifest['files']}
+        self.assertEqual(sorted(files), sorted([
+            'pre_encode.onnx', 'encoder_layers.int8.onnx', 'speaker_head.onnx', 'spkcache_update.onnx',
+            'learnable_sil_emb.npy', 'mel_window_hann400_periodic_false.npy',
+            'mel_filterbank_128x257_slaney.npy']))
+        # Byte-for-byte the files Android ships (dingqiao_build_provenance.sh).
+        provenance = (ROOT / 'asr/tools/delivery/dingqiao_build_provenance.sh').read_text(encoding='utf-8')
+        for name, size in files.items():
+            self.assertIn(f'"assets/amphion-dingqiao/sortformer-66M-4spk/{name}": {size:_}', provenance)
+        hvigor = (ROOT / 'asr/harmony/sdk-dingqiao/hvigorfile.ts').read_text(encoding='utf-8')
+        self.assertIn('sortformer_diarization_v2.json', hvigor)
+        self.assertIn("'sortformer-66M-4spk-onnx'", hvigor)
 
 
     def test_per_track_identity_overrides_slot_mapping(self) -> None:

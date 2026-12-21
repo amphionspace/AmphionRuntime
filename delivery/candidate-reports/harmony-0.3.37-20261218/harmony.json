@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "product": "asr",
+  "platform": "harmony",
+  "version": "0.3.37",
+  "source_commit": "44915a0557c9d874e2943d5e573e9f7b1aefc266",
+  "source_commit_scope": "Freeze commit of PR #356 (origin/main 80c88ca2 + merges of #353, #354, #355 + version/doc freeze).",
+  "branch": "chore/release-harmony-0.3.37-android-0.3.19",
+  "published": false,
+  "status": "UNPUBLISHED",
+  "supersedes": "0.3.36 (1f2379bb). A first 0.3.37 complete package at the same commit (b4fe90bb5592bdadcc9f1511d47762cdd7ed5fe19bba53509380dfafbc90c8e4) was never sent; it differed only in docs/ACCEPTANCE-SUMMARY.md, docs/acceptance-manifest.json and docs/checksums.txt and was replaced after the M1~M5 section of the summary was corrected.",
+  "artifact": "Amphion-Harmony-ASR-Complete-0.3.37.zip",
+  "size_bytes": 1950224692,
+  "sha256": "30df13f2fee5995bb9aa98c5c978f4ea5d7e20c83fbf5187f0210b616cddcbae",
+  "real_build_date": "2026-12-18",
+  "qualification_scope": "Local complete candidate: no official-release approval or remote archive.",
+  "changes": [
+    "Owner mode with vadBegin: the Speaker VAD scoring clock advances while vadBegin is not yet released, so owner utterances are no longer rejected as a whole; unchanged without vadBegin (#353)",
+    "Finish commit resolves the speaker boundary with finish semantics instead of waiting for right context that never arrives; owner tail over-cut 9/60 -> 0/60 (#354)",
+    "Finish 1.2 s slice departure check ported from Android 0.3.18: another speaker's short reply after the owner leaks 8/60 (+2 suspected) -> 1/60; owner-alone control 1/60 tail cut; owner-hit end-to-final mean ~644 -> 745 ms (#354)"
+  ],
+  "complete_package": {
+    "entries": 81,
+    "files": 52,
+    "layout_crc": "PASS",
+    "directories": ["release-sdk", "diagnostics-sdk", "diagnostics-demo", "demo-source", "docs"]
+  },
+  "release_sdk": {
+    "artifact": "amphion-harmony-asr-sdk-v0.3.37-20261218.zip",
+    "size_bytes": 393116149,
+    "sha256": "d947d8b3e38a3f99b6ec3cb6f51fb1fa104ea4db650f4f4020542c91f4299fff",
+    "api23_status": "PASS",
+    "api23_compiled_ts_files": 57,
+    "redaction": "PASS",
+    "consumer_compile": "PASS"
+  },
+  "diagnostics_sdk": {
+    "artifact": "Amphion-ASR-Diagnostics-SDK.zip",
+    "bytes": 777988144,
+    "sha256": "860bfea197a3d202aa2a5031a369bc3c190165d57860ebc27d90370e736777e8",
+    "packaged_signed_hap_sha256": "b422a0ba615db5e59e5452efbf54931feacf8352de7c2fd6ccf7808d8ca6baad",
+    "device_evidence_bound_to_packaged_hap": true
+  },
+  "device_gates": {
+    "bound_to": "packaged diagnostics HAP of this build (installed from the Diagnostics SDK ZIP; versionCode 337, build_mode diagnostics, git_commit 44915a05)",
+    "customer-ptt": {"requested": 12, "completed": 12, "gate_status": "PASS", "memory_status": "PASS", "raw_report_sha256": "b8bcedf3ad09cc95cff5cab9881a6a03e8c16881ddd6684d692d4ad60540959d"},
+    "speaker-vad-turn": {"requested": 2, "completed": 2, "gate_status": "PASS", "memory_status": "PASS", "raw_report_sha256": "1282df4401ac21409bf12e6df831e1eb0b259fff9d27f092ec9556123304ce97"},
+    "diarization-windows": {"requested": 4, "completed": 4, "gate_status": "PASS", "memory_status": "INCONCLUSIVE", "speaker_counts": "1/4/4/4", "raw_report_sha256": "a1484f98804cc2513c1cbe7d21c0ca708d499992c565c216ee4ebe461d6f5581"},
+    "acceptance_summary_sha256": "ad759177cd61f1011d30d4a7ac8b696efda19472d922e58df8eab47365bb379e"
+  },
+  "customer_m1_m5": "4/5 on this build (M1 has no endpoint before finish, as in 0.3.36). M2~M4 identical to 0.3.36; M5 gains one empty final, non-empty results unchanged; M1 26 -> 21 chars: the finish 1.2 s slice scored 0.421 < 0.45, diarization saw one speaker and no boundary was verified, so the conservative prefix dropped the last ~1.9 s. Known cost of the finish slice check; accepted by the owner on 2026-12-18.",
+  "reused_evidence": {
+    "basis": "Pre-freeze regression ran on the #353 + #354 build; the gates and M1~M5 above were rerun on this build.",
+    "issue87_customer_audio": "number-reading segment leaks, identical text to 0.3.36 (pre-existing)",
+    "pr_validation": "#353: vad-begin / vad-begin-silence / voiceprint-vad-begin / voiceprint-vad-begin-idle sdk PASS on the PR build; #354: 120-segment owner/other scenario set and 78 owner-hit pairs (see PR descriptions)",
+    "evidence_dir": "~/amphion-evidence/20261217-regress/harmony"
+  },
+  "independent_demo_source_build": {
+    "status": "PASS",
+    "note": "demo-source extracted from the first complete ZIP (demo-source entries CRC-identical to the final ZIP) built with CLT hvigorw (unsigned 71f83ea9…8be4); a local copy received the signing config and license (intentionally absent from the package); signed HAP 8e1d9bf9…4d9b installed, showed the ready state, and a 2-utterance recognition smoke passed."
+  },
+  "pre_freeze_attempts": "H7_9 first pass failed with 'No space left on device' while copying the signed release HAP (logs kept as *_nospace in the stage scratch and 20261218-release/harmony/h7_9_nospace.out); disk freed and steps 7-9 rerun at the same commit. Step 9 was then repacked once more with the corrected acceptance summary.",
+  "archive": "Not archived to remote: owner decided on 2026-12-18 (as with 0.3.30~0.3.36). The staging copy under ~/.cache/amphion-runtime/delivery-staging is the only copy; do not clean it up.",
+  "not_run": [
+    "low-end device (EC521S)",
+    "functional matrix and finish-compat modes on this build (covered on the #353 PR build only)",
+    "diarization DER re-measurement and long-run memory (diarization unchanged in this version)",
+    "runtime disconnected-network/traffic observation",
+    "release/publish"
+  ],
+  "previously_verified_customer_receipt": "Per the owner, the 0.3.36 complete package (fd4ec796…a742f1) was emailed on 2026-12-15; the repo still holds only its candidate record (published: false)."
+}
