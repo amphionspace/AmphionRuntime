@@ -63,12 +63,126 @@ export class SpeakerIdentityResolver {
   private pending: PendingIdentity[] = [];
   /** 因没有语音证据而推迟分配的段数（诊断）。 */
   private deferred: number = 0;
+  /** 停顿切分出的后续子段 key（begin_end_slot），用于关闭块边界同槽位续接。 */
+  private pauseSplitKeys: Set<string> = new Set<string>();
+  private readonly sampleRatePerMs: number;
 
   constructor(sampleRate: number, maxSpeakers: number, embed: SpeakerEmbedFn,
     retainSeconds: number = PCM_WINDOW_RETAIN_SECONDS) {
     this.window = new DiarizationPcmWindow(sampleRate, retainSeconds);
     this.assigner = new SpeakerIdentityAssigner(maxSpeakers);
     this.embed = embed;
+    this.sampleRatePerMs = Math.max(1, Math.floor(sampleRate / 1000));
+  }
+
+  private trackKey(track: number[]): string {
+    return `${track[0]}_${track[1]}_${track[2]}`;
+  }
+
+  /**
+   * 对长轨道按声学静音停顿切分，以拆开 Sortformer 误并入同槽位的多人连续说话。
+   * 仅切在满足双方最短时长（>= 1 s）的静音中点，不挖空时间轴；切出的后续子段关闭块边界同槽位续接。
+   */
+  splitTracksOnPauses(tracks: number[][], asrBoundaryTimesMs: number[] = []): number[][] {
+    if (tracks.length === 0) return tracks;
+    const result: number[][] = [];
+    for (const track of tracks) {
+      if (track[1] - track[0] < 2200) {
+        result.push(track);
+        continue;
+      }
+      const samples = this.window.slice(track[0], track[1]);
+      if (samples === undefined) {
+        result.push(track);
+        continue;
+      }
+      const splitPoints = this.findPauseSplitPoints(track[0], track[1], samples, asrBoundaryTimesMs);
+      if (splitPoints.length === 0) {
+        result.push(track);
+        continue;
+      }
+      const origWasSplit = this.pauseSplitKeys.has(this.trackKey(track));
+      let curBegin = track[0];
+      let first = true;
+      for (const cutMs of splitPoints) {
+        const sub: number[] = track.length > 3 ? [curBegin, cutMs, track[2], track[3]] : [curBegin, cutMs, track[2]];
+        if (!first || origWasSplit) this.pauseSplitKeys.add(this.trackKey(sub));
+        result.push(sub);
+        curBegin = cutMs;
+        first = false;
+      }
+      const tail: number[] = track.length > 3 ? [curBegin, track[1], track[2], track[3]] : [curBegin, track[1], track[2]];
+      this.pauseSplitKeys.add(this.trackKey(tail));
+      result.push(tail);
+    }
+    return result;
+  }
+
+  private findPauseSplitPoints(
+    beginTimeMs: number,
+    endTimeMs: number,
+    samples: Float32Array,
+    asrBoundaryTimesMs: number[],
+  ): number[] {
+    const stepMs = 20;
+    const winMs = 50;
+    const stepSamples = stepMs * this.sampleRatePerMs;
+    const winSamples = winMs * this.sampleRatePerMs;
+    if (samples.length < winSamples) return [];
+    const frameDbs: number[] = [];
+    for (let pos = 0; pos + winSamples <= samples.length; pos += stepSamples) {
+      let sumSq = 0;
+      for (let i = pos; i < pos + winSamples; i++) {
+        const v = samples[i];
+        sumSq += v * v;
+      }
+      const meanSq = sumSq / winSamples;
+      frameDbs.push(10 * Math.log10(Math.max(meanSq, 1e-12)));
+    }
+    if (frameDbs.length === 0) return [];
+    const sortedDbs = frameDbs.slice().sort((a, b) => a - b);
+    const p75 = sortedDbs[Math.floor((sortedDbs.length * 3) / 4)];
+    const silThresh = Math.min(-40.0, p75 - 16.0);
+
+    const silRuns: number[][] = [];
+    let runStart = -1;
+    for (let i = 0; i < frameDbs.length; i++) {
+      if (frameDbs[i] <= silThresh) {
+        if (runStart < 0) runStart = i;
+      } else if (runStart >= 0) {
+        const count = i - runStart;
+        if (count >= 7) {
+          const sb = beginTimeMs + runStart * stepMs;
+          const se = beginTimeMs + (i - 1) * stepMs + winMs;
+          silRuns.push([sb, se, count]);
+        }
+        runStart = -1;
+      }
+    }
+    if (runStart >= 0) {
+      const count = frameDbs.length - runStart;
+      if (count >= 7) {
+        const sb = beginTimeMs + runStart * stepMs;
+        const se = beginTimeMs + (frameDbs.length - 1) * stepMs + winMs;
+        silRuns.push([sb, se, count]);
+      }
+    }
+    if (silRuns.length === 0) return [];
+
+    const cuts: number[] = [];
+    let curBegin = beginTimeMs;
+    for (const run of silRuns) {
+      const sb = run[0], se = run[1], count = run[2];
+      const cut = Math.floor(se / 10) * 10;
+      const hasAsrGuide = asrBoundaryTimesMs.some(t => cut >= t - 700 && cut <= t + 200);
+      const requiredFrames = hasAsrGuide ? 7 : 12;
+      if (count < requiredFrames) continue;
+      if (sb - curBegin >= 1000 && endTimeMs - se >= 1000 && cut > curBegin && cut < endTimeMs) {
+        cuts.push(cut);
+        curBegin = cut;
+      }
+    }
+    return cuts;
   }
 
   /** 分流一份近期 PCM。必须与喂给推理客户端的是同一批字节、同一顺序。 */
@@ -115,8 +229,10 @@ export class SpeakerIdentityResolver {
         this.deferred += 1;
         continue;
       }
+      const allowCont = !this.pauseSplitKeys.has(this.trackKey(track));
       const decision = this.assigner.assign(embedding, (track[1] - track[0]) / 1000,
-        track[0] / 1000, track[1] / 1000, track[2]);
+        track[0] / 1000, track[1] / 1000, track[2], allowCont);
+      this.pauseSplitKeys.delete(this.trackKey(track));
       identities[index] = decision.identity;
     }
     return identities;
@@ -135,8 +251,10 @@ export class SpeakerIdentityResolver {
         remaining.push(item);
         continue;
       }
+      const allowCont = !this.pauseSplitKeys.has(this.trackKey(item.track));
       const decision = this.assigner.assign(item.embedding, (item.track[1] - item.track[0]) / 1000,
-        item.track[0] / 1000, item.track[1] / 1000, item.track[2]);
+        item.track[0] / 1000, item.track[1] / 1000, item.track[2], allowCont);
+      this.pauseSplitKeys.delete(this.trackKey(item.track));
       item.track[3] = decision.identity;
       assigned += 1;
     }

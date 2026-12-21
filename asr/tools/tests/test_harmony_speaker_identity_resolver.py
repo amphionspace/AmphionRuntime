@@ -234,6 +234,38 @@ class HarmonySpeakerIdentityResolverTest(unittest.TestCase):
         self.assertIn("会话期间", source)
         self.assertIn("2000 ms", source)
 
+    def test_long_track_splits_at_silence_pause_and_separates_distinct_voices(self) -> None:
+        self.run_resolver(
+            """
+            const tone = (ms, amp) => {
+              const samples = Math.floor(ms * SR / 1000);
+              const buf = new ArrayBuffer(samples * 2);
+              const view = new Int16Array(buf);
+              for (let i = 0; i < samples; i++) view[i] = ((i >> 4) & 1) === 0 ? amp : -amp;
+              return buf;
+            };
+            let call = 0;
+            const alternating = () => {
+              call += 1;
+              return call === 1 ? Float32Array.from([1, 0, 0]) : Float32Array.from([0, 1, 0]);
+            };
+            const r = new SpeakerIdentityResolver(SR, 4, alternating);
+            r.appendAudio(tone(2000, 4000));
+            r.appendAudio(silence(320));
+            r.appendAudio(tone(2000, 4000));
+            const split = r.splitTracksOnPauses([[0, 4320, 0]]);
+            assert.equal(split.length, 2);
+            assert.ok(split[0][1] >= 2000 && split[0][1] <= 2320);
+            assert.equal(split[0][1], split[1][0]);
+            const ids = r.resolve(split);
+            assert.notEqual(ids[0], ids[1], '停顿切开后不同声纹应分成两个身份');
+
+            const r2 = new SpeakerIdentityResolver(SR, 4, () => Float32Array.from([1, 0, 0]));
+            r2.appendAudio(tone(4000, 4000));
+            assert.equal(r2.splitTracksOnPauses([[0, 4000, 0]]).length, 1);
+            """
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

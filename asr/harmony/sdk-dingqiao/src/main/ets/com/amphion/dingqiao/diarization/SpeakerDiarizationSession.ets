@@ -359,24 +359,26 @@ export class SpeakerDiarizationSession implements SortformerLocalObserver,
         this.inferredWindowCount += 1;
         this.lastCommitClusterMs = Math.round(event.inferenceMs);
         const firstSpeech: number[] = [-1, -1, -1, -1];
-        const newTracks: SortformerTrack[] = [];
+        const rawTracks: SortformerTrack[] = [];
         for (let slot = 0; slot < event.runs.length && slot < 4; slot++) {
           for (const run of event.runs[slot]) {
-            const track: SortformerTrack = [run[0], run[1], slot];
-            newTracks.push(track);
-            this.finalTracks.push(track);
+            rawTracks.push([run[0], run[1], slot]);
             if (firstSpeech[slot] < 0) firstSpeech[slot] = run[0];
           }
         }
         // 声纹身份写回 track[3]，timelineTurns 会优先用它；未赋身份时留 -1 落到 UNKNOWN。
         // 这里算嵌入，是会话期间、不在提交或收尾路径上——后者只剩约 300 ms 余量。
-        // 先补分配更早的待定轨道，再分配本批：分配器是增量的，到达顺序决定编号。
-        if (this.identityResolver !== undefined && newTracks.length > 0) {
+        // 先补分配更早的待定轨道，再按声学停顿切开长轨道并分配本批：分配器是增量的，到达顺序决定编号。
+        if (this.identityResolver !== undefined && rawTracks.length > 0) {
           this.identityResolver.retryPending(this.speechEvidence);
-          const identities = this.identityResolver.resolve(newTracks, this.speechEvidence);
-          for (let index = 0; index < newTracks.length; index++) {
-            newTracks[index][3] = identities[index];
+          const split = this.identityResolver.splitTracksOnPauses(rawTracks, this.transcript.sentenceBoundaryTimesMs());
+          const identities = this.identityResolver.resolve(split, this.speechEvidence);
+          for (let index = 0; index < split.length; index++) {
+            split[index][3] = identities[index];
+            this.finalTracks.push(split[index]);
           }
+        } else {
+          for (const track of rawTracks) this.finalTracks.push(track);
         }
         const identity = this.identities.commit(firstSpeech);
         this.finalSpeakerCount = this.publicSpeakerCount(identity.after);

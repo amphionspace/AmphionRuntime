@@ -63,6 +63,9 @@ constexpr int kMelLookahead = kFft / 2;            // 256 samples: a frame's rig
 constexpr double kPreemph = 0.97;
 constexpr double kLogGuard = 5.9604644775390625e-08;  // 2^-24
 constexpr float kActiveThreshold = 0.5f;
+constexpr float kHysteresisOffsetThreshold = 0.30f;
+constexpr float kExclusiveMargin = 0.15f;
+constexpr int kBridgeGapFrames = 20;
 constexpr unsigned kLogDomain = 0x6666;
 constexpr const char* kLogTag = "AmphionScheduling";
 constexpr const char* kAssetDir = "amphion-dingqiao/sortformer-66M-4spk/";
@@ -516,18 +519,83 @@ class Engine {
     event.preview = !commit;
     event.begin_frame = base;
     event.frames = c_len * kSub;
-    for (int k = 0; k < kSpk; ++k) {
-      int64_t run_begin = -1;
-      for (int f = 0; f < event.frames; ++f) {
-        const bool active = probs[(static_cast<size_t>(s_off + f)) * kSpk + k] > kActiveThreshold;
-        if (active && run_begin < 0) run_begin = base + f;
-        if (!active && run_begin >= 0) { event.runs[k].push_back({run_begin, base + f}); run_begin = -1; }
-      }
-      if (run_begin >= 0) event.runs[k].push_back({run_begin, base + event.frames});
-    }
+    ExtractRuns(probs, s_off, event.frames, base, event.runs);
     if (commit) Commit(feats, probs, c_len, ctx_len, sl, fl);
     event.inference_ms = Ms(started);
     return event;
+  }
+
+  // Extract per-slot runs with exclusive-gap hysteresis (onset 0.50, offset 0.30 when no other slot
+  // is active and the slot leads by >= 0.15) plus <=200ms solo gap bridging. Commit() still reads raw probs.
+  static void ExtractRuns(const std::vector<float>& probs, int s_off, int frames, int64_t base,
+                          std::array<std::vector<Run>, kSpk>& runs) {
+    if (frames <= 0) return;
+    std::array<std::vector<uint8_t>, kSpk> active;
+    for (int k = 0; k < kSpk; ++k) active[k].assign(static_cast<size_t>(frames), 0);
+    std::vector<uint8_t> any_base(static_cast<size_t>(frames), 0);
+    std::vector<int8_t> dom_slot(static_cast<size_t>(frames), -1);
+
+    for (int f = 0; f < frames; ++f) {
+      const float* p = &probs[static_cast<size_t>(s_off + f) * kSpk];
+      int top_k = 0;
+      float top1 = -1.f, top2 = -1.f;
+      for (int k = 0; k < kSpk; ++k) {
+        if (p[k] > kActiveThreshold) {
+          active[k][f] = 1;
+          any_base[f] = 1;
+        }
+        if (p[k] > top1) {
+          top2 = top1;
+          top1 = p[k];
+          top_k = k;
+        } else if (p[k] > top2) {
+          top2 = p[k];
+        }
+      }
+      if (!any_base[f] && top1 > kHysteresisOffsetThreshold && (top1 - top2) >= kExclusiveMargin) {
+        dom_slot[f] = static_cast<int8_t>(top_k);
+      }
+    }
+
+    for (int k = 0; k < kSpk; ++k) {
+      for (int f = 1; f < frames; ++f) {
+        if (!any_base[f] && active[k][f - 1] && dom_slot[f] == k) active[k][f] = 1;
+      }
+      for (int f = frames - 2; f >= 0; --f) {
+        if (!any_base[f] && active[k][f + 1] && dom_slot[f] == k) active[k][f] = 1;
+      }
+    }
+
+    for (int k = 0; k < kSpk; ++k) {
+      int f = 0;
+      while (f < frames) {
+        if (active[k][f]) {
+          int j = f + 1;
+          while (j < frames && !active[k][j] && j - f <= kBridgeGapFrames) ++j;
+          if (j < frames && active[k][j] && j - f <= kBridgeGapFrames) {
+            for (int g = f + 1; g < j; ++g) {
+              bool other = false;
+              for (int ok = 0; ok < kSpk; ++ok) {
+                if (ok != k && active[ok][g]) { other = true; break; }
+              }
+              if (!other) active[k][g] = 1;
+            }
+          }
+          f = j;
+        } else {
+          ++f;
+        }
+      }
+      int64_t run_begin = -1;
+      for (int t = 0; t < frames; ++t) {
+        if (active[k][t] && run_begin < 0) run_begin = base + t;
+        if (!active[k][t] && run_begin >= 0) {
+          runs[k].push_back({run_begin, base + t});
+          run_begin = -1;
+        }
+      }
+      if (run_begin >= 0) runs[k].push_back({run_begin, base + frames});
+    }
   }
 
   void Commit(const std::vector<float>& feats, const std::vector<float>& probs, int c_len, int ctx_len,
