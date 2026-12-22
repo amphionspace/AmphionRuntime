@@ -32,9 +32,14 @@ val validateDingqiaoDemoRuntimeAssets by tasks.registering {
                 "`bash asr/tools/08_pack_sdk_assets.sh --zh-en-only` before building the APK."
         }
         // 本地 assets 不入库；切换源码后仍可能残留旧模型，必须与鸿蒙共用的模型策略核对。
-        val policy = JsonSlurper().parse(rootProject.file(
-            "../../delivery/harmony-dingqiao/delivery/dingqiao_zh_en_model_md5.json",
-        )) as Map<*, *>
+        // -PdingqiaoModelMd5Policy=<json> 在换模型（候选评测）时指向该模型的固定 MD5 策略；默认 1.4.0。
+        val policyPath = providers.gradleProperty("dingqiaoModelMd5Policy").orNull
+        val policyFile = if (policyPath.isNullOrBlank()) {
+            rootProject.file("../../delivery/harmony-dingqiao/delivery/dingqiao_zh_en_model_md5.json")
+        } else {
+            File(policyPath)
+        }
+        val policy = JsonSlurper().parse(policyFile) as Map<*, *>
         val expected = policy["onnx_files_md5"] as Map<*, *>
         val manifest = JsonSlurper().parse(manifestFile) as Map<*, *>
         val bundles = manifest["bundles"] as Map<*, *>

@@ -1,0 +1,27 @@
+{
+  "schema_version": 3,
+  "model_id": "amphion-zh-en-police-70m-0.2.0-chunk32-lc256-edge-transducer",
+  "source_bundle": {
+    "name": "edge-transducer-enc-int8-dec-fp32-join-fp32-chunk32-lc256-0.2.0.tar.gz",
+    "md5": "559489d1b11878afcfaeb0a419afd4b5",
+    "sha256": "5b34a981ce9bb0cc1fbe7c90a21f1472b94870c322f37a799843ad8c5d89e2b0",
+    "uri": "cos://icefall-checkpoints-1373259071/icefall/amphion/zh_en/checkpoints/candidate/police-70m-v0.2/onnx/chunk32-lc256/0.2.0/dist/edge-transducer-enc-int8-dec-fp32-join-fp32-chunk32-lc256-0.2.0.tar.gz",
+    "uri_note": "Flow AF-336 / 模型交付 icefall-zh-en-edge 0.2.0-enc-int8（候选，替换 1.4.0 待端上验证）。"
+  },
+  "onnx_files_md5": {
+    "decoder.onnx": "e0c14300a3c50b4673d82d53f27c60f7",
+    "joiner.onnx": "3b67fec475f4bb75adebf24c9f446a23",
+    "encoder.int8.onnx": "d43dff72bea1b044c3a3f3ca90c5dbe7"
+  },
+  "encoder_quantization": {
+    "origin": "upstream candidate bundle; no local requantization",
+    "encoder_sha256": "6578b30d944c0a8d22a4ede0fc4b9aacb0622b664c262db0feea747506647944",
+    "precision": "int8",
+    "decoder_precision": "fp32",
+    "joiner_precision": "fp32"
+  },
+  "notes": {
+    "vocabulary": "BBPE 2000：tokens.txt md5 8320b72da3887dcb3579bb376cb3201b、bbpe.vocab md5 5c10a409e6e4fa8da5bda8b451554043（1.4.0 为 BBPE 8000，ff6d4c46… / 09638658…）。词表不同，热词必须用本包 bbpe.vocab 编码；SDK 在运行时用 bbpe.vocab 切热词，不预编码，换包即生效。",
+    "evaluation": "docs/asr/POLICE_70M_V0_2_EDGE_EVALUATION_20261204.md（待写）"
+  }
+}
