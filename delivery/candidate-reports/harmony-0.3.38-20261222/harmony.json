@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "product": "asr",
+  "platform": "harmony",
+  "version": "0.3.38",
+  "source_commit": "5238b47708b26dd12bf204d76405882fe0886a01",
+  "source_commit_scope": "Freeze commit 083c17ca + UPGRADE_0.3.38.md link fix commit 5238b477 on branch chore/release-harmony-0.3.38-android-0.3.20.",
+  "branch": "chore/release-harmony-0.3.38-android-0.3.20",
+  "published": false,
+  "status": "UNPUBLISHED",
+  "supersedes": "0.3.37 (44915a05). Earlier aborted 0.3.38 attempt at 083c17ca was removed after validate_asr_sdk_delivery caught a broken Markdown link in docs/UPGRADE_0.3.38.md.",
+  "artifact": "Amphion-Harmony-ASR-Complete-0.3.38.zip",
+  "size_bytes": 1950307467,
+  "sha256": "23b17d113c6f74def045e12e3b5e6317e1f4430ae5af6c21f8698bfb7b36123f",
+  "real_build_date": "2026-12-22",
+  "qualification_scope": "Local complete candidate: no official-release approval or remote archive.",
+  "changes": [
+    "角色分离降低未分配占比与解开同槽位多人粘连（#357，双端同改）",
+    "机主识别滑窗缓存（SpeakerWindowMemo 1.5s/0.5s + 贴尾窗批量推理）、切分停顿对齐与高分到达前缀安全放行（#359）"
+  ],
+  "complete_package": {
+    "entries": 81,
+    "files": 52,
+    "layout_crc": "PASS",
+    "directories": ["release-sdk", "diagnostics-sdk", "diagnostics-demo", "demo-source", "docs"]
+  },
+  "release_sdk": {
+    "artifact": "amphion-harmony-asr-sdk-v0.3.38-20261222.zip",
+    "size_bytes": 393117704,
+    "sha256": "587a1f1b68b628df5241d701bde444619948ee2f4c68ac37a3bc05ec86c2978c",
+    "api23_status": "PASS",
+    "api23_compiled_ts_files": 58,
+    "redaction": "PASS",
+    "consumer_compile": "PASS"
+  },
+  "diagnostics_sdk": {
+    "artifact": "Amphion-ASR-Diagnostics-SDK.zip",
+    "bytes": 778037720,
+    "sha256": "ff15710ecb8b5b0e151856ce5df53479a18731defc9814f7f916b916561ddbff",
+    "packaged_signed_hap_sha256": "8f2d49358b66c07c523bdae3a66e83246560118a2c97b3251244b3a4790e4492",
+    "device_evidence_bound_to_packaged_hap": true
+  },
+  "device_gates": {
+    "bound_to": "packaged diagnostics HAP of this build (installed from the Diagnostics SDK ZIP; versionCode 338, build_mode diagnostics, git_commit 5238b477)",
+    "device": "7GK0226326015655",
+    "customer-ptt": {"requested": 12, "completed": 12, "gate_status": "PASS", "memory_status": "PASS", "raw_report_sha256": "fe0ed43d648c261a806e18ed96eedef2677420e0ae81a05656265f78426f0980"},
+    "speaker-vad-turn": {"requested": 2, "completed": 2, "gate_status": "PASS", "memory_status": "PASS", "raw_report_sha256": "1cdb77c672840954518f5f88db713de45ba4ee4eb20edf359a1877818d8b6d40"},
+    "diarization-windows": {"requested": 4, "completed": 4, "gate_status": "PASS", "memory_status": "INCONCLUSIVE", "speaker_counts": "1/4/4/4", "raw_report_sha256": "72a4d4123b37ec6a8275c6e32f812310ed091bd9e1ecef58a3f25fbfddaa362f"},
+    "acceptance_summary_sha256": "6efa4298a55b9a1d0b8879ae6db58a11791bd35b96573312ad0d2ce6cc589f9e"
+  },
+  "customer_m1_m5": "4/5 on this build (M1 has no endpoint before finish, as in 0.3.36/0.3.37). M2~M5 identical to 0.3.37; M1 recovered 21 -> 26 chars (2 / 1 / 21 -> 2 / 1 / 26).",
+  "reused_evidence": {
+    "basis": "PR #357 (1956273e) and PR #359 (08493858) were verified on main before the version/doc freeze commit 5238b477; all Harmony runtime/ETS/C++ code is identical to main 93f91fa4 apart from version/date strings.",
+    "pr357_diarization": "Mate 80 self-recorded 3 scripts (voiceprint mode): 2p indoor 3/40 (7.5%, chars 1.6%), 2p outdoor 1/27 (3.7%, chars 0.9%), 3p mediation 7/32 (21.9%, chars 14.2%) -> 3/29 (10.3%, chars 5.5%).",
+    "pr359_owner": "Mate 80 6-case regression 6/6 PASS (errors=0, lastBeforeFinish=0, indoor_2p rss_growth +314.5 -> +21.5 MiB); Harmony unit tests 171/171 PASS."
+  },
+  "independent_demo_source_build": {
+    "status": "PASS",
+    "note": "demo-source extracted from Amphion-Harmony-ASR-Complete-0.3.38.zip built unsigned HAP (359973a50f0a9f91fff97fd59d322cac9df79557074c1e13f432dd26beadc7ab); local signing/license produced signed HAP (0b00dfbe4701038993c95df0f17fa0b2428639938152409f7d1ad78835f3a57b), installed on 7GK0226326015655, showed ready state '默认中英模型已就绪 · 点击开始识别', and 2-cycle customer-transcription smoke passed (sdk=PASS memory=PASS emptyFinalRate=0.000)."
+  },
+  "pre_freeze_notes": "Initial diarization-windows run at 15:36:30 aborted at 28.9 s due to transient USB disconnect ([Fail][E001005] Device not found or connected; artifact 20261222-153630-diarization-windows-59a0f427 preserved); rerun succeeded 4/4 PASS.",
+  "archive": "Not archived to remote yet. Staging copy is under ~/.cache/amphion-runtime/delivery-staging/asr/harmony/0.3.38/5238b47708b26dd12bf204d76405882fe0886a01/.",
+  "not_run": [
+    "low-end device (EC521S)",
+    "full finish-compat / stress matrix on this frozen build",
+    "diarization DER re-measurement on this frozen build",
+    "runtime disconnected-network/traffic observation",
+    "remote archive / publish"
+  ]
+}
