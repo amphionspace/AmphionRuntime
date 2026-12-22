@@ -413,14 +413,15 @@ class SpeakerTurnFinalizerTest {
         finalizer.accept(wave)
         assertEquals(SpeakerTurnScoreState.WAITING_TARGET, finalizer.observeScore(1_400, 0.24f, 0.35f, speechWasActive = true))
         assertEquals(SpeakerTurnScoreState.TARGET_CONFIRMED, finalizer.observeScore(2_500, 0.52f, 0.35f, speechWasActive = true))
-        // 对齐到静音谷后前缀只需 0.3 s 语音；前缀 1.2 s 非机主语音全部切走，后缀从机主开口处开始。
+        // 对齐到静音谷后前缀只需 0.3 s 语音；在谷尾保留最多 80 ms 静音起音保护垫，不吞声母。
         val split = finalizer.resolveArrival(minimumPrefixSpeechSamples = 300, minimumUnalignedPrefixSpeechSamples = 1_000)
         assertNotNull(split)
         split!!
-        assertEquals(1_500, split.cutSample)
+        assertEquals(1_465, split.cutSample)
         assertEquals(false, split.prefixIsTarget)
-        assertEquals(0.2f, split.suffix[0], 0f)
-        assertTrue(finalizer.lastResolutionReason().startsWith("arrival-safe-prefix:valley:1500"))
+        assertEquals(0f, split.suffix[0], 0f)
+        assertEquals(0.2f, split.suffix[35], 0f)
+        assertTrue(finalizer.lastResolutionReason().startsWith("arrival-safe-prefix:valley:1465"))
     }
 
     @Test
@@ -466,8 +467,32 @@ class SpeakerTurnFinalizerTest {
         assertEquals(SpeakerTurnScoreState.TARGET_CONFIRMED, finalizer.observeScore(2_600, 0.52f, 0.35f, speechWasActive = true))
         val split = finalizer.resolveArrival(300, 1_000)
         assertNotNull(split)
-        assertEquals(2_000, split!!.cutSample)
-        assertEquals(0.2f, split.suffix[0], 0f)
+        assertEquals(1_965, split!!.cutSample)
+        assertEquals(0f, split.suffix[0], 0f)
+        assertEquals(0.2f, split.suffix[35], 0f)
+    }
+
+    @Test
+    fun arrivalSkipsLatePauseAfterConfirmingSpeechStarted() {
+        // 非机主 0–900，交接谷 900–1 200，机主首短句 1 200–1 700，机主停顿 1 700–2 000，机主续讲 2 000–3 000，
+        // 确认窗 1 150–2 150：第二个谷后只剩 150 ms（< 350 ms），不能代表确认窗里的机主起点，必须退回交接谷 900–1 200。
+        val wave = FloatArray(3_000) { i ->
+            when {
+                i < 900 -> if (i % 2 == 0) 0.15f else -0.15f
+                i < 1_200 -> 0f
+                i < 1_700 -> if (i % 2 == 0) 0.22f else -0.22f
+                i < 2_000 -> 0f
+                else -> if (i % 2 == 0) 0.22f else -0.22f
+            }
+        }
+        val finalizer = SpeakerTurnFinalizer(1_000, 1_000, 200, 2, 10_000)
+        finalizer.accept(wave)
+        assertEquals(SpeakerTurnScoreState.WAITING_TARGET, finalizer.observeScore(1_000, 0.22f, 0.35f, speechWasActive = true))
+        assertEquals(SpeakerTurnScoreState.TARGET_CONFIRMED, finalizer.observeScore(2_150, 0.46f, 0.35f, speechWasActive = true))
+        val split = finalizer.resolveArrival(300, 1_000)
+        assertNotNull(split)
+        assertEquals(1_165, split!!.cutSample)
+        assertTrue(finalizer.lastResolutionReason().startsWith("arrival-safe-prefix:valley:1165"))
     }
 
     @Test
@@ -485,5 +510,113 @@ class SpeakerTurnFinalizerTest {
         assertEquals(SpeakerTurnScoreState.TARGET_CONFIRMED, finalizer.observeScore(1_000, 0.6f, 0.35f))
         assertNull(finalizer.resolveArrival(800))
         assertEquals("arrival-not-ready", finalizer.lastResolutionReason())
+    }
+
+    @Test
+    fun quietMarginDepartureSplitPrefersPauseOverMidSpeechToken() {
+        // 机主 0–2 360（对齐 20 ms 帧），换人停顿 2 360–3 000（0.64 s），非机主 3 000–5 000；滞后字时间戳落在句尾 2 150。
+        val wave = FloatArray(5_000) { i ->
+            when {
+                i < 2_360 -> if (i % 2 == 0) 0.25f else -0.25f
+                i < 3_000 -> 0f
+                else -> if (i % 2 == 0) 0.18f else -0.18f
+            }
+        }
+        val finalizer = SpeakerTurnFinalizer(1_000, 1_500, 500, 2, 10_000)
+        finalizer.accept(wave)
+        assertEquals(SpeakerTurnScoreState.TARGET_CONFIRMED, finalizer.observeScore(2_600, 0.62f, 0.35f, speechWasActive = true))
+        assertEquals(SpeakerTurnScoreState.BELOW, finalizer.observeScore(3_400, 0.18f, 0.35f, speechWasActive = true))
+        assertEquals(SpeakerTurnScoreState.DEPARTURE, finalizer.observeScore(3_900, 0.12f, 0.35f, speechWasActive = true))
+
+        // alignAfterQuietRun (3000) 左侧含 0.64s 静音假定得分偏低(<0.45)，字中 token (2150) 得分够高但切掉尾字，
+        // quietMarginCut (2360 + 200 = 2560) 留在停顿里，inQuiet 优先胜出。
+        val split = finalizer.resolve(listOf(2.15f), 0.45f, { _, start, end ->
+            val mid = (start + end) / 2
+            when {
+                end == 3_000 -> 0.40f
+                mid <= 2_560 -> 0.65f
+                start >= 2_500 -> 0.15f
+                else -> 0.22f
+            }
+        })
+        assertNotNull(split)
+        assertEquals(2_560, split!!.cutSample)
+    }
+
+    @Test
+    fun finishDepartureRelaxesRightContextToHalfSecond() {
+        val wave = FloatArray(3_000) { i ->
+            when {
+                i < 2_200 -> if (i % 2 == 0) 0.25f else -0.25f
+                i < 2_500 -> 0f
+                else -> if (i % 2 == 0) 0.18f else -0.18f
+            }
+        }
+        val finalizer = SpeakerTurnFinalizer(1_000, 1_500, 500, 2, 10_000)
+        finalizer.accept(wave)
+        assertEquals(SpeakerTurnScoreState.TARGET_CONFIRMED, finalizer.observeScore(2_200, 0.60f, 0.35f, speechWasActive = true))
+        assertEquals(SpeakerTurnScoreState.BELOW, finalizer.observeScore(2_700, 0.18f, 0.35f, speechWasActive = true))
+        assertEquals(SpeakerTurnScoreState.DEPARTURE, finalizer.observeScore(3_000, 0.12f, 0.35f, speechWasActive = true))
+
+        val scorer: (FloatArray, Int, Int) -> Float? = { _, start, end ->
+            when {
+                end <= 2_500 -> 0.64f
+                start >= 2_300 -> 0.14f
+                else -> 0.25f
+            }
+        }
+        assertNull(finalizer.resolve(emptyList(), 0.45f, scorer, atFinish = false))
+        assertEquals("insufficient-refine-context", finalizer.lastResolutionReason())
+
+        val finishSplit = finalizer.resolve(emptyList(), 0.45f, scorer, atFinish = true)
+        assertNotNull(finishSplit)
+        assertTrue(finishSplit!!.cutSample in 2_320..2_500)
+    }
+
+    @Test
+    fun arrivalHandlesZeroWindowStartAndZeroLowHopCarryoverSafely() {
+        // 1) windowStart == 0（重置后 1.5 s 内即确认）只要前面有低分语音跳，依然能在谷底切出非机主前缀。
+        val wave = FloatArray(3_500) { i ->
+            when {
+                i < 1_200 -> if (i % 2 == 0) 0.15f else -0.15f
+                i < 1_500 -> 0f
+                else -> if (i % 2 == 0) 0.22f else -0.22f
+            }
+        }
+        val immediate = SpeakerTurnFinalizer(1_000, 1_500, 500, 2, 10_000)
+        immediate.accept(wave)
+        assertEquals(SpeakerTurnScoreState.WAITING_TARGET, immediate.observeScore(1_000, 0.20f, 0.35f, speechWasActive = true))
+        assertEquals(SpeakerTurnScoreState.TARGET_CONFIRMED, immediate.observeScore(1_500, 0.55f, 0.35f, speechWasActive = true))
+        val split0 = immediate.resolveArrival(300, 1_000)
+        assertNotNull(split0)
+        assertEquals(1_465, split0!!.cutSample)
+        assertEquals(false, split0.prefixIsTarget)
+
+        // 2) 上一句被拒后的延续残留（preTargetSpeechLowHops=0 + allowZeroLowHopCarryover=true）：开头有语音则切。
+        val carryoverWave = FloatArray(3_000) { i ->
+            when {
+                i < 400 -> if (i % 2 == 0) 0.16f else -0.16f
+                i < 700 -> 0f
+                else -> if (i % 2 == 0) 0.22f else -0.22f
+            }
+        }
+        val carryover = SpeakerTurnFinalizer(1_000, 1_500, 500, 2, 10_000)
+        carryover.accept(carryoverWave)
+        assertEquals(SpeakerTurnScoreState.TARGET_CONFIRMED, carryover.observeScore(1_500, 0.55f, 0.35f, speechWasActive = true))
+        assertNull(carryover.resolveArrival(300, 1_000, allowZeroLowHopCarryover = false))
+        val carryoverSplit = carryover.resolveArrival(300, 1_000, allowZeroLowHopCarryover = true)
+        assertNotNull(carryoverSplit)
+        assertEquals(665, carryoverSplit!!.cutSample)
+        assertEquals(false, carryoverSplit.prefixIsTarget)
+
+        // 3) 开头是静音时不能误触发零跳延续切分（防止机主慢开口被截）。
+        val silentHead = FloatArray(3_000) { i ->
+            if (i < 400 || (i in 700 until 1_000)) 0f else if (i % 2 == 0) 0.22f else -0.22f
+        }
+        val silentCarry = SpeakerTurnFinalizer(1_000, 1_500, 500, 2, 10_000)
+        silentCarry.accept(silentHead)
+        silentCarry.observeScore(1_500, 0.55f, 0.35f, speechWasActive = true)
+        assertNull(silentCarry.resolveArrival(300, 1_000, allowZeroLowHopCarryover = true))
+        assertEquals("arrival-zero-hop-silent-head", silentCarry.lastResolutionReason())
     }
 }

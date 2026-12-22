@@ -39,6 +39,21 @@ internal class SpeakerVerifier(
      *   返回窗 [起点, 起点+nWin) 的 embedding；未命中时内部按原路径现算。命中与未命中
      *   给出同一组窗同一 extractor 的 embedding，分数语义不变。
      */
+    private fun slidingWindowStarts(sampleCount: Int, nWin: Int, nHop: Int): List<Int> {
+        if (sampleCount < nWin || nWin <= 0 || nHop <= 0) return emptyList()
+        val starts = ArrayList<Int>((sampleCount - nWin) / nHop + 2)
+        var lastStart = 0
+        var start = 0
+        while (start + nWin <= sampleCount) {
+            starts += start
+            lastStart = start
+            start += nHop
+        }
+        val trailingStart = sampleCount - nWin
+        if (trailingStart > lastStart) starts += trailingStart
+        return starts
+    }
+
     fun segmentScore(samples: FloatArray, targetEmb: FloatArray,
         windowEmbedding: ((FloatArray, Int) -> FloatArray?)? = null): Float? {
         val nWin = (winSec * sampleRate).toInt()
@@ -50,18 +65,16 @@ internal class SpeakerVerifier(
             return cosine(emb, targetEmb)
         }
 
-        // 滑窗取窗内 max
+        // 滑窗取窗内 max（含贴尾窗，避免 1.5–2.0 s 短句因句首静音只评分前段）。
         var best = -Float.MAX_VALUE
         var found = false
-        var st = 0
-        while (st + nWin <= samples.size) {
+        for (st in slidingWindowStarts(samples.size, nWin, nHop)) {
             val emb = windowEmbedding?.invoke(samples, st) ?: extract(samples.copyOfRange(st, st + nWin))
             if (emb != null) {
                 val c = cosine(emb, targetEmb)
                 if (c > best) best = c
                 found = true
             }
-            st += nHop
         }
         if (found) return best
 
@@ -94,11 +107,9 @@ internal class SpeakerVerifier(
             return targetEmbs.maxOf { cosine(emb, it) }
         }
         var best = Float.NEGATIVE_INFINITY
-        var start = 0
-        while (start + nWin <= samples.size) {
+        for (start in slidingWindowStarts(samples.size, nWin, nHop)) {
             val emb = windowEmbedding?.invoke(samples, start) ?: extract(samples.copyOfRange(start, start + nWin))
             if (emb != null) best = maxOf(best, targetEmbs.maxOf { cosine(emb, it) })
-            start += nHop
         }
         return if (best == Float.NEGATIVE_INFINITY) null else best
     }

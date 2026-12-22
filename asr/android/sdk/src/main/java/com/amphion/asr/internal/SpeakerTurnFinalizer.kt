@@ -149,6 +149,7 @@ internal class SpeakerTurnFinalizer(
     // 到达侧（非机主 → 机主）证据：目标确认之前带语音的低分窗口数，以及确认窗口的起点。
     private var preTargetSpeechLowHops = 0
     private var arrivalWindowStartSample = -1
+    private var arrivalConfirmedEndSample = -1
 
     fun accept(samples: FloatArray, processedSamples: FloatArray = samples) {
         if (samples.isEmpty()) return
@@ -184,7 +185,10 @@ internal class SpeakerTurnFinalizer(
         latestScore = score
         if (score >= threshold) {
             val firstTarget = !targetSeen
-            if (firstTarget) arrivalWindowStartSample = max(0, end - windowSamples)
+            if (firstTarget) {
+                arrivalWindowStartSample = max(0, end - windowSamples)
+                arrivalConfirmedEndSample = end
+            }
             targetSeen = true
             belowCount = 0
             lastTargetEndSample = end
@@ -267,37 +271,71 @@ internal class SpeakerTurnFinalizer(
     fun resolveArrival(
         minimumPrefixSpeechSamples: Int,
         minimumUnalignedPrefixSpeechSamples: Int = minimumPrefixSpeechSamples,
+        allowZeroLowHopCarryover: Boolean = false,
     ): SpeakerTurnSplit? {
         resolutionReason = "arrival-not-ready"
-        if (!targetSeen || capped || preTargetSpeechLowHops <= 0 || arrivalWindowStartSample < 0) {
+        if (!targetSeen || capped || arrivalWindowStartSample < 0) {
             if (capped) resolutionReason = "arrival-buffer-capped"
             return null
         }
-        val windowStart = arrivalWindowStartSample
-        if (windowStart <= 0 || windowStart >= retainedSamples) {
-            resolutionReason = "arrival-no-safe-prefix:$windowStart"
+        val zeroHopCarryover = preTargetSpeechLowHops <= 0 && allowZeroLowHopCarryover
+        if (preTargetSpeechLowHops <= 0 && !allowZeroLowHopCarryover) {
             return null
         }
+        val windowStart = arrivalWindowStartSample
         val all = samples()
         val frameSamples = max(1, sampleRate / 50)
+        if (zeroHopCarryover) {
+            // 仅当紧接在被拒非机主句之后且 t=0 起就在连续说话（被 pre_target 截断的尾音延续），才允许零跳到达切分；
+            // 若 t=0 为静音后机主开口短句再停顿，禁止误切机主首词。
+            val initialEnd = min(all.size, frameSamples * 8)
+            if (speechSamplesEstimate(all, 0, initialEnd) < frameSamples * 4) {
+                resolutionReason = "arrival-zero-hop-silent-head"
+                return null
+            }
+        }
         val searchStart = max(0, windowStart - hopSamples)
-        val searchEnd = min(retainedSamples, windowStart + windowSamples)
+        val searchEnd = min(retainedSamples, max(arrivalConfirmedEndSample, windowStart + windowSamples))
         // 静音段从缓冲起点开始统计（交接停顿可能在搜索起点之前就开始），只要求它结束在搜索范围内。
-        val valley = lastQuietRun(all, 0, searchEnd, frameSamples, (sampleRate * ARRIVAL_VALLEY_MIN_SEC).roundToInt(), endAfter = searchStart)
+        var valley = lastQuietRun(all, 0, searchEnd, frameSamples, (sampleRate * ARRIVAL_VALLEY_MIN_SEC).roundToInt(), endAfter = searchStart)
+        val confirmLeadSamples = (sampleRate * 0.35).roundToInt()
+        if (valley != null && arrivalConfirmedEndSample > valley.second &&
+            speechSamplesEstimate(all, valley.second, arrivalConfirmedEndSample) < confirmLeadSamples) {
+            val earlierValley = lastQuietRun(
+                all, 0, valley.first, frameSamples, (sampleRate * ARRIVAL_VALLEY_MIN_SEC).roundToInt(), endAfter = searchStart,
+            )
+            if (earlierValley != null &&
+                speechSamplesEstimate(all, earlierValley.second, arrivalConfirmedEndSample) >= confirmLeadSamples) {
+                valley = earlierValley
+            }
+        }
         val cutSample: Int
         val speech: Int
         val minimumSpeech: Int
         val how: String
         if (valley != null && valley.second > 0 && valley.second < retainedSamples) {
-            cutSample = valley.second
+            val quietSpan = valley.second - valley.first
+            val preRoll = min(quietSpan / 4, (sampleRate * 0.035).roundToInt())
+            cutSample = valley.second - preRoll
             speech = speechSamplesEstimate(all, 0, valley.first)
-            minimumSpeech = minimumPrefixSpeechSamples
+            minimumSpeech = if (zeroHopCarryover) {
+                min(minimumPrefixSpeechSamples, (sampleRate * 0.20).roundToInt())
+            } else {
+                minimumPrefixSpeechSamples
+            }
+            if (speechSamplesEstimate(all, cutSample, all.size) < (sampleRate * 0.20).roundToInt()) {
+                resolutionReason = "arrival-suffix-speech-too-short"
+                return null
+            }
             how = "valley"
-        } else {
+        } else if (preTargetSpeechLowHops > 0 && windowStart > 0 && windowStart < retainedSamples) {
             cutSample = windowStart
             speech = speechSamplesEstimate(all, 0, windowStart)
             minimumSpeech = minimumUnalignedPrefixSpeechSamples
             how = "window-start"
+        } else {
+            resolutionReason = "arrival-no-safe-prefix:$windowStart"
+            return null
         }
         if (speech < minimumSpeech) {
             resolutionReason = "arrival-prefix-speech-too-short:$how:$speech"
@@ -448,6 +486,11 @@ internal class SpeakerTurnFinalizer(
 
         val frameSamples = max(1, (sampleRate / 50.0).roundToInt())
         val refineSamples = windowSamples
+        val rightMinSamples = if (atFinish) {
+            min(refineSamples, max(frameSamples, (sampleRate * 0.50).roundToInt()))
+        } else {
+            refineSamples
+        }
         val candidates = mutableListOf<Int>()
         var candidateLackedContext = false
         var strongCandidateLackedRightContext = false
@@ -456,7 +499,7 @@ internal class SpeakerTurnFinalizer(
             if (candidate < searchStart || candidate > searchEnd ||
                 candidate <= 0 || candidate >= all.size || candidates.contains(candidate)
             ) return
-            if (candidate < refineSamples || all.size - candidate < refineSamples) {
+            if (candidate < refineSamples || all.size - candidate < rightMinSamples) {
                 candidateLackedContext = true
                 if (strong && all.size - candidate < refineSamples) {
                     strongCandidateLackedRightContext = true
@@ -468,7 +511,19 @@ internal class SpeakerTurnFinalizer(
         for (hint in boundaryHintsSamples) addCandidate(hint.toDouble(), strong = true)
         val hintedCandidateCount = candidates.size
         val quietRun = findQuietRun(all, searchStart, searchEnd, frameSamples)
+        var quietBandStart = -1
+        var quietBandEnd = -1
         if (quietRun != null) {
+            val quietSpan = quietRun.second - quietRun.first
+            // 停顿切点放在静音开始后最多 200 ms（且不超过半个静音段）：完整保留机主尾音衰减，
+            // 同时左侧 1.5 s 窗不被长静音稀释；右侧仍保留足够静音与新说话人（不再回落到字中切掉尾字）。
+            val quietMarginCut = min(
+                quietRun.second,
+                quietRun.first + min(quietSpan / 2, (sampleRate * 0.20).roundToInt()),
+            )
+            quietBandStart = quietRun.first + min(quietSpan / 2, (sampleRate * 0.12).roundToInt())
+            quietBandEnd = quietRun.second
+            addCandidate(quietMarginCut.toDouble())
             addCandidate(
                 alignAfterQuietRun(quietRun.first, quietRun.second, tokenTimestampsSec, frameSamples, all.size)
                     .toDouble(),
@@ -517,29 +572,33 @@ internal class SpeakerTurnFinalizer(
         val acoustic = candidates.subList(preferredCandidateCount, candidates.size).toMutableList()
         val acousticContrast = acoustic.associateWith { contrastIndex.contrast(it, refineSamples) }
         acoustic.sortByDescending { acousticContrast[it] ?: 0f }
-        // 词边界比能量对比更接近真实换人点：先按"离搜索区间中心最近"排两个 token 候选，
-        // 再补保守前缀与能量对比候选，最多校验四个（每个两次 embedding，仍有界）。
+        // 静音间隙候选优先进入前 4 个校验，避免被滞后/字中的 token 候选挤出，再补 token 与能量对比候选。
         val center = (searchStart + searchEnd) / 2
         val tokenRanked = tokenCandidates.distinct().sortedBy { kotlin.math.abs(it - center) }
-        val ranked = (tokenRanked.take(2) + hinted.take(1) + preferred.take(1) + acoustic).distinct()
+        val ranked = (hinted.take(1) + preferred.take(2) + tokenRanked.take(2) + acoustic).distinct()
         val maximumScoredCandidates = 4
 
         var bestCandidate = -1
+        var bestInQuiet = false
         var bestLeft = Float.NEGATIVE_INFINITY
         var bestRight = Float.POSITIVE_INFINITY
         var bestMargin = Float.NEGATIVE_INFINITY
         fun evaluate(point: Int) {
             val leftStart = point - refineSamples
-            val rightEnd = point + refineSamples
+            val rightEnd = min(all.size, point + refineSamples)
             val leftScore = scoreRange(all.copyOfRange(leftStart, point), leftStart, point) ?: return
             val rightScore = scoreRange(all.copyOfRange(point, rightEnd), point, rightEnd) ?: return
             if (leftScore < threshold || rightScore >= threshold ||
                 leftScore - rightScore < MINIMUM_SPEAKER_SCORE_MARGIN ||
                 rightScore > threshold - MINIMUM_NON_TARGET_THRESHOLD_MARGIN + SCORE_EPSILON
             ) return
+            val inQuiet = quietBandStart >= 0 && point in quietBandStart..quietBandEnd
             val margin = leftScore - rightScore
-            if (margin > bestMargin || (margin == bestMargin && point > bestCandidate)) {
+            val beats = (inQuiet && !bestInQuiet) ||
+                (inQuiet == bestInQuiet && (margin > bestMargin || (margin == bestMargin && point > bestCandidate)))
+            if (beats) {
                 bestCandidate = point
+                bestInQuiet = inQuiet
                 bestLeft = leftScore
                 bestRight = rightScore
                 bestMargin = margin
@@ -585,6 +644,7 @@ internal class SpeakerTurnFinalizer(
         pendingCandidatePrefixEndSample = -1
         preTargetSpeechLowHops = 0
         arrivalWindowStartSample = -1
+        arrivalConfirmedEndSample = -1
     }
 
     private fun findQuietRun(samples: FloatArray, start: Int, end: Int, frameSamples: Int): Pair<Int, Int>? {
