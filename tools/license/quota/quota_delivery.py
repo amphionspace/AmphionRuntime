@@ -36,7 +36,7 @@ from vendor_quota import issue_quota  # noqa: E402
 SCHEMA = 1
 PROD_KEY = ".secure/amphion-license-private.pem"
 LEDGER = "delivery/quota-delivery-history.json"
-ZIP_MEMBERS = frozenset({"quota.json", "README.md", "QUOTA_MANIFEST.json", "SHA256SUMS.txt"})
+ZIP_MEMBERS = frozenset({"quota.json", "README.md", "TRUSTED_ROOTS.txt", "QUOTA_MANIFEST.json", "SHA256SUMS.txt"})
 REQUEST_KEYS = {
     "requestId", "quotaId", "deliveryId", "customerId", "projectId", "reason", "contractRef", "issuedAt",
     "maxDevices", "features", "issueNotAfter", "licenseExpiresAt", "sdkMajor", "maintenanceUntil",
@@ -213,10 +213,27 @@ def issue(*, repo: Path, request_path: Path, enrollment_path: Path, plan_path: P
                 "siteKeyId": plan["enrollment"]["siteKeyId"], "planSha256": plan["planSha256"],
                 "toolCommit": ld._git(repo, "rev-parse", "HEAD"), "operator": operator,
                 "issuedAt": r["issuedAt"]}
+    roots = sorted(embedded)
+    root_flags = " \\\n  ".join(f'--trusted-root "{k}"' for k in roots)
+    root_fps = "\n".join(f"# {i}. SHA-256: {_sha(qc.b64d(k))}" for i, k in enumerate(roots, 1))
+    trusted_roots_txt = (
+        "# 4Hz 端侧 SDK 内置根公钥（X.509 SubjectPublicKeyInfo DER, Base64）\n"
+        "# 与 Android / 鸿蒙 ASR & TTS 正式 SDK 内置信任集一致：\n"
+        f"{root_fps}\n"
+        + "\n".join(roots) + "\n"
+    )
+    readme_fps = "\n".join(f"- `{_sha(qc.b64d(k))}`" for k in roots)
     readme = (f"# 额度证书 {r['quotaId']}\n\n授权数量 {r['maxDevices']} 台，签发截止 {r['issueNotAfter']}。\n"
-              "在客户内网签发点执行：\n\n```bash\nsite_issuer.py --site-dir <目录> install-quota --quota quota.json "
-              "--trusted-root <SDK 内置根公钥>\n```\n" + ("" if production else "\n**演练产物，不得交付客户。**\n"))
+              "\n## 安装前准备\n\n"
+              "1. 校验交付包文件完整性（仅确认传输未损坏，不能替代根公钥信任核对）：`sha256sum -c SHA256SUMS.txt`\n"
+              f"2. 通过独立可信渠道核对 `TRUSTED_ROOTS.txt` 中正式根公钥的 SHA-256 指纹：\n{readme_fps}\n"
+              "3. 不回显读取签发点私钥口令并导出：`read -r -s -p \"Site passphrase: \" AMPHION_SITE_PASSPHRASE && echo && export AMPHION_SITE_PASSPHRASE`（用完后 `unset AMPHION_SITE_PASSPHRASE`）。\n\n"
+              "## 在客户内网签发点安装\n\n```bash\npython3 site_issuer.py --site-dir <目录> --witness <另一介质>/witness.json \\\n"
+              f"  install-quota --quota quota.json \\\n  {root_flags}\n```\n"
+              "\n> 根公钥清单同时保存在同目录 `TRUSTED_ROOTS.txt` 中。\n"
+              + ("" if production else "\n**演练产物，不得交付客户。**\n"))
     files = {"quota.json": quota_bytes, "README.md": readme.encode(),
+             "TRUSTED_ROOTS.txt": trusted_roots_txt.encode(),
              "QUOTA_MANIFEST.json": (json.dumps(manifest, ensure_ascii=False, indent=1) + "\n").encode()}
     files["SHA256SUMS.txt"] = "".join(f"{_sha(b)}  {n}\n" for n, b in sorted(files.items())).encode()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -269,8 +286,13 @@ def verify(*, repo: Path, zip_path: Path, plan_path: Path, request_path: Path, e
     sums = "".join(f"{_sha(files[n])}  {n}\n" for n in sorted(files) if n != "SHA256SUMS.txt")
     if files["SHA256SUMS.txt"].decode() != sums:
         raise QuotaDeliveryError("SHA256SUMS mismatch")
+    roots = sorted(_sdk_roots(repo))
     env = qc.strict_loads(files["quota.json"])
-    q_bytes, quota = qc.open_envelope(env, sorted(_sdk_roots(repo)), qc.T_QUOTA, "QUOTA_SIGNATURE_INVALID")
+    q_bytes, quota = qc.open_envelope(env, roots, qc.T_QUOTA, "QUOTA_SIGNATURE_INVALID")
+    roots_text = files["TRUSTED_ROOTS.txt"].decode()
+    for root in roots:
+        if root not in roots_text:
+            raise QuotaDeliveryError("TRUSTED_ROOTS.txt missing SDK root key")
     qc.validate_quota(quota)
     enroll = plan["enrollment"]
     expect = {"quotaId": r["quotaId"], "customer": enroll["customer"], "projectId": r["projectId"],

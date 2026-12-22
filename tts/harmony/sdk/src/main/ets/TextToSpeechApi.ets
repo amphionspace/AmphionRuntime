@@ -4,6 +4,9 @@ import { audio } from '@kit.AudioKit';
 import { bundleManager } from '@kit.AbilityKit';
 import deviceInfo from '@ohos.deviceInfo';
 import { HarmonyLicenseVerifier, AmphionLicenseStatus } from './License';
+import { isQuotaChain } from './QuotaChain';
+import { HuksQuotaDeviceKey } from './QuotaDeviceKey';
+import { PreferencesClockWatermark } from './QuotaLicense';
 import { AudioTransforms, lengthScaleForSpeed } from './AudioTransforms';
 import { PcmChunkQueue } from './PcmChunkQueue';
 import {
@@ -3627,6 +3630,40 @@ export class TextToSpeechSdk {
 
   private static async activateLicense(licenseText: string, callback: LicenseActivationCallback): Promise<void> {
     const pub = HarmonyLicenseVerifier.publicKey();
+    if (isQuotaChain(licenseText)) {
+      const serial = readDeviceSerial();
+      const bundleName = TextToSpeechSdk.context?.applicationInfo.name;
+      const clock = TextToSpeechSdk.context !== undefined
+        ? new PreferencesClockWatermark(TextToSpeechSdk.context)
+        : undefined;
+      const status = await HarmonyLicenseVerifier.evaluateQuotaChain(
+        licenseText,
+        bundleName,
+        serial,
+        pub,
+        1,
+        '',
+        new HuksQuotaDeviceKey(),
+        clock,
+      );
+      if (!status.valid) {
+        const infoStatus =
+          status.errorCode === TtsErrorCode.LICENSE_EXPIRED || status.errorCode === TtsErrorCode.LICENSE_MAINTENANCE_EXPIRED ? 1 : 2;
+        TextToSpeechSdk.recordLicenseFailure(status.errorCode, status.message);
+        TextToSpeechSdk.licenseInfo = TextToSpeechSdk.buildLicenseInfo(infoStatus, []);
+        callback.onError(status.errorCode, status.message);
+        return;
+      }
+      TextToSpeechSdk.licensed = true;
+      TextToSpeechSdk.licenseInfo = TextToSpeechSdk.buildLicenseInfo(0, status.features);
+      const result = new LicenseActivationResult();
+      result.errorCode = 0;
+      result.errorMessage = '';
+      result.remainingDays = -1;
+      result.authorizedFeatures = status.features;
+      callback.onResult(result);
+      return;
+    }
     if (pub.trim().length === 0) {
       // SECURITY: 未注入公钥(unarmed)——下面的签名校验对任意 license 直接放行(fail-open)。正式发布/交付
       // 构建绝不能走到这里。此告警用于在错误清空了内置公钥的 release 构建里第一时间暴露问题(配合
