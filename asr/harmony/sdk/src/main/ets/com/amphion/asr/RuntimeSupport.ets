@@ -78,6 +78,7 @@ export class PendingSpeakerFinal {
   speakerVadBestTargetScore?: number;
   speakerVadLastScore?: number;
   hasEvidence: boolean;
+  forceRejectArrivalPrefix: boolean;
 
   constructor(result: AsrResult, samples: Float32Array, endpointAtMs: number,
     decodeDurationMs: number, postProcessMs: number, utteranceIndex: number,
@@ -86,7 +87,8 @@ export class PendingSpeakerFinal {
     speakerVadEnabled: boolean, speakerVadThreshold: number, speakerVadRejectCurrent: boolean,
     speakerVadTargetConfirmed: boolean, speakerVadBestTargetScore: number | undefined,
     speakerVadLastScore: number | undefined,
-    hasEvidence: boolean) {
+    hasEvidence: boolean,
+    forceRejectArrivalPrefix: boolean = false) {
     this.result = result;
     this.samples = samples;
     this.endpointAtMs = endpointAtMs;
@@ -105,6 +107,7 @@ export class PendingSpeakerFinal {
     this.speakerVadBestTargetScore = speakerVadBestTargetScore;
     this.speakerVadLastScore = speakerVadLastScore;
     this.hasEvidence = hasEvidence;
+    this.forceRejectArrivalPrefix = forceRejectArrivalPrefix;
   }
 }
 

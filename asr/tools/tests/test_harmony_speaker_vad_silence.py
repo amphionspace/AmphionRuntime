@@ -545,6 +545,88 @@ assert.equal(s.prepareCalls, 1, 'speech-bearing below window must start prefix p
                             (ROOT / 'asr/tools/tests/ts_extension_loader.mjs').as_uri(), str(harness)],
                            check=True, cwd=ROOT)
 
+    def test_unaligned_clean_split_retry_reslices_to_next_speaker_vad_deadline(self):
+        source = RUNTIME.read_text()
+        feed = method_body(source, 'feedChunkAndDecodeAsync')
+        trigger = method_body(source, 'triggerSpeakerVadEndpointAsync')
+        enqueue = method_body(source, 'enqueueSpeakerVadInference')
+        request = 'class SpeakerVadInferenceRequest' + SUPPORT.read_text().split(
+            'class SpeakerVadInferenceRequest', 1)[1].split('\nexport ', 1)[0]
+        script = f"""
+import assert from 'node:assert/strict';
+import {{ SpeakerInferenceLane, shouldSettleSpeakerInferenceBeforeNextSlice }} from {LANE.as_uri()!r};
+import {{ SpeakerPcmBuffers }} from {RUNTIME.with_name('SpeakerPcmBuffers.ts').as_uri()!r};
+import {{ SpeakerVadScoreScheduler }} from {RUNTIME.with_name('SpeakerVadScoreScheduler.ts').as_uri()!r};
+import {{ SpeakerTurnFinalizer, SpeakerTurnSplit }} from {FINALIZER.as_uri()!r};
+const ASR_SAMPLE_RATE_HZ = 16000;
+const Logger = {{ metric() {{}}, w(message) {{ throw new Error(message); }} }};
+class AsrResult {{}}
+{request}
+class Session {{
+  speakerVadEnabled = true; svTurnFailOpen = false; svTargetConfirmed = false;
+  svBelowCount = 0; svRejectCurrentUtterance = true; svAwaitingTargetAfterDeparture = false;
+  svPrecededByRejectedUtterance = false; svEndpointReady = true; svSilentDeparturePending = false;
+  svInferenceLoopActive = false; svQueuedInferences = []; vadEndpointPending = false;
+  recognizerResetGeneration = 1; publicSamplesFed = 0;
+  speakerInferenceLane = new SpeakerInferenceLane();
+  svScoreScheduler = new SpeakerVadScoreScheduler(24000, 8000);
+  svTurnFinalizer = new SpeakerTurnFinalizer(16000, 24000, 8000, 2, 400000);
+  speakerPcmBuffers = new SpeakerPcmBuffers(400000);
+  effectiveSpeechBuffer = {{ observe() {{}}, confirmSpeech() {{}}, reset() {{}}, hasVadSpeechEvidence: () => false }};
+  targetExtractor = undefined; targetSpeaker = undefined;
+  config = {{ threshold: 0.35, winSec: 1.5, hopSec: 0.5, consecutiveBelow: 2 }};
+  callbackGate = {{ isClosed: () => false, invoke: f => {{ f(); return true; }} }};
+  reentryQueue = {{ consumeStopAtEndpoint: () => false }};
+  callback = {{}};
+  vad = undefined; recognizer = undefined;
+  initialSilenceTracker = {{ isArmed: () => false, hasTimedOut: () => false, observeAcousticSamples() {{}} }};
+  observed = []; committed = 0;
+  effectiveSpeakerVad() {{ return this.config; }}
+  speakerVadScoreScheduler() {{ return this.svScoreScheduler; }}
+  speakerTurnFinalizer() {{ return this.svTurnFinalizer; }}
+  speakerVadSpeechWasActive() {{ return true; }}
+  async drainSpeakerInferenceAsync() {{ return true; }}
+  async advanceVadGateAsync() {{ return {{ vadEndpoint: false }}; }}
+  async feedRecognizerAsync() {{}}
+  emitSpeakerVadEndpoint() {{ return true; }}
+  restartRejectedSpeakerTurn() {{}}
+  restartStreamAfterUtterance() {{}}
+  notifyStopped() {{}}
+  async prepareVadEndpointSpeakerScoreAsync() {{ return true; }}
+  dispatchFinal() {{ return true; }}
+  resetVadGateState() {{ this.svScoreScheduler.reset(); this.svEndpointReady = false; }}
+  async commitCleanSpeakerTurnAsync() {{
+    this.committed += 1;
+    // 模拟非 320 对齐切点后的重放：还差 295 样本到达下一个 32000 截止点，小于传入的 320。
+    this.svPendingSplit = undefined;
+    this.resetVadGateState();
+    this.svScoreScheduler.observe(24000);
+    this.svScoreScheduler.observe(7705);
+    assert.equal(this.svScoreScheduler.samplesUntilNextScore(), 295);
+    return true;
+  }}
+  async finalizeReadySpeakerEndpointAsync() {{ await this.triggerSpeakerVadEndpointAsync(); }}
+  enqueueSpeakerVadInference(samplesInChunk) {{
+    this.observed.push(samplesInChunk);
+    {enqueue}
+  }}
+  async triggerSpeakerVadEndpointAsync() {{ {trigger} }}
+  async feedChunkAndDecodeAsync(rawSamples, processedSamples, replay = false) {{ {feed} }}
+}}
+const s = new Session();
+s.svPendingSplit = new SpeakerTurnSplit(87975, new Float32Array(1), new Float32Array(1), new Float32Array(1), new Float32Array(1), true);
+const pcm = new Float32Array(320);
+await s.feedChunkAndDecodeAsync(pcm, pcm, false);
+assert.equal(s.committed, 1, 'pending split must commit even when svRejectCurrentUtterance is true');
+assert.deepEqual(s.observed, [295, 25], 'retry after clean split must reslice to 295 + 25 instead of throwing');
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            harness = Path(directory) / 'reslice-after-split.mts'
+            harness.write_text(script)
+            subprocess.run(['node', '--experimental-strip-types', '--experimental-loader',
+                            (ROOT / 'asr/tools/tests/ts_extension_loader.mjs').as_uri(), str(harness)],
+                           check=True, cwd=ROOT)
+
 
 if __name__ == '__main__':
     unittest.main()

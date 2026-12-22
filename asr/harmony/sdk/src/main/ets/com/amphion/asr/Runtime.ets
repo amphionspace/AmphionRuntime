@@ -62,6 +62,7 @@ import { PreferencesClockWatermark } from './QuotaLicense';
 import { InitialSilenceTracker } from './InitialSilenceTracker';
 import { EffectiveSpeechBuffer } from './EffectiveSpeechBuffer';
 import { SpeakerPcmBuffers } from './SpeakerPcmBuffers';
+import { SpeakerWindowMemo } from './SpeakerWindowMemo';
 import { SpeakerVadScoreScheduler } from './SpeakerVadScoreScheduler';
 import { FinalTailFlushPlanner } from './FinalTailFlushPlanner';
 import { RecognizerPoolPolicy } from './RecognizerPoolPolicy';
@@ -76,6 +77,7 @@ import {
   shouldRejectSpeakerVadFinal,
   speakerFinalGateScore,
   speakerFinishSliceGateScore,
+  speakerSlidingWindowStarts,
   speakerStreamingConfirmCounts
 } from './SpeakerTurnFinalizer';
 import { speechAlignedTail } from './SpeakerTailWindow';
@@ -160,6 +162,8 @@ const FINAL_TAIL_SINGLE_DECODE_MIN_PADDING_MS: number = 320;
 const SPEAKER_FINAL_TAIL_MIN_PADDING_MS: number = 800;
 // 收尾离场切片长度（与安卓 FINISH_DEPARTURE_SLICE_MS 相同）：0.8 s 漏判更少，但机主对照误判 1% → 4%。
 const FINISH_DEPARTURE_SLICE_MS: number = 1200;
+const ARRIVAL_MIN_PREFIX_SPEECH_SEC: number = 0.3;
+const ARRIVAL_MIN_PREFIX_SPEECH_NO_VALLEY_SEC: number = 1.0;
 const SPEAKER_TURN_SEGMENTATION_MODEL: string = 'pyannote-segmentation-3.0.onnx';
 
 // Unresolved reasons that mean "the boundary could not be placed", as opposed to "this is not a
@@ -1416,6 +1420,7 @@ export class AsrSession {
   private targetExtractorLoad?: Promise<SpeakerEmbeddingExtractor>;
   private speakerTurnSegmenterLoad?: Promise<void>;
   private speakerTurnSegmenterUnavailable: boolean = false;
+  private speakerWindowMemo: SpeakerWindowMemo = new SpeakerWindowMemo(256);
   private targetSpeaker?: Float32Array;
   private targetSpeakerTemplates: Float32Array[] = [];
   // 只供 final 打分的多尺度模板（整文件 + 2 s 分段，缺陷 #97 第二轮）。为空时 final 退回
@@ -1442,6 +1447,7 @@ export class AsrSession {
   private svAwaitingTargetAfterDeparture: boolean = false;
   /** 本会话是否已经发布过一条机主 final，见 speakerStreamingConfirmCounts（缺陷 #87）。 */
   private svTargetPublishedInSession: boolean = false;
+  private svPrecededByRejectedUtterance: boolean = false;
   private svBestTargetScore?: number;
   private svTurnFinalizer?: SpeakerTurnFinalizer;
   private svPendingSplit?: SpeakerTurnSplit;
@@ -2103,6 +2109,7 @@ export class AsrSession {
     this.pendingSpeakerFinals = [];
     this.discardPreparedSpeakerTurnPrefix();
     this.speakerPcmBuffers.clearAll();
+    this.speakerWindowMemo.clear();
     this.effectiveSpeechBuffer.reset();
     // 归还 VAD 到空闲池,供后续会话复用(顺序场景保持 RSS 平)。closed 早退保证同一实例只归还一次,
     // 避免重复入池后被两个会话同时取出而重现共享污染。
@@ -2327,7 +2334,8 @@ export class AsrSession {
   }
 
   private dispatchFinal(endpointTriggered: boolean, decodeDurationMs: number,
-    isLast: boolean = false, audioEndSample: number = this.publicSamplesFed): boolean {
+    isLast: boolean = false, audioEndSample: number = this.publicSamplesFed,
+    forceReject: boolean = false): boolean {
     this.partialPreview?.stop();
     const native = this.recognizer.getResult(this.stream);
     if (native.text.length > 0) this.partialPreview?.finishForSession();
@@ -2456,7 +2464,8 @@ export class AsrSession {
       this.svTargetConfirmed,
       this.svBestTargetScore,
       this.lastSpeakerVadScore,
-      scoreEvidence);
+      scoreEvidence,
+      forceReject);
     this.utteranceStartMs = Date.now();
     this.pcmBytesAccepted = 0;
     this.firstPcmMs = -1;
@@ -2498,20 +2507,26 @@ export class AsrSession {
         speakerFinalGateScore(pending.speakerVadThreshold,
           this.speakerVadGateConfirmed(pending));
     }
+    // 到达前缀自身分数若已达到未确认安全门限（0.45+），不再盲拒（修复室内真机高分前缀被误截）。
+    const arrivalFloor = speakerFinalGateScore(pending.speakerVadThreshold, false);
+    const arrivalForceReject = pending.forceRejectArrivalPrefix &&
+      (pending.result.speakerScore === undefined || pending.result.speakerScore < arrivalFloor);
+    const effectiveRejectCurrent = pending.speakerVadRejectCurrent || arrivalForceReject;
     const speakerVadReject = shouldRejectSpeakerVadFinal(
-      pending.speakerVadEnabled, pending.speakerVadRejectCurrent,
+      pending.speakerVadEnabled, effectiveRejectCurrent,
       pending.speakerVadTargetConfirmed, pending.result.isTargetSpeaker);
     if (pending.speakerVadEnabled) {
       // 分数与门限一起落日志：精度评测要看机主最低分和非机主最高分离门限各有多远，
       // 只有 reject 结果看不出余量。
       const gateScore = speakerFinalGateScore(pending.speakerVadThreshold,
         this.speakerVadGateConfirmed(pending));
+      const gateRejected = speakerVadReject || pending.result.isTargetSpeaker === false;
       Logger.metric(`kind=SPEAKER_FINAL_GATE sessionId=${this.sessionId} ` +
-        `isLast=${pending.result.isLast} reject=${speakerVadReject} ` +
+        `isLast=${pending.result.isLast} reject=${gateRejected} ` +
         `targetConfirmed=${pending.speakerVadTargetConfirmed} ` +
         `bestWindow=${pending.speakerVadBestTargetScore === undefined ? 'none' :
           pending.speakerVadBestTargetScore.toFixed(3)} ` +
-        `rejectCurrent=${pending.speakerVadRejectCurrent} hasEvidence=${pending.hasEvidence} ` +
+        `rejectCurrent=${effectiveRejectCurrent} hasEvidence=${pending.hasEvidence} ` +
         `score=${pending.result.speakerScore === undefined ? 'none' :
           pending.result.speakerScore.toFixed(3)} gateScore=${gateScore.toFixed(3)} ` +
         `pcmMs=${Math.round(pending.samples.length * 1000 / ASR_SAMPLE_RATE_HZ)} ` +
@@ -2534,6 +2549,7 @@ export class AsrSession {
     }
     if (this.callbackGate.isClosed()) return;
     if (pending.result.isTargetSpeaker === false) {
+      this.svPrecededByRejectedUtterance = true;
       if (!this.callbackGate.invoke((): void => {
         this.callback.onFinalRejected?.(pending.result);
       })) return;
@@ -2541,6 +2557,7 @@ export class AsrSession {
       // 真正发布了一条机主 final，才认为换人后的重放段重新确认了目标。
       this.svAwaitingTargetAfterDeparture = false;
       this.svTargetPublishedInSession = true;
+      this.svPrecededByRejectedUtterance = false;
       if (!this.callbackGate.invoke((): void => {
         this.callback.onFinal?.(pending.result.text, pending.result.confidence);
       })) return;
@@ -2754,16 +2771,16 @@ export class AsrSession {
     processedSamples: Float32Array, replay: boolean = false): Promise<void> {
     if (this.callbackGate.isClosed() ||
       (!replay && this.initialSilenceTracker.hasTimedOut())) return;
+    let replayedBoundary = false;
     if (!replay && this.svEndpointReady) {
       // The async scorer can settle between public audio submissions. Close that boundary before
       // observing this slice, then feed the slice into the freshly reset/replayed stream.
       await this.finalizeReadySpeakerEndpointAsync();
       if (this.callbackGate.isClosed() || this.svEndpointReady) return;
-      await this.feedChunkAndDecodeAsync(rawSamples, processedSamples, replay);
-      return;
+      replayedBoundary = true;
     }
     const speakerVadConsecutiveBelow = this.effectiveSpeakerVad()?.consecutiveBelow ?? 1;
-    if (!replay && shouldSettleSpeakerInferenceBeforeNextSlice(
+    if (!replayedBoundary && !replay && shouldSettleSpeakerInferenceBeforeNextSlice(
       this.svInferenceLoopActive, this.svTargetConfirmed, this.svBelowCount,
       speakerVadConsecutiveBelow, this.svAwaitingTargetAfterDeparture)) {
       // Settle the score for already-owned PCM before assigning this slice to an utterance. A low
@@ -2773,23 +2790,39 @@ export class AsrSession {
       if (this.svEndpointReady) {
         await this.finalizeReadySpeakerEndpointAsync();
         if (this.callbackGate.isClosed() || this.svEndpointReady) return;
-        await this.feedChunkAndDecodeAsync(rawSamples, processedSamples, replay);
-        return;
+        replayedBoundary = true;
       }
     }
     let deferredVadAdvance: VadGateAdvance | undefined;
-    if (!replay && this.svSilentDeparturePending) {
+    if (!replayedBoundary && !replay && this.svSilentDeparturePending) {
       deferredVadAdvance = await this.advanceVadGateAsync(rawSamples, replay);
       if (this.callbackGate.isClosed()) return;
       if (!deferredVadAdvance.vadEndpoint && this.vad?.isDetected()) {
         // Keep returning PCM outside the old turn until its boundary settles. A clean split
         // replays its old suffix, while an unresolved fallback clears it; neither owns this slice.
         await this.triggerSpeakerVadEndpointAsync();
-        if (!this.callbackGate.isClosed()) {
-          await this.feedChunkAndDecodeAsync(rawSamples, processedSamples, replay);
-        }
-        return;
+        replayedBoundary = true;
+        deferredVadAdvance = undefined;
       }
+    }
+    if (replayedBoundary) {
+      // 干净切分重放后缀后，scheduler 到下个打分点的剩余样本数（由非帧对齐切点决定，如 295）
+      // 可能小于外层已切好的 rawSamples（如 320），必须在递归前重新按 deadline 切片。
+      let offset = 0;
+      while (offset < rawSamples.length && !this.callbackGate.isClosed() &&
+        (replay || !this.initialSilenceTracker.hasTimedOut())) {
+        let chunkSize = rawSamples.length - offset;
+        const scheduler = this.speakerVadEnabled ? this.svScoreScheduler : undefined;
+        if (scheduler !== undefined) {
+          chunkSize = Math.min(chunkSize, scheduler.samplesUntilNextScore());
+        }
+        await this.feedChunkAndDecodeAsync(
+          rawSamples.slice(offset, offset + chunkSize),
+          processedSamples.slice(offset, offset + chunkSize),
+          replay);
+        offset += chunkSize;
+      }
+      return;
     }
     if (!replay) this.publicSamplesFed += rawSamples.length;
     if (!replay) this.partialPreview?.observe(processedSamples);
@@ -3092,14 +3125,16 @@ export class AsrSession {
     this.vadEndpointPending = false;
     const stopAtEndpoint = this.pendingVadStopAtEndpoint;
     this.pendingVadStopAtEndpoint = false;
-    if (this.svEndpointReady && this.svRejectCurrentUtterance) {
+    if (this.svEndpointReady && this.svRejectCurrentUtterance && this.svPendingSplit === undefined) {
+      this.svPrecededByRejectedUtterance = true;
       const rejected = new AsrResult();
       rejected.speakerScore = this.lastSpeakerVadScore;
       rejected.isTargetSpeaker = false;
       rejected.isLast = stopAtEndpoint;
       this.callbackGate.invoke((): void => { this.callback.onFinalRejected?.(rejected); });
       if (stopAtEndpoint) this.notifyStopped(); else this.restartStreamAfterUtterance('vad-speaker-rejected');
-    } else if (this.svEndpointReady && this.commitCleanSpeakerTurn(stopAtEndpoint, true)) {
+    } else if ((this.svEndpointReady || this.svPendingSplit !== undefined) &&
+      this.commitCleanSpeakerTurn(stopAtEndpoint, true)) {
       return;
     } else {
       this.dispatchFinal(true, 0, stopAtEndpoint);
@@ -3115,7 +3150,8 @@ export class AsrSession {
     this.pendingVadStopAtEndpoint = false;
     const nativeEndpointTransition = this.pendingNativeEndpointTransition;
     this.pendingNativeEndpointTransition = undefined;
-    if (this.svEndpointReady && this.svRejectCurrentUtterance) {
+    if (this.svEndpointReady && this.svRejectCurrentUtterance && this.svPendingSplit === undefined) {
+      this.svPrecededByRejectedUtterance = true;
       const rejected = new AsrResult();
       rejected.speakerScore = this.lastSpeakerVadScore;
       rejected.isTargetSpeaker = false;
@@ -3136,7 +3172,7 @@ export class AsrSession {
       // computeCleanPrefixSpeakerScoreAsync——机主前缀于是带着"前缀+非机主后缀"的混合
       // 分数发布出去。切分提交时前缀分数与前缀解码并行，拿不到切分时才在 dispatchFinal
       // 之前补算，两条路都不进同步 ONNX。
-      if ((this.svEndpointReady || this.svSilentDeparturePending) &&
+      if ((this.svEndpointReady || this.svSilentDeparturePending || this.svPendingSplit !== undefined) &&
         await this.commitCleanSpeakerTurnAsync(stopAtEndpoint, true)) return;
       // A supported live Speaker VAD reset can invalidate clean-turn work while it is awaiting
       // native inference. Re-prepare under the new generation before falling back to the full final.
@@ -3408,6 +3444,28 @@ export class AsrSession {
     const extractor = this.targetExtractor;
     const targetSpeaker = this.targetSpeaker;
     if (config === undefined || extractor === undefined || targetSpeaker === undefined) return;
+    const winSamples = this.speakerScoringWindowSamples();
+    if (samples.length > winSamples) {
+      const score = this.scoreSamples(samples, true);
+      if (score === undefined) {
+        this.callbackGate.invoke((): void => {
+          this.callback.onDebug?.(
+            `speaker score unavailable: extractor-not-ready pcmMs=${Math.round(
+              samples.length * 1000 / ASR_SAMPLE_RATE_HZ)}`);
+        });
+        return;
+      }
+      result.speakerScore = score;
+      result.isTargetSpeaker = score >= config.threshold;
+      return;
+    }
+    const cached = this.speakerWindowMemo.lookup(samples, 0, samples.length);
+    if (cached !== undefined) {
+      const score = this.targetSimilarity(cached, targetSpeaker, true);
+      result.speakerScore = score;
+      result.isTargetSpeaker = score >= config.threshold;
+      return;
+    }
     const stream = extractor.createStream();
     try {
       const wave: Samples = { samples: samples, sampleRate: 16000 } as Samples;
@@ -3421,6 +3479,7 @@ export class AsrSession {
         return;
       }
       const embedding = extractor.compute(stream);
+      this.speakerWindowMemo.put(samples, embedding, 0, samples.length);
       const score = this.targetSimilarity(embedding, targetSpeaker, true);
       result.speakerScore = score;
       result.isTargetSpeaker = score >= config.threshold;
@@ -3464,6 +3523,24 @@ export class AsrSession {
     }
     if (state === 'target-active' || state === 'target-confirmed') {
       this.discardPreparedSpeakerTurnPrefix();
+      if (state === 'target-confirmed' && this.svTargetPublishedInSession && this.vadSpeechActive) {
+        const arrival = finalizer.resolveArrival(
+          Math.round(ASR_SAMPLE_RATE_HZ * ARRIVAL_MIN_PREFIX_SPEECH_SEC),
+          Math.round(ASR_SAMPLE_RATE_HZ * ARRIVAL_MIN_PREFIX_SPEECH_NO_VALLEY_SEC),
+          this.svPrecededByRejectedUtterance);
+        if (arrival !== undefined) {
+          this.svPendingSplit = arrival;
+          this.svRejectCurrentUtterance = false;
+          Logger.metric(`kind=SPEAKER_TURN sessionId=${this.sessionId} decision=contain-on-arrival ` +
+            `cutSample=${arrival.cutSample} reason=${finalizer.lastResolutionReason()}`);
+          this.vadSpeechActive = false;
+          this.trailingSilenceMs = 0;
+          this.triggerSpeakerVadEndpoint();
+          return true;
+        }
+        Logger.metric(`kind=SPEAKER_TURN sessionId=${this.sessionId} decision=arrival-kept ` +
+          `reason=${finalizer.lastResolutionReason()}`);
+      }
     } else if ((state === 'below' || state === 'departure') && this.vadSpeechActive) {
       this.prepareSpeakerTurnPrefix(finalizer);
     }
@@ -3645,6 +3722,24 @@ export class AsrSession {
     if (state === 'target-active' || state === 'target-confirmed') {
       this.svSilentDeparturePending = false;
       this.discardPreparedSpeakerTurnPrefix();
+      if (state === 'target-confirmed' && this.svTargetPublishedInSession &&
+        (request.speechWasActive || this.vadSpeechActive)) {
+        const arrival = finalizer.resolveArrival(
+          Math.round(ASR_SAMPLE_RATE_HZ * ARRIVAL_MIN_PREFIX_SPEECH_SEC),
+          Math.round(ASR_SAMPLE_RATE_HZ * ARRIVAL_MIN_PREFIX_SPEECH_NO_VALLEY_SEC),
+          this.svPrecededByRejectedUtterance);
+        if (arrival !== undefined) {
+          this.svPendingSplit = arrival;
+          this.svRejectCurrentUtterance = false;
+          this.svContextWaitStartedSample = -1;
+          this.svEndpointReady = true;
+          Logger.metric(`kind=SPEAKER_TURN sessionId=${this.sessionId} decision=contain-on-arrival ` +
+            `cutSample=${arrival.cutSample} reason=${finalizer.lastResolutionReason()} lane=async`);
+          return true;
+        }
+        Logger.metric(`kind=SPEAKER_TURN sessionId=${this.sessionId} decision=arrival-kept ` +
+          `reason=${finalizer.lastResolutionReason()} lane=async`);
+      }
     } else if (state === 'below') {
       if (request.speechWasActive) {
         this.startSpeakerTurnPrefixPreparationAsync(finalizer);
@@ -3694,7 +3789,8 @@ export class AsrSession {
       split = this.resolveSpeakerTurnContainment(finalizer, unresolvedReason);
       if (split === undefined) {
         this.svContextWaitStartedSample = -1;
-        if (!containmentSupported) {
+        const noSafePrefix = finalizer.lastResolutionReason().startsWith('containment-no-safe-prefix:');
+        if (!containmentSupported || noSafePrefix) {
           this.svTurnFailOpen = true;
           this.svEndpointReady = this.vadEndpointPending;
           return this.svEndpointReady;
@@ -3738,7 +3834,8 @@ export class AsrSession {
     this.endpointAtMs = Date.now();
     if (!this.callbackGate.invoke((): void => { this.callback.onEndpoint?.(); })) return;
     const stopAtEndpoint = this.reentryQueue.consumeStopAtEndpoint();
-    if (this.svRejectCurrentUtterance) {
+    if (this.svRejectCurrentUtterance && this.svPendingSplit === undefined) {
+      this.svPrecededByRejectedUtterance = true;
       // Target never showed up in this segment: drop the transcription, surface a rejected result.
       // Rebuild the stream so the rejected (non-target) audio doesn't bias the next utterance.
       const rejected = new AsrResult();
@@ -3782,7 +3879,8 @@ export class AsrSession {
   }
 
   private async triggerSpeakerVadEndpointAsync(): Promise<void> {
-    if (this.svRejectCurrentUtterance) {
+    if (this.svRejectCurrentUtterance && this.svPendingSplit === undefined) {
+      this.svPrecededByRejectedUtterance = true;
       if (!this.emitSpeakerVadEndpoint()) return;
       const stopAtEndpoint = this.reentryQueue.consumeStopAtEndpoint();
       const rejected = new AsrResult();
@@ -4062,6 +4160,73 @@ export class AsrSession {
     this.resetVadGateState();
   }
 
+  private setupEmptyArrivalSuffixStream(speculativeStream: OnlineStream,
+    speculativeStreamStartSample: number, split: SpeakerTurnSplit,
+    isLast: boolean, endpointTriggered: boolean): boolean | undefined {
+    speculativeStream.close();
+    let finishSuffix = isLast;
+    if (!endpointTriggered) {
+      if (!this.emitSpeakerVadEndpoint()) return undefined;
+      if (this.reentryQueue.consumeStopAtEndpoint()) finishSuffix = true;
+    }
+    const suffixStream = this.recognizer.createStream();
+    this.stream = suffixStream;
+    this.streamStartSample = speculativeStreamStartSample + split.cutSample;
+    this.speculativeTimestampsSnapshot = [];
+    this.recognizerResetGeneration += 1;
+    this.svAwaitingTargetAfterDeparture = false;
+    this.resetVadGateState();
+    this.speakerPcmBuffers.clearAll();
+    this.effectiveSpeechBuffer.reset();
+    this.pcmBytesAccepted = split.suffix.length * 2;
+    this.firstPcmMs = Date.now();
+    this.svRejectCurrentUtterance = false;
+    this.svPrecededByRejectedUtterance = false;
+    return finishSuffix;
+  }
+
+  private commitEmptyArrivalSuffix(speculativeStream: OnlineStream,
+    speculativeStreamStartSample: number, split: SpeakerTurnSplit,
+    isLast: boolean, endpointTriggered: boolean, finishTriggered: boolean): void {
+    const finishFromEndpoint = this.setupEmptyArrivalSuffixStream(
+      speculativeStream, speculativeStreamStartSample, split, isLast, endpointTriggered);
+    if (finishFromEndpoint === undefined) return;
+    const finishSuffix = finishTriggered || finishFromEndpoint;
+    if (finishSuffix) {
+      this.replaySpeakerSuffixForFinish(split);
+    } else {
+      this.replaySpeakerSuffix(split);
+    }
+    if (finishSuffix && !this.callbackGate.isClosed()) {
+      const suffixTailDecodeMs = this.flushAdaptiveFinalTail(
+        this.stream, 'speaker-suffix', SPEAKER_FINAL_TAIL_MIN_PADDING_MS);
+      this.stream.inputFinished();
+      this.drain(true, false, true, suffixTailDecodeMs);
+      if (!this.callbackGate.isClosed()) this.notifyStopped();
+    }
+  }
+
+  private async commitEmptyArrivalSuffixAsync(speculativeStream: OnlineStream,
+    speculativeStreamStartSample: number, split: SpeakerTurnSplit,
+    isLast: boolean, endpointTriggered: boolean, finishTriggered: boolean): Promise<void> {
+    const finishFromEndpoint = this.setupEmptyArrivalSuffixStream(
+      speculativeStream, speculativeStreamStartSample, split, isLast, endpointTriggered);
+    if (finishFromEndpoint === undefined) return;
+    const finishSuffix = finishTriggered || finishFromEndpoint;
+    if (finishSuffix) {
+      this.replaySpeakerSuffixForFinish(split);
+    } else {
+      await this.replaySpeakerSuffixAsync(split);
+    }
+    if (finishSuffix && !this.callbackGate.isClosed()) {
+      const suffixTailDecodeMs = await this.flushAdaptiveFinalTailAsync(
+        this.stream, 'speaker-suffix', SPEAKER_FINAL_TAIL_MIN_PADDING_MS);
+      this.stream.inputFinished();
+      await this.drainFinalWithSpeakerScoreAsync(true, suffixTailDecodeMs);
+      if (!this.callbackGate.isClosed()) this.notifyStopped();
+    }
+  }
+
   /**
    * Replace a contaminated speculative final with a prefix decoded by a fresh stream, then replay
    * the untouched suffix into another fresh stream. Any failure terminates the exceptional session;
@@ -4082,7 +4247,8 @@ export class AsrSession {
       if (split !== undefined) {
         Logger.metric(`kind=SPEAKER_TURN sessionId=${this.sessionId} decision=contain ` +
           `cutSample=${split.cutSample} unresolvedReason=${unresolvedReason}`);
-      } else if (containmentSupported) {
+      } else if (containmentSupported &&
+        !finalizer.lastResolutionReason().startsWith('containment-no-safe-prefix:')) {
         this.svRejectCurrentUtterance = true;
         Logger.metric(`kind=SPEAKER_TURN sessionId=${this.sessionId} decision=fail-closed ` +
           `reason=${finalizer.lastResolutionReason()} unresolvedReason=${unresolvedReason}`);
@@ -4135,6 +4301,16 @@ export class AsrSession {
       while (this.recognizer.isReady(prefixStream)) this.recognizer.decode(prefixStream);
       const clean = this.recognizer.getResult(prefixStream);
       if (clean.text.length === 0 && clean.tokens.length === 0) {
+        if (!split.prefixIsTarget) {
+          Logger.metric(`kind=SPEAKER_TURN sessionId=${this.sessionId} decision=arrival-prefix-empty ` +
+            `cutSample=${split.cutSample} reason=${finalizer.lastResolutionReason()}`);
+          prefixStream.close();
+          prefixStream = undefined;
+          this.commitEmptyArrivalSuffix(
+            speculativeStream, speculativeStreamStartSample, split,
+            isLast, endpointTriggered, finishTriggered);
+          return true;
+        }
         this.fallBackFromEmptyCleanPrefix(prefixStream, speculativeStream, speculativeStreamStartSample, split);
         prefixStream = undefined;
         return false;
@@ -4147,7 +4323,9 @@ export class AsrSession {
       this.effectiveSpeechBuffer.observe(split.prefix);
       this.effectiveSpeechBuffer.confirmSpeech();
       this.pcmBytesAccepted = split.prefix.length * 2;
-      this.svTargetConfirmed = true;
+      if (split.prefixIsTarget) {
+        this.svTargetConfirmed = true;
+      }
       this.svRejectCurrentUtterance = false;
       speculativeStream.close();
       // A split discovered only at finish still represents a public utterance boundary. Publish
@@ -4163,7 +4341,7 @@ export class AsrSession {
       const prefixIsLast = isLast && !finishTriggered;
       this.dispatchFinal(endpointTriggered || finishTriggered,
         preparedDecodeMs + Date.now() - decodeStartMs, prefixIsLast,
-        speculativeStreamStartSample + split.cutSample);
+        speculativeStreamStartSample + split.cutSample, !split.prefixIsTarget);
       if (this.callbackGate.isClosed()) return true;
       if (prefixIsLast) {
         this.notifyStopped();
@@ -4177,11 +4355,20 @@ export class AsrSession {
       this.streamStartSample = speculativeStreamStartSample + split.cutSample;
       this.speculativeTimestampsSnapshot = [];
       this.recognizerResetGeneration += 1;
+      this.svAwaitingTargetAfterDeparture = split.prefixIsTarget;
       this.resetVadGateState();
       this.pcmBytesAccepted = split.suffix.length * 2;
       this.firstPcmMs = Date.now();
-      this.svAwaitingTargetAfterDeparture = true;
-      this.svRejectCurrentUtterance = true;
+      if (split.prefixIsTarget) {
+        this.svAwaitingTargetAfterDeparture = true;
+        this.svRejectCurrentUtterance = true;
+      } else {
+        this.svAwaitingTargetAfterDeparture = false;
+        this.svRejectCurrentUtterance = false;
+        this.svPrecededByRejectedUtterance = false;
+        this.speakerPcmBuffers.clearAll();
+        this.effectiveSpeechBuffer.reset();
+      }
       if (finishTriggered) {
         this.replaySpeakerSuffixForFinish(split);
       } else {
@@ -4240,7 +4427,8 @@ export class AsrSession {
       if (split !== undefined) {
         Logger.metric(`kind=SPEAKER_TURN sessionId=${this.sessionId} decision=contain ` +
           `cutSample=${split.cutSample} unresolvedReason=${unresolvedReason}`);
-      } else if (containmentSupported) {
+      } else if (containmentSupported &&
+        !finalizer.lastResolutionReason().startsWith('containment-no-safe-prefix:')) {
         this.svRejectCurrentUtterance = true;
         Logger.metric(`kind=SPEAKER_TURN sessionId=${this.sessionId} decision=fail-closed ` +
           `reason=${finalizer.lastResolutionReason()} unresolvedReason=${unresolvedReason}`);
@@ -4326,6 +4514,16 @@ export class AsrSession {
       }
       const clean = this.recognizer.getResult(prefixStream);
       if (clean.text.length === 0 && clean.tokens.length === 0) {
+        if (!split.prefixIsTarget) {
+          Logger.metric(`kind=SPEAKER_TURN sessionId=${this.sessionId} decision=arrival-prefix-empty ` +
+            `cutSample=${split.cutSample} reason=${finalizer.lastResolutionReason()} lane=async`);
+          prefixStream.close();
+          prefixStream = undefined;
+          await this.commitEmptyArrivalSuffixAsync(
+            speculativeStream, speculativeStreamStartSample, split,
+            isLast, endpointTriggered, finishTriggered);
+          return true;
+        }
         // 判空在写入前缀分数之前：回退后整句按推测结果重新打分，不能沿用只属于前缀的分数。
         this.fallBackFromEmptyCleanPrefix(prefixStream, speculativeStream, speculativeStreamStartSample, split);
         prefixStream = undefined;
@@ -4343,7 +4541,9 @@ export class AsrSession {
       this.effectiveSpeechBuffer.observe(split.prefix);
       this.effectiveSpeechBuffer.confirmSpeech();
       this.pcmBytesAccepted = split.prefix.length * 2;
-      this.svTargetConfirmed = true;
+      if (split.prefixIsTarget) {
+        this.svTargetConfirmed = true;
+      }
       this.svRejectCurrentUtterance = false;
       speculativeStream.close();
       if (!endpointTriggered) {
@@ -4353,7 +4553,7 @@ export class AsrSession {
       const prefixIsLast = isLast && !finishTriggered;
       this.dispatchFinal(true,
         preparedDecodeMs + decodeDurationMs, prefixIsLast,
-        speculativeStreamStartSample + split.cutSample);
+        speculativeStreamStartSample + split.cutSample, !split.prefixIsTarget);
       if (this.callbackGate.isClosed()) return true;
       if (prefixIsLast) {
         this.notifyStopped();
@@ -4367,11 +4567,20 @@ export class AsrSession {
       this.streamStartSample = speculativeStreamStartSample + split.cutSample;
       this.speculativeTimestampsSnapshot = [];
       this.recognizerResetGeneration += 1;
+      this.svAwaitingTargetAfterDeparture = split.prefixIsTarget;
       this.resetVadGateState();
       this.pcmBytesAccepted = split.suffix.length * 2;
       this.firstPcmMs = Date.now();
-      this.svAwaitingTargetAfterDeparture = true;
-      this.svRejectCurrentUtterance = true;
+      if (split.prefixIsTarget) {
+        this.svAwaitingTargetAfterDeparture = true;
+        this.svRejectCurrentUtterance = true;
+      } else {
+        this.svAwaitingTargetAfterDeparture = false;
+        this.svRejectCurrentUtterance = false;
+        this.svPrecededByRejectedUtterance = false;
+        this.speakerPcmBuffers.clearAll();
+        this.effectiveSpeechBuffer.reset();
+      }
       if (finishTriggered) {
         this.replaySpeakerSuffixForFinish(split);
       } else {
@@ -4585,22 +4794,66 @@ export class AsrSession {
     this.stream.acceptWaveform(wave);
   }
 
+  private speakerScoringWindowSamples(): number {
+    const sv = this.effectiveSpeakerVad();
+    const winSec = sv !== undefined ? sv.winSec : 1.5;
+    return Math.max(1, Math.round(winSec * ASR_SAMPLE_RATE_HZ));
+  }
+
+  private speakerScoringHopSamples(): number {
+    const sv = this.effectiveSpeakerVad();
+    const hopSec = sv !== undefined ? sv.hopSec : 0.5;
+    return Math.max(1, Math.round(hopSec * ASR_SAMPLE_RATE_HZ));
+  }
+
   private scoreSamples(samples: Float32Array, forFinal: boolean = false): number | undefined {
     if (this.targetExtractor === undefined || this.targetSpeaker === undefined || samples.length === 0) {
       return undefined;
     }
-    const stream = this.targetExtractor.createStream();
-    try {
-      const wave: Samples = { samples: samples, sampleRate: 16000 } as Samples;
-      stream.acceptWaveform(wave);
-      if (!this.targetExtractor.isReady(stream)) return undefined;
-      const embedding = this.targetExtractor.compute(stream);
+    const winSamples = this.speakerScoringWindowSamples();
+    if (!forFinal || samples.length <= winSamples) {
+      let embedding = this.speakerWindowMemo.lookup(samples, 0, samples.length);
+      if (embedding === undefined) {
+        const stream = this.targetExtractor.createStream();
+        try {
+          const wave: Samples = { samples: samples, sampleRate: 16000 } as Samples;
+          stream.acceptWaveform(wave);
+          if (!this.targetExtractor.isReady(stream)) return undefined;
+          embedding = this.targetExtractor.compute(stream);
+          this.speakerWindowMemo.put(samples, embedding, 0, samples.length);
+        } finally {
+          stream.close();
+        }
+      }
       const score = this.targetSimilarity(embedding, undefined, forFinal);
       if (!forFinal) this.lastSpeakerVadScore = score;
       return score;
-    } finally {
-      stream.close();
     }
+    const hopSamples = this.speakerScoringHopSamples();
+    const starts = speakerSlidingWindowStarts(samples.length, winSamples, hopSamples);
+    let best = Number.NEGATIVE_INFINITY;
+    let found = false;
+    for (let idx = 0; idx < starts.length; idx++) {
+      const start = starts[idx];
+      let embedding = this.speakerWindowMemo.lookup(samples, start, winSamples);
+      if (embedding === undefined) {
+        const slice = samples.slice(start, start + winSamples);
+        const stream = this.targetExtractor.createStream();
+        try {
+          const wave: Samples = { samples: slice, sampleRate: ASR_SAMPLE_RATE_HZ } as Samples;
+          stream.acceptWaveform(wave);
+          if (!this.targetExtractor.isReady(stream)) return undefined;
+          embedding = this.targetExtractor.compute(stream);
+          this.speakerWindowMemo.put(samples, embedding, start, winSamples);
+        } finally {
+          stream.close();
+        }
+      }
+      const score = this.targetSimilarity(embedding, undefined, true);
+      if (score > best) best = score;
+      found = true;
+    }
+    return found ? best : undefined;
   }
 
   private async scoreSamplesAsync(samples: Float32Array,
@@ -4610,17 +4863,70 @@ export class AsrSession {
     if (extractor === undefined || targetSpeaker === undefined || samples.length === 0) {
       return undefined;
     }
-    const stream = extractor.createStream();
-    try {
-      const wave: Samples = { samples: samples, sampleRate: ASR_SAMPLE_RATE_HZ } as Samples;
-      stream.acceptWaveform(wave);
-      if (!extractor.isReady(stream)) return undefined;
-      const embedding = await extractor.computeAsync(stream);
-      const score = this.targetSimilarity(embedding, targetSpeaker, forFinal);
-      return score;
-    } finally {
-      stream.close();
+    const winSamples = this.speakerScoringWindowSamples();
+    if (!forFinal || samples.length <= winSamples) {
+      const cached = this.speakerWindowMemo.lookup(samples, 0, samples.length);
+      if (cached !== undefined) return this.targetSimilarity(cached, targetSpeaker, forFinal);
+      const stream = extractor.createStream();
+      try {
+        const wave: Samples = { samples: samples, sampleRate: ASR_SAMPLE_RATE_HZ } as Samples;
+        stream.acceptWaveform(wave);
+        if (!extractor.isReady(stream)) return undefined;
+        const embedding = await extractor.computeAsync(stream);
+        this.speakerWindowMemo.put(samples, embedding, 0, samples.length);
+        return this.targetSimilarity(embedding, targetSpeaker, forFinal);
+      } finally {
+        stream.close();
+      }
     }
+    const hopSamples = this.speakerScoringHopSamples();
+    const starts = speakerSlidingWindowStarts(samples.length, winSamples, hopSamples);
+    const embeddings: (Float32Array | undefined)[] = [];
+    const missIndices: number[] = [];
+    const missStarts: number[] = [];
+    const missStreams: OnlineStream[] = [];
+    try {
+      for (let idx = 0; idx < starts.length; idx++) {
+        const start = starts[idx];
+        const cached = this.speakerWindowMemo.lookup(samples, start, winSamples);
+        embeddings.push(cached);
+        if (cached !== undefined) continue;
+        const stream = extractor.createStream();
+        const slice = samples.slice(start, start + winSamples);
+        const wave: Samples = { samples: slice, sampleRate: ASR_SAMPLE_RATE_HZ } as Samples;
+        stream.acceptWaveform(wave);
+        if (extractor.isReady(stream)) {
+          missStreams.push(stream);
+          missIndices.push(idx);
+          missStarts.push(start);
+        } else {
+          stream.close();
+        }
+      }
+      const computed = missStreams.length > 0 ?
+        await extractor.computeBatchAsync(missStreams) : [];
+      for (let missIdx = 0; missIdx < missIndices.length; missIdx++) {
+        const windowIdx = missIndices[missIdx];
+        const embedding = missIdx < computed.length ? computed[missIdx] : undefined;
+        if (embedding !== undefined) {
+          this.speakerWindowMemo.put(samples, embedding, missStarts[missIdx], winSamples);
+          embeddings[windowIdx] = embedding;
+        }
+      }
+    } finally {
+      for (let idx = 0; idx < missStreams.length; idx++) missStreams[idx].close();
+    }
+    let best = Number.NEGATIVE_INFINITY;
+    let found = false;
+    for (let idx = 0; idx < embeddings.length; idx++) {
+      const embedding = embeddings[idx];
+      if (embedding !== undefined) {
+        const score = this.targetSimilarity(embedding, targetSpeaker, true);
+        if (score > best) best = score;
+        found = true;
+      }
+    }
+    return found ? best : undefined;
   }
 
   private async scoreSamplesBatchAsync(
@@ -4632,6 +4938,8 @@ export class AsrSession {
       for (let index = 0; index < requests.length; index++) scores.push(undefined);
       return scores;
     }
+    const cachedEmbeddings: (Float32Array | undefined)[] = [];
+    const missIndices: number[] = [];
     const streams: OnlineStream[] = [];
     try {
       for (let index = 0; index < requests.length; index++) {
@@ -4640,8 +4948,12 @@ export class AsrSession {
           for (let fill = 0; fill < requests.length; fill++) scores.push(undefined);
           return scores;
         }
+        const cached = this.speakerWindowMemo.lookup(samples, 0, samples.length);
+        cachedEmbeddings.push(cached);
+        if (cached !== undefined) continue;
         const stream = extractor.createStream();
         streams.push(stream);
+        missIndices.push(index);
         const wave: Samples = { samples, sampleRate: ASR_SAMPLE_RATE_HZ } as Samples;
         stream.acceptWaveform(wave);
         if (!extractor.isReady(stream)) {
@@ -4649,9 +4961,18 @@ export class AsrSession {
           return scores;
         }
       }
-      const embeddings = await extractor.computeBatchAsync(streams);
+      const computedEmbeddings = streams.length > 0 ?
+        await extractor.computeBatchAsync(streams) : [];
+      for (let missIdx = 0; missIdx < missIndices.length; missIdx++) {
+        const reqIdx = missIndices[missIdx];
+        const embedding = missIdx < computedEmbeddings.length ? computedEmbeddings[missIdx] : undefined;
+        if (embedding !== undefined) {
+          this.speakerWindowMemo.put(requests[reqIdx], embedding, 0, requests[reqIdx].length);
+          cachedEmbeddings[reqIdx] = embedding;
+        }
+      }
       for (let index = 0; index < requests.length; index++) {
-        const embedding = index < embeddings.length ? embeddings[index] : undefined;
+        const embedding = cachedEmbeddings[index];
         scores.push(embedding === undefined ? undefined :
           this.targetSimilarity(embedding, targetSpeaker));
       }

@@ -1151,8 +1151,14 @@ class HarmonySpeakerTurnFinalizerTest(unittest.TestCase):
             const pending = finalizer.resolve([2.4], 0.35,
               () => undefined, [2_200]);
             assert.equal(pending, undefined);
-            assert.equal(finalizer.candidatePrefixEndSample(), 2_200);
+            assert.equal(finalizer.candidatePrefixEndSample(), 1_500);
             assert.ok(finalizer.candidatePrefixEndSample() >= finalizer.safePrefixEndSample());
+
+            // 多个强候选填满前 4 槽时，预解码共享上限留在候选区左沿（高于保守前缀）。
+            const tightPending = finalizer.resolve([2.4, 2.6], 0.35,
+              () => undefined, [2_200]);
+            assert.equal(tightPending, undefined);
+            assert.equal(finalizer.candidatePrefixEndSample(), 2_200);
 
             const split = finalizer.resolve([2.4], 0.35,
               (_samples, start, end) => end <= 2_200 ? 0.62 : start >= 2_200 ? 0.08 : 0.20,
@@ -1393,6 +1399,234 @@ class HarmonySpeakerTurnFinalizerTest(unittest.TestCase):
             "private fun postFinalToProcessor(", 1
         )[0]
         self.assertNotIn("speakerVadEnabled && !svTargetConfirmed", post_partial)
+
+    def test_quiet_margin_departure_split_preserves_trailing_syllables_before_pause(self) -> None:
+        self.run_finalizer(
+            """
+            const wave = new Float32Array(5_000);
+            for (let i = 0; i < wave.length; i++) {
+              if (i < 2_360) wave[i] = i % 2 === 0 ? 0.25 : -0.25;
+              else if (i >= 3_000) wave[i] = i % 2 === 0 ? 0.18 : -0.18;
+            }
+            const finalizer = new SpeakerTurnFinalizer(1_000, 1_500, 500, 2, 10_000);
+            finalizer.accept(wave);
+            assert.equal(finalizer.observeScore(2_600, 0.62, 0.35, true), 'target-confirmed');
+            assert.equal(finalizer.observeScore(3_400, 0.18, 0.35, true), 'below');
+            assert.equal(finalizer.observeScore(3_900, 0.12, 0.35, true), 'departure');
+            const split = finalizer.resolve([2.15], 0.45, (_samples, start, end) => {
+              const mid = (start + end) / 2;
+              if (end === 3_000) return 0.40;
+              if (mid <= 2_560) return 0.65;
+              if (start >= 2_500) return 0.15;
+              return 0.22;
+            });
+            assert.ok(split);
+            assert.equal(split.cutSample, 2_560);
+            """
+        )
+
+    def test_finish_departure_relaxes_right_context_to_half_second(self) -> None:
+        self.run_finalizer(
+            """
+            const wave = new Float32Array(3_000);
+            for (let i = 0; i < wave.length; i++) {
+              if (i < 2_200) wave[i] = i % 2 === 0 ? 0.25 : -0.25;
+              else if (i >= 2_500) wave[i] = i % 2 === 0 ? 0.18 : -0.18;
+            }
+            const finalizer = new SpeakerTurnFinalizer(1_000, 1_500, 500, 2, 10_000);
+            finalizer.accept(wave);
+            assert.equal(finalizer.observeScore(2_200, 0.60, 0.35, true), 'target-confirmed');
+            assert.equal(finalizer.observeScore(2_700, 0.18, 0.35, true), 'below');
+            assert.equal(finalizer.observeScore(3_000, 0.12, 0.35, true), 'departure');
+            const scorer = (_samples, start, end) => {
+              if (end <= 2_500) return 0.64;
+              if (start >= 2_300) return 0.14;
+              return 0.25;
+            };
+            assert.equal(finalizer.resolve([], 0.45, scorer, [], false), undefined);
+            assert.equal(finalizer.lastResolutionReason(), 'insufficient-refine-context');
+            const finishSplit = finalizer.resolve([], 0.45, scorer, [], true);
+            assert.ok(finishSplit);
+            assert.ok(finishSplit.cutSample >= 2_320 && finishSplit.cutSample <= 2_500);
+            """
+        )
+
+    def test_arrival_handles_zero_window_start_and_zero_hop_carryover_safely(self) -> None:
+        self.run_finalizer(
+            """
+            const arrivalWave = new Float32Array(3_500);
+            for (let i = 0; i < arrivalWave.length; i++) {
+              if (i < 1_200) arrivalWave[i] = i % 2 === 0 ? 0.15 : -0.15;
+              else if (i >= 1_500) arrivalWave[i] = i % 2 === 0 ? 0.22 : -0.22;
+            }
+            const immediate = new SpeakerTurnFinalizer(1_000, 1_500, 500, 2, 10_000);
+            immediate.accept(arrivalWave);
+            assert.equal(immediate.observeScore(1_000, 0.20, 0.35, true), 'waiting-target');
+            assert.equal(immediate.observeScore(1_500, 0.55, 0.35, true), 'target-confirmed');
+            const split0 = immediate.resolveArrival(300, 1_000);
+            assert.ok(split0);
+            assert.equal(split0.cutSample, 1_420);
+            assert.equal(split0.prefixIsTarget, false);
+
+            const carryoverWave = new Float32Array(3_000);
+            for (let i = 0; i < carryoverWave.length; i++) {
+              if (i < 400) carryoverWave[i] = i % 2 === 0 ? 0.16 : -0.16;
+              else if (i >= 700) carryoverWave[i] = i % 2 === 0 ? 0.22 : -0.22;
+            }
+            const carryover = new SpeakerTurnFinalizer(1_000, 1_500, 500, 2, 10_000);
+            carryover.accept(carryoverWave);
+            assert.equal(carryover.observeScore(1_500, 0.55, 0.35, true), 'target-confirmed');
+            assert.equal(carryover.resolveArrival(300, 1_000, false), undefined);
+            const carrySplit = carryover.resolveArrival(300, 1_000, true);
+            assert.ok(carrySplit);
+            assert.equal(carrySplit.cutSample, 620);
+            assert.equal(carrySplit.prefixIsTarget, false);
+
+            const silentHead = new Float32Array(3_000);
+            for (let i = 0; i < silentHead.length; i++) {
+              if ((i >= 400 && i < 700) || i >= 1_000) silentHead[i] = i % 2 === 0 ? 0.22 : -0.22;
+            }
+            const silentCarry = new SpeakerTurnFinalizer(1_000, 1_500, 500, 2, 10_000);
+            silentCarry.accept(silentHead);
+            silentCarry.observeScore(1_500, 0.55, 0.35, true);
+            assert.equal(silentCarry.resolveArrival(300, 1_000, true), undefined);
+            assert.equal(silentCarry.lastResolutionReason(), 'arrival-zero-hop-silent-head');
+
+            const latePauseWave = new Float32Array(3_000);
+            for (let i = 0; i < latePauseWave.length; i++) {
+              if (i < 900) latePauseWave[i] = i % 2 === 0 ? 0.15 : -0.15;
+              else if (i >= 1_200 && i < 1_700) latePauseWave[i] = i % 2 === 0 ? 0.22 : -0.22;
+              else if (i >= 2_000) latePauseWave[i] = i % 2 === 0 ? 0.22 : -0.22;
+            }
+            const latePause = new SpeakerTurnFinalizer(1_000, 1_500, 500, 2, 10_000);
+            latePause.accept(latePauseWave);
+            assert.equal(latePause.observeScore(1_000, 0.22, 0.35, true), 'waiting-target');
+            assert.equal(latePause.observeScore(2_150, 0.46, 0.35, true), 'target-confirmed');
+            const lateSplit = latePause.resolveArrival(300, 1_000);
+            assert.ok(lateSplit);
+            assert.equal(lateSplit.cutSample, 1_120);
+            """
+        )
+
+    def test_diarized_boundary_snaps_to_nearby_quiet_valley(self) -> None:
+        self.run_finalizer(
+            """
+            const wave = new Float32Array(4_000);
+            for (let i = 0; i < wave.length; i++) {
+              if (i < 2_260) wave[i] = i % 2 === 0 ? 0.25 : -0.25;
+              else if (i >= 2_460) wave[i] = i % 2 === 0 ? 0.18 : -0.18;
+            }
+            const finalizer = new SpeakerTurnFinalizer(1_000, 1_000, 200, 2, 4_000);
+            finalizer.accept(wave);
+            finalizer.observeScore(2_500, 0.62, 0.35, true);
+            finalizer.observeScore(3_000, 0.12, 0.35, true);
+            finalizer.observeScore(3_200, 0.08, 0.35, true);
+            const split = finalizer.resolveDiarized([
+              new SpeakerTurnSegment(0, 2_000, 0),
+              new SpeakerTurnSegment(2_120, 4_000, 1),
+            ], 0.35, (_samples, speaker) => speaker === 0 ? 0.62 : 0.08, true);
+            assert.ok(split);
+            assert.equal(split.cutSample, 2_360);
+            """
+        )
+
+    def test_speaker_window_memo_caches_by_checksum_and_evicts_lru(self) -> None:
+        memo_path = (
+            REPO_ROOT
+            / "asr/harmony/sdk/src/main/ets/com/amphion/asr/SpeakerWindowMemo.ts"
+        )
+        script = (
+            f"import {{ SpeakerWindowMemo }} from '{memo_path.as_posix()}';\n"
+            """
+            import assert from 'node:assert/strict';
+            const memo = new SpeakerWindowMemo(2);
+            const a = new Float32Array([0.1, -0.2, 0.3, -0.4]);
+            const b = new Float32Array([0.2, -0.1, 0.4, -0.3]);
+            const c = new Float32Array([0.5, -0.5, 0.5, -0.5]);
+            const embA = new Float32Array([1, 0]);
+            const embB = new Float32Array([0, 1]);
+            const embC = new Float32Array([1, 1]);
+            memo.put(a, embA);
+            memo.put(b, embB);
+            assert.equal(memo.lookup(a), embA);
+            memo.put(c, embC);
+            assert.equal(memo.lookup(b), undefined);
+            assert.equal(memo.lookup(a), embA);
+            assert.equal(memo.lookup(c), embC);
+            const padded = new Float32Array([9, 0.1, -0.2, 0.3, -0.4, 9]);
+            assert.equal(memo.lookup(padded, 1, 4), embA);
+            """
+        )
+        subprocess.run(
+            ["node", "--experimental-strip-types", "--input-type=module", "-e", script],
+            check=True,
+            cwd=REPO_ROOT,
+        )
+
+    def test_harmony_runtime_wires_arrival_split_and_zero_hop_carryover(self) -> None:
+        source = RUNTIME.read_text(encoding="utf-8")
+        sync_eval = source.split("private maybeTriggerSpeakerVadEndpoint", 1)[1].split(
+            "private speakerVadSpeechWasActive", 1
+        )[0]
+        async_eval = source.split("private async evaluateSpeakerVadInferenceAsync", 1)[1].split(
+            "private speakerVadScoreScheduler", 1
+        )[0]
+        for body in (sync_eval, async_eval):
+            self.assertIn("state === 'target-confirmed' && this.svTargetPublishedInSession", body)
+            self.assertIn("finalizer.resolveArrival(", body)
+            self.assertIn("this.svPrecededByRejectedUtterance", body)
+            self.assertIn("decision=contain-on-arrival", body)
+
+        delivery = source.split("private deliverSpeakerFinal", 1)[1].split(
+            "private flushPendingSpeakerFinals", 1
+        )[0]
+        self.assertIn("this.svPrecededByRejectedUtterance = true;", delivery)
+        self.assertIn("this.svPrecededByRejectedUtterance = false;", delivery)
+
+        commit = source.split("private commitCleanSpeakerTurn", 1)[1].split(
+            "private fallBackFromEmptyCleanPrefix", 1
+        )[0]
+        self.assertIn("!split.prefixIsTarget", commit)
+        self.assertIn("!split.prefixIsTarget)", commit)
+        self.assertIn("this.commitEmptyArrivalSuffix(", commit)
+        self.assertIn("this.commitEmptyArrivalSuffixAsync(", commit)
+
+    def test_sliding_window_starts_includes_trailing_uncovered_window(self) -> None:
+        script = (
+            f"import {{ speakerSlidingWindowStarts }} from '{FINALIZER.as_posix()}';\n"
+            """
+            import assert from 'node:assert/strict';
+            assert.deepEqual(speakerSlidingWindowStarts(20000, 24000, 8000), []);
+            assert.deepEqual(speakerSlidingWindowStarts(24000, 24000, 8000), [0]);
+            assert.deepEqual(speakerSlidingWindowStarts(27200, 24000, 8000), [0, 3200]);
+            assert.deepEqual(speakerSlidingWindowStarts(32000, 24000, 8000), [0, 8000]);
+            assert.deepEqual(speakerSlidingWindowStarts(36000, 24000, 8000), [0, 8000, 12000]);
+            """
+        )
+        subprocess.run(
+            ["node", "--experimental-strip-types", "--input-type=module", "-e", script],
+            check=True,
+            cwd=REPO_ROOT,
+        )
+
+    def test_arrival_prefix_gate_and_batch_scoring_on_harmony_and_android(self) -> None:
+        runtime_src = RUNTIME.read_text(encoding="utf-8")
+        delivery = runtime_src.split("private deliverSpeakerFinal", 1)[1].split(
+            "private flushPendingSpeakerFinals", 1
+        )[0]
+        self.assertIn("const arrivalFloor = speakerFinalGateScore(pending.speakerVadThreshold, false);", delivery)
+        self.assertIn("pending.forceRejectArrivalPrefix", delivery)
+        self.assertIn("pending.result.speakerScore < arrivalFloor", delivery)
+
+        score_async = runtime_src.split("private async scoreSamplesAsync(", 1)[1].split(
+            "private async scoreSamplesBatchAsync(", 1
+        )[0]
+        self.assertIn("speakerSlidingWindowStarts(samples.length, winSamples, hopSamples)", score_async)
+        self.assertIn("await extractor.computeBatchAsync(missStreams)", score_async)
+
+        android_src = ANDROID_SESSION_IMPL.read_text(encoding="utf-8")
+        self.assertIn("val arrivalFloor = speakerFinalGateScore(", android_src)
+        self.assertIn("prefixScore < arrivalFloor", android_src)
 
 
 if __name__ == "__main__":
