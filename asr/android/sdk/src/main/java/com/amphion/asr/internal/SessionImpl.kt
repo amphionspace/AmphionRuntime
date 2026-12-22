@@ -179,6 +179,8 @@ internal class SessionImpl(
     private var svAwaitingTargetAfterDeparture = false
     /** 本会话是否已发布过机主 final：到达侧切分只在"机主 → 非机主 → 机主"的回归场景启用（缺陷 #102）。 */
     private var svTargetPublishedInSession = false
+    /** 上一句是否以 Speaker VAD 拒识收尾；用于判断新流 t=0 起连续语音是否属于被截断的他人尾音。 */
+    private var svPrecededByRejectedUtterance = false
     /** 自上一次声纹打分以来，VAD 是否在本跳窗口内看到过语音；静音窗口的低分不构成离场。 */
     private var svHopSpeechSeen = false
     private var svContextWaitStartedSample = -1
@@ -1518,9 +1520,15 @@ internal class SessionImpl(
                 }
             }
         }
-        if (forceReject) {
-            // 到达侧切分的前缀：确认机主之前别人说的话，不论分数一律按非机主拒绝（分数照常记录）。
-            return prepared.copy(speakerScore = prepared.speakerScore ?: svLastScore, isTargetSpeaker = false)
+        val effectiveThreshold = effectiveSpeakerVad
+            ?.takeIf { speakerTurnDetectionActive() }
+            ?.let { max(engineImpl.targetSpeakerConfig?.threshold ?: DEFAULT_TS_THRESHOLD, it.threshold) }
+            ?: (engineImpl.targetSpeakerConfig?.threshold ?: DEFAULT_TS_THRESHOLD)
+        val arrivalFloor = speakerFinalGateScore(effectiveThreshold, targetConfirmed = false)
+        val prefixScore = prepared.speakerScore
+        if (forceReject && (prefixScore == null || prefixScore < arrivalFloor)) {
+            // 到达侧切分的前缀：未过未确认安全门限（0.45+）时按非机主拒绝；已过安全门限则允许发布。
+            return prepared.copy(speakerScore = prefixScore ?: svLastScore, isTargetSpeaker = false)
         }
         val reject = shouldRejectSpeakerVadFinal(
             // 仅机主识别时同样要执行"离场后重新确认"的拒绝：否则被切下来的非机主段只要
@@ -1531,6 +1539,7 @@ internal class SessionImpl(
             prepared.isTargetSpeaker,
         )
         if (reject) {
+            svPrecededByRejectedUtterance = true
             val score = prepared.speakerScore ?: svLastScore.takeIf { hasEvidence }
             return prepared.copy(speakerScore = score, isTargetSpeaker = false)
         }
@@ -1538,6 +1547,9 @@ internal class SessionImpl(
         if (prepared.isTargetSpeaker == true) {
             svAwaitingTargetAfterDeparture = false
             svTargetPublishedInSession = true
+            svPrecededByRejectedUtterance = false
+        } else if (hasEvidence) {
+            svPrecededByRejectedUtterance = false
         }
         return prepared
     }
@@ -1662,6 +1674,7 @@ internal class SessionImpl(
                     val arrival = finalizer.resolveArrival(
                         (sampleRate * ARRIVAL_MIN_PREFIX_SPEECH_SEC).toInt(),
                         (sampleRate * ARRIVAL_MIN_PREFIX_SPEECH_NO_VALLEY_SEC).toInt(),
+                        allowZeroLowHopCarryover = svPrecededByRejectedUtterance,
                     )
                     if (arrival != null) {
                         svPendingSplit = arrival
@@ -2177,6 +2190,7 @@ internal class SessionImpl(
         svTurnBufferStartSample = streamStartSample
         svAwaitingTargetAfterDeparture = false
         svRejectCurrentUtterance = false
+        svPrecededByRejectedUtterance = false
         replaySpeakerSuffix(split)
         postDebug(
             "speaker turn arrival split: cutSample=${split.cutSample} " +
