@@ -33,6 +33,7 @@ import {
   unloadSpeakerTurnSegmentationModel
 } from 'libamphion_asr.so';
 import { InstalledLayout } from './AssetRegistry';
+import { normalizeHotwordsForRecognizer } from './HotwordEncoderNormalizer';
 import { AssetInstaller } from './AssetInstaller';
 import {
   AmphionMetrics,
@@ -324,7 +325,10 @@ export class AmphionRuntime {
       onProgress?.('install', Math.round(((i + 1) / Math.max(languageSnapshot.length, 1)) * 100));
       const stage = `asr-${language}`;
       onProgress?.(stage, 0);
-      const preloadRecognizer = new OnlineRecognizer(AmphionRuntime.buildRecognizerConfig(layout, effectiveConfig), context.resourceManager);
+      const preloadRecognizer = new OnlineRecognizer(
+        AmphionRuntime.buildRecognizerConfig(layout, effectiveConfig, language),
+        context.resourceManager
+      );
       AmphionRuntime.warmUpRecognizer(preloadRecognizer);
       AmphionRuntime.asrPool.set(language, preloadRecognizer);
       AmphionRuntime.poolConfigKey.set(language, AmphionRuntime.recognizerConfigKey(effectiveConfig));
@@ -385,7 +389,7 @@ export class AmphionRuntime {
     const canReusePool = poolAction === RecognizerPoolPolicy.REUSE;
     const recognizerStartMs = Date.now();
     const recognizer = canReusePool ? pooled as OnlineRecognizer :
-      new OnlineRecognizer(AmphionRuntime.buildRecognizerConfig(layout, effectiveConfig), context.resourceManager);
+      new OnlineRecognizer(AmphionRuntime.buildRecognizerConfig(layout, effectiveConfig, language), context.resourceManager);
     let ownsRecognizer = false;
     const recognizerLoadMs = Date.now() - recognizerStartMs;
     let warmupMs = 0;
@@ -722,7 +726,7 @@ export class AmphionRuntime {
       cached === undefined ? undefined : AmphionRuntime.poolConfigKey.get(language), configKey);
     if (poolAction === RecognizerPoolPolicy.DEDICATED) {
       const recognizer = await AmphionRuntime.createRecognizerAsync(
-        context, layout, config);
+        context, language, layout, config);
       return new AsyncRecognizerLoad(recognizer, Date.now() - startedMs, true);
     }
     try {
@@ -737,7 +741,7 @@ export class AmphionRuntime {
         throw new Error(`${e}`);
       }
       const recognizer = await AmphionRuntime.createRecognizerAsync(
-        context, layout, config);
+        context, language, layout, config);
       return new AsyncRecognizerLoad(recognizer, Date.now() - startedMs, true);
     }
   }
@@ -783,7 +787,7 @@ export class AmphionRuntime {
       AmphionRuntime.recognizerLoads.get(loadKey);
     if (load === undefined) {
       const newLoad: Promise<OnlineRecognizer> = AmphionRuntime.createRecognizerAsync(
-        context, layout, config)
+        context, language, layout, config)
         .then((recognizer: OnlineRecognizer): OnlineRecognizer => {
           const winner = AmphionRuntime.asrPool.get(language);
           if (winner === undefined) {
@@ -816,12 +820,13 @@ export class AmphionRuntime {
 
   private static async createRecognizerAsync(
     context: Context,
+    language: AsrLanguage,
     layout: InstalledLayout,
     config: AsrConfig
   ): Promise<OnlineRecognizer> {
     const generation = AmphionRuntime.loadGeneration;
     const recognizer = await OnlineRecognizer.createAsync(
-      AmphionRuntime.buildRecognizerConfig(layout, config),
+      AmphionRuntime.buildRecognizerConfig(layout, config, language),
       context.resourceManager,
       Math.round(ASR_SAMPLE_RATE_HZ * EAGER_WARMUP_DURATION_MS / 1000));
     if (generation !== AmphionRuntime.loadGeneration || !AmphionRuntime.initialized) {
@@ -1047,7 +1052,11 @@ export class AmphionRuntime {
     return Math.round(ASR_SAMPLE_RATE_HZ * EAGER_WARMUP_DURATION_MS / 1000);
   }
 
-  static buildRecognizerConfig(layout: InstalledLayout, config: AsrConfig): OnlineRecognizerConfig {
+  static buildRecognizerConfig(
+    layout: InstalledLayout,
+    config: AsrConfig,
+    language: AsrLanguage = AsrLanguage.ZH_EN
+  ): OnlineRecognizerConfig {
     const model = new OnlineModelConfig();
     model.transducer.encoder = layout.asrEncoder;
     model.transducer.decoder = layout.asrDecoder;
@@ -1070,7 +1079,8 @@ export class AmphionRuntime {
     rc.rule2MinTrailingSilence = config.endpointRules.rule2 ? config.endpointRules.rule2MinTrailingSilenceSec : 100000.0;
     rc.rule3MinUtteranceLength = config.endpointRules.rule3MinUtteranceLengthSec;
     rc.hotwordsScore = config.hotwordsScore;
-    rc.hotwordsBuf = config.hotwords.join('\n');
+    rc.hotwordsBuf = normalizeHotwordsForRecognizer(
+      config.hotwords, language === AsrLanguage.ZH_EN).join('\n');
     rc.hotwordsBufSize = rc.hotwordsBuf.length;
     return rc;
   }

@@ -102,7 +102,7 @@ internal class EngineImpl(
         get() = config.targetSpeaker
 
     init {
-        engineHotwords = config.hotwords.joinToString("\n")
+        engineHotwords = HotwordEncoderNormalizer.normalizeJoined(config.hotwords, language)
 
         // VAD：可选，per-engine（sherpa-onnx VAD 是 stateful，不能跨 session 共享）
         // 0.2.x 起 SessionImpl 真正接入了 VAD 管线（Gate + 主动 endpoint）
