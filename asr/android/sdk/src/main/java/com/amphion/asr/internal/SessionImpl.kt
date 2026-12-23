@@ -386,7 +386,7 @@ internal class SessionImpl(
                     "Recreate AsrEngine to truly change score.",
             )
         }
-        val newHotwords = words.filter { it.isNotBlank() }.joinToString("\n")
+        val newHotwords = HotwordEncoderNormalizer.normalizeJoined(words, engineImpl.asrLanguage)
         if (newHotwords == currentHotwords) {
             Logger.d("updateHotwords: identical, no-op")
             return

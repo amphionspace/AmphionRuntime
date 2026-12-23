@@ -16,6 +16,7 @@ import com.amphion.police.terms.PoliceTermsEnhancePrefs
 import com.amphion.police.terms.PoliceTermsNormalizeResult
 import com.amphion.police.terms.PoliceTermsNormalizer
 import com.amphion.police.terms.PoliceTermsNormalizerV2
+import com.amphion.police.person.LexiconMixedTermNormalizer
 import com.amphion.police.person.PersonNameNormalizer
 
 /**
@@ -40,6 +41,7 @@ class PoliceEnhancePipeline private constructor(
 ) : AutoCloseable {
 
     private var personNames: PersonNameNormalizer? = null
+    private var lexiconMixedTerms: LexiconMixedTermNormalizer? = null
 
     data class Result(
         val text: String,
@@ -49,10 +51,11 @@ class PoliceEnhancePipeline private constructor(
         val personNameChanged: Boolean = false,
     )
 
-    /** Configures fail-soft LAC person-name correction from sysGeneralLexicon. */
+    /** Configures fail-soft LAC person-name correction and mixed alphanumeric canonicalizer from sysGeneralLexicon. */
     fun configurePersonNames(customHotwords: List<String>) {
         runCatching { personNames?.close() }
         personNames = null
+        lexiconMixedTerms = if (customHotwords.isEmpty()) null else LexiconMixedTermNormalizer(customHotwords)
         if (customHotwords.isEmpty()) return
         personNames = runCatching {
             PersonNameNormalizer(checkNotNull(context), customHotwords)
@@ -97,14 +100,15 @@ class PoliceEnhancePipeline private constructor(
             termsV2 != null -> termsV2.polish(station.text)
             else -> station.text
         }
-        val finalText = runCatching { personNames?.normalize(polishedText) ?: polishedText }
+        val personText = runCatching { personNames?.normalize(polishedText) ?: polishedText }
             .getOrDefault(polishedText)
+        val finalText = lexiconMixedTerms?.normalize(personText) ?: personText
         return Result(
             text = finalText,
             terms = terms,
             plate = plate,
             station = station,
-            personNameChanged = finalText != polishedText,
+            personNameChanged = personText != polishedText,
         )
     }
 
@@ -112,6 +116,7 @@ class PoliceEnhancePipeline private constructor(
         try {
             personNames?.close()
             personNames = null
+            lexiconMixedTerms = null
         } catch (_: Throwable) {}
         try {
             termsNormalizer.close()
