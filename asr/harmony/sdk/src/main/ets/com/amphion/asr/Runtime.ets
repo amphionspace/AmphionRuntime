@@ -78,6 +78,7 @@ import { selectSpeakerScoreSamples, speakerScoreSelectionDiagnostic } from './Sp
 import { SessionCallbackGate } from './SessionCallbackGate';
 import { SessionReentryQueue } from './SessionReentryQueue';
 import { RuntimeReleaseGate, RuntimeSessionLease } from './RuntimeReleaseGate';
+import { AuxiliaryRuntimeModel, AuxiliaryRuntimeModels } from './AuxiliaryRuntimeModels';
 import {
   SpeakerInferenceLane,
   shouldSettleSpeakerInferenceBeforeNextSlice
@@ -239,6 +240,7 @@ export class AmphionRuntime {
   private static vadPool: Map<string, SherpaVad[]> = new Map<string, SherpaVad[]>();
   private static loadGeneration: number = 0;
   private static releaseGate: RuntimeReleaseGate = new RuntimeReleaseGate();
+  private static auxiliaryModels: AuxiliaryRuntimeModels = new AuxiliaryRuntimeModels(AmphionRuntime.releaseGate);
 
   static async init(context: Context, options?: AmphionOptions): Promise<void> {
     if (AmphionRuntime.releaseGate.isReleasePending()) {
@@ -310,6 +312,7 @@ export class AmphionRuntime {
       const language = languageSnapshot[i];
       const layout = AssetInstaller.ensureInstalled(context, language, effectiveConfig).layout;
       AmphionRuntime.getOrCreateItn(language, layout, effectiveConfig);
+      if (effectiveConfig.deferRecognizer) continue;
       onProgress?.('install', Math.round(((i + 1) / Math.max(languageSnapshot.length, 1)) * 100));
       const stage = `asr-${language}`;
       onProgress?.(stage, 0);
@@ -343,6 +346,10 @@ export class AmphionRuntime {
       const language = languageSnapshot[i];
       const layout = AssetInstaller.ensureInstalled(context, language, effectiveConfig).layout;
       AmphionRuntime.getOrCreateItn(language, layout, effectiveConfig);
+      if (effectiveConfig.deferRecognizer) {
+        await AmphionRuntime.timedPunctuationLoadAsync(context, layout, effectiveConfig);
+        continue;
+      }
       const recognizerTask = AmphionRuntime.getOrCreateRecognizerAsync(
         context, language, layout, effectiveConfig);
       const punctuationTask = AmphionRuntime.timedPunctuationLoadAsync(
@@ -365,6 +372,15 @@ export class AmphionRuntime {
     const createStartMs = Date.now();
     const layoutStartMs = Date.now();
     const layout = AssetInstaller.ensureInstalled(context, language, effectiveConfig).layout;
+    if (effectiveConfig.deferRecognizer) {
+      let punct: OfflinePunctuation | undefined;
+      if (effectiveConfig.punctuation && layout.punctModel !== undefined) {
+        try { punct = AmphionRuntime.getOrCreatePunctuation(context, layout.punctModel, effectiveConfig.numThreads); }
+        catch (e) { Logger.w('punctuation unavailable'); }
+      }
+      return new AsrEngine(context, language, effectiveConfig, layout, undefined, true, -1,
+        punct, AmphionRuntime.getOrCreateItn(language, layout, effectiveConfig));
+    }
     const assetLayoutMs = Date.now() - layoutStartMs;
     const pooled = AmphionRuntime.asrPool.get(language);
     const requestedConfigKey = AmphionRuntime.recognizerConfigKey(effectiveConfig);
@@ -451,6 +467,14 @@ export class AmphionRuntime {
     const createStartMs = Date.now();
     const layoutStartMs = Date.now();
     const layout = AssetInstaller.ensureInstalled(context, language, effectiveConfig).layout;
+    if (effectiveConfig.deferRecognizer) {
+      const punc = await AmphionRuntime.timedPunctuationLoadAsync(context, layout, effectiveConfig);
+      if (generation !== AmphionRuntime.loadGeneration || !AmphionRuntime.initialized) {
+        throw new Error('runtime released during model load');
+      }
+      return new AsrEngine(context, language, effectiveConfig, layout, undefined, true, -1,
+        punc.punctuation, AmphionRuntime.getOrCreateItn(language, layout, effectiveConfig), punc.elapsedMs);
+    }
     const assetLayoutMs = Date.now() - layoutStartMs;
     // Start the independent ASR and punctuation loads before awaiting either one. The N-API layer
     // performs native work off the ArkTS event thread; single-flight helpers prevent duplicate loads.
@@ -939,7 +963,12 @@ export class AmphionRuntime {
    * (initialized / appContext / license 不变),下次 create 只需重付模型加载,无需重建运行时。
    */
   static unloadModel(): void {
+    AmphionRuntime.auxiliaryModels.beginUnload();
     AmphionRuntime.releaseGate.requestModelUnload((): void => AmphionRuntime.unloadModelNow());
+  }
+
+  static registerAuxiliaryModel(model: AuxiliaryRuntimeModel): void {
+    AmphionRuntime.auxiliaryModels.register(model);
   }
 
   private static unloadModelNow(): void {
@@ -977,6 +1006,7 @@ export class AmphionRuntime {
       AmphionRuntime.punctuationPool.size > 0 ||
       AmphionRuntime.itnPool.size > 0 ||
       AmphionRuntime.speakerExtractorPool.size > 0 ||
+      AmphionRuntime.auxiliaryModels.isLoaded() ||
       isSpeakerTurnSegmentationModelLoaded();
   }
 
@@ -1001,6 +1031,7 @@ export class AmphionRuntime {
   }
 
   static releaseAsync(): Promise<void> {
+    AmphionRuntime.auxiliaryModels.beginUnload();
     return AmphionRuntime.releaseGate.requestRuntimeRelease((): void => AmphionRuntime.releaseNow());
   }
 
@@ -1030,7 +1061,9 @@ export class AmphionRuntime {
     return lease;
   }
 
-  static activeOnlineStreamCount(): number { return onlineStreamLiveCount(); }
+  static activeOnlineStreamCount(): number {
+    return onlineStreamLiveCount() + AmphionRuntime.auxiliaryModels.activeStreamCount();
+  }
 
   static eagerWarmupSamples(): number {
     return Math.round(ASR_SAMPLE_RATE_HZ * EAGER_WARMUP_DURATION_MS / 1000);
@@ -1116,6 +1149,7 @@ export class AmphionRuntime {
     const snapshot = new AsrConfig();
     snapshot.numThreads = source.numThreads;
     snapshot.punctuation = source.punctuation;
+    snapshot.deferRecognizer = source.deferRecognizer;
     snapshot.itn = source.itn;
     snapshot.vad = source.vad;
     snapshot.endpoint = source.endpoint;
@@ -1189,7 +1223,7 @@ export class AsrEngine {
   private language: AsrLanguage;
   private config: AsrConfig;
   private layout: InstalledLayout;
-  private recognizer: OnlineRecognizer;
+  private recognizer?: OnlineRecognizer;
   private punctuation?: OfflinePunctuation;
   private itn?: WetextItn;
   private targetExtractor?: SpeakerEmbeddingExtractor;
@@ -1206,7 +1240,7 @@ export class AsrEngine {
     language: AsrLanguage,
     config: AsrConfig,
     layout: InstalledLayout,
-    recognizer: OnlineRecognizer,
+    recognizer: OnlineRecognizer | undefined,
     ownsRecognizer: boolean,
     engineReadyMs: number,
     punctuation?: OfflinePunctuation,
@@ -1241,6 +1275,9 @@ export class AsrEngine {
     let session: AsrSession;
     let stream: OnlineStream | undefined;
     try {
+      if (this.recognizer === undefined) {
+        this.recognizer = new OnlineRecognizer(AmphionRuntime.buildRecognizerConfig(this.layout, this.config), this.context.resourceManager);
+      }
       stream = this.recognizer.createStream();
       session = new AsrSession(
         AmphionRuntime.allocateSessionId(),
@@ -1292,6 +1329,25 @@ export class AsrEngine {
   isPunctuationLoaded(): boolean { return this.punctuation !== undefined; }
   setEngineReadyMs(value: number): void { this.engineReadyMs = value; }
   punctuationLoadDurationMs(): number { return this.punctuationLoadMs; }
+  /** Applies the same final-text processing to an alternate acoustic backend. */
+  normalizeExternalResult(result: AsrResult): void {
+    if (this.closed) throw new Error('AsrEngine is closed');
+    if (this.itn !== undefined && result.text.length > 0) {
+      const normalized = this.itn.normalizeWithAlignment(result.text);
+      result.textNormalization = {
+        text: normalized.text,
+        spans: normalized.spans.map((span: WetextItnSpan): AsrTextNormalizationSpan => ({
+          sourceBegin: span.sourceBegin, sourceEnd: span.sourceEnd,
+          textBegin: span.textBegin, textEnd: span.textEnd,
+        })),
+      };
+      result.text = normalized.text;
+    }
+    if (this.punctuation !== undefined && result.text.length > 0) {
+      const beforePunct = result.text;
+      result.text = dropPunctuationSpacing(beforePunct, this.punctuation.addPunct(beforePunct));
+    }
+  }
   /**
    * Reconfigures capability state that is consumed only by future AsrSession instances. The
    * OnlineRecognizer and any already-created session retain their original immutable inputs.
@@ -1375,7 +1431,7 @@ export class AsrEngine {
       this.openSessionStreams > 0) return;
     this.ownedRecognizerClosed = true;
     try {
-      this.recognizer.close();
+      this.recognizer?.close();
       Logger.d('dedicated Harmony recognizer closed');
     } catch (e) {
       Logger.w(`dedicated recognizer close failed: ${e}`);
@@ -2159,8 +2215,10 @@ export class AsrSession {
       // preserve the caller's requested real-time callback behavior.
       const result = new AsrResult();
       result.text = r.text;
+      result.rawText = r.text;
       result.tokens = r.tokens;
-      result.timestamps = r.timestamps;
+      result.timestamps = this.toSessionGlobalTimestamps(r.timestamps);
+      ResultAudioTimeline.record(result, this.publicSamplesFed);
       if (this.firstPartialLatencyMs < 0 && this.firstPcmMs >= 0) {
         this.firstPartialLatencyMs = Date.now() - this.firstPcmMs;
       }

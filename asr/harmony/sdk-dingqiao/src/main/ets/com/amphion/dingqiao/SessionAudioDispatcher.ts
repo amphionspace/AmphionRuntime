@@ -82,6 +82,16 @@ export class SessionAudioDispatcher {
     return this.finishTask;
   }
 
+  /** Keeps a backend switch behind PCM already accepted by the public caller. */
+  control(action: () => void): boolean {
+    if (!this.accepting || this.canceled || this.failed) return false;
+    this.enqueue(async (): Promise<void> => {
+      if (this.canceled || this.failed) return;
+      try { action(); } catch (e) { this.fail(`${e}`); }
+    });
+    return true;
+  }
+
   cancel(): void {
     this.accepting = false;
     this.canceled = true;

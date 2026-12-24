@@ -7,6 +7,7 @@
   "license": "Commercial",
   "dependencies": {
     "sherpa_onnx": "file:../../../third_party/.derived/sherpa-onnx/harmony-os/SherpaOnnxHar/sherpa_onnx",
-    "libamphion_asr.so": "file:./src/main/cpp/types/libamphion_asr"
+    "libamphion_asr.so": "file:./src/main/cpp/types/libamphion_asr",
+    "libv139.so": "file:./src/main/cpp/types/libv139"
   }
 }

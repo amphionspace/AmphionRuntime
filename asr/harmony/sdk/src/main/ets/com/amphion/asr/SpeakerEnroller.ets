@@ -68,6 +68,27 @@ export class SpeakerEnroller {
     return out;
   }
 
+  mergeTemplates(templates: Float32Array[]): Float32Array {
+    return meanNormalize(templates, this.extractor.dim);
+  }
+
+  async templatesAsync(paths: string[]): Promise<Float32Array[]> {
+    this.ensureOpen();
+    const templates: Float32Array[] = [];
+    for (let i = 0; i < paths.length; i++) {
+      const pcm = this.readWaveSamples(paths[i]);
+      const count = Math.ceil(pcm.length / (8 * SPEAKER_SAMPLE_RATE_HZ));
+      const parts: Float32Array[] = [];
+      for (let j = 0; j < count; j++) {
+        await new Promise<void>((resolve) => { setTimeout((): void => { resolve(); }, 16); });
+        const part = pcm.slice(Math.floor(j * pcm.length / count), Math.floor((j+1) * pcm.length / count));
+        parts.push(this.computeEmbedding(part, SPEAKER_SAMPLE_RATE_HZ));
+      }
+      templates.push(count === 1 ? parts[0] : this.mergeTemplates(parts));
+    }
+    return templates;
+  }
+
   enrollFiles(audioPaths: string[]): Float32Array {
     this.ensureOpen();
     if (audioPaths.length === 0) throw new Error('enrollFiles() needs at least 1 audio path');

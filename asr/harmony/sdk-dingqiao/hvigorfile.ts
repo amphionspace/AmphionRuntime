@@ -36,6 +36,7 @@ const sortformerManifest = path.resolve(
 
 syncSharedModels();
 syncSortformerModels();
+require('./prepare-v95-assets.cjs').prepareV95Assets();
 
 export default {
   system: harTasks,

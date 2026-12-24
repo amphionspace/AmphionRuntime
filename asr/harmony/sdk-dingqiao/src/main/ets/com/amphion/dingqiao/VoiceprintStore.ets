@@ -1,5 +1,7 @@
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
+import { readV95RegistrationPcm } from './V95RegistrationFiles';
+import { encodeRegistrationPcm, decodeRegistrationPcm } from './V95RegistrationPcm';
 
 /**
  * On-disk voiceprint embedding store, byte-compatible with the Android Dingqiao SDK layout so the
@@ -19,7 +21,8 @@ export class VoiceprintStore {
   }
 
   saveVoiceprint(samplePaths: string[], embedding: Float32Array,
-    templates: Float32Array[] = []): string {
+    templates: Float32Array[] = [], context?: Context): string {
+    const registrationPcm = readV95RegistrationPcm(samplePaths, context);
     const id = `vp-${util.generateRandomUUID(true)}`;
     const dir = `${this.root}/${id}`;
     this.ensureDir(dir);
@@ -33,6 +36,13 @@ export class VoiceprintStore {
       fs.writeSync(fp.fd, meta);
     } finally {
       fs.close(fp.fd);
+    }
+    try {
+      this.saveRegistrationPcm(id, registrationPcm);
+    } catch (error) {
+      this.deleteVoiceprint(id);
+      if (error instanceof Error) throw error;
+      throw new Error(`${error}`);
     }
     return id;
   }
@@ -88,6 +98,68 @@ export class VoiceprintStore {
     const file = `${this.root}/${id}/embedding.bin`;
     if (!fs.accessSync(file)) return undefined;
     return VoiceprintStore.readEmbedding(file);
+  }
+
+  /** 显式传入真实 PCM；保留原 embedding/templates 格式和旧注册行为。 */
+  loadFeatures(id: string): ArrayBuffer | undefined {
+    if (!VoiceprintStore.isSafeId(id)) return undefined;
+    const path = `${this.root}/${id}/enrollment-fp32.bin`;
+    try {
+      if (!fs.accessSync(path)) return undefined;
+      const f = fs.openSync(path);
+      try {
+        const n = fs.statSync(f.fd).size;
+        if (n < 10 || n > 32768) return undefined;
+        const buf = new ArrayBuffer(n);
+        return fs.readSync(f.fd, buf) === n ? buf : undefined;
+      } finally { fs.closeSync(f.fd); }
+    } catch (_) { return undefined; }
+  }
+  saveFeatures(id: string, data: ArrayBuffer): void {
+    if (!VoiceprintStore.isSafeId(id) || data.byteLength > 32768) throw new Error('Invalid enrollment cache');
+    const path = `${this.root}/${id}/enrollment-fp32.bin`;
+    const tmp = path + '.' + util.generateRandomUUID(true) + '.tmp';
+    try {
+      const f = fs.openSync(tmp, fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      try {
+        if (fs.writeSync(f.fd, data) !== data.byteLength) throw new Error('Short enrollment cache write');
+        fs.fsyncSync(f.fd);
+      } finally { fs.closeSync(f.fd); }
+      fs.renameSync(tmp, path);
+    } finally { if (fs.accessSync(tmp)) fs.unlinkSync(tmp); }
+  }
+  saveRegistrationPcm(id: string, pcm: Float32Array): void {
+    if (!VoiceprintStore.isSafeId(id) || !fs.accessSync(`${this.root}/${id}/embedding.bin`)) {
+      throw new Error('V95_VOICEPRINT_ID_INVALID');
+    }
+    const raw = encodeRegistrationPcm(pcm);
+    const file = `${this.root}/${id}/registration-v95.pcm`;
+    const temp = `${file}.${util.generateRandomUUID(true)}.tmp`;
+    try {
+      const fp = fs.openSync(temp, fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      try {
+        if (fs.writeSync(fp.fd, raw) !== raw.byteLength) throw new Error('V95_PCM_SHORT_WRITE');
+        fs.fsyncSync(fp.fd);
+      } finally { fs.closeSync(fp.fd); }
+      fs.renameSync(temp, file);
+    } finally {
+      if (fs.accessSync(temp)) fs.unlinkSync(temp);
+    }
+  }
+
+  /** 旧 ID 必须重新注册；禁止把 embedding/templates 作为波形使用。 */
+  loadRegistrationPcm(id: string): Float32Array {
+    if (!VoiceprintStore.isSafeId(id)) throw new Error('V95_VOICEPRINT_ID_INVALID');
+    const file = `${this.root}/${id}/registration-v95.pcm`;
+    if (!fs.accessSync(file)) throw new Error('V95_REGISTRATION_REQUIRED: 请重新注册声纹以提供真实注册 PCM');
+    const fp = fs.openSync(file);
+    try {
+      const size = fs.statSync(fp.fd).size;
+      if (size < 20 || size > 3840016) throw new Error('V95_REGISTRATION_PCM_CORRUPT');
+      const raw = new ArrayBuffer(size);
+      if (fs.readSync(fp.fd, raw) !== size) throw new Error('V95_PCM_SHORT_READ');
+      return decodeRegistrationPcm(raw);
+    } finally { fs.closeSync(fp.fd); }
   }
 
   loadMergedEmbedding(ids: string[]): Float32Array | undefined {

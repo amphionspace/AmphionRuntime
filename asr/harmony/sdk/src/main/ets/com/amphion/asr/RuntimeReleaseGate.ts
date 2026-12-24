@@ -14,6 +14,8 @@ export class RuntimeSessionLease {
   private released: boolean = false;
   private closePending: boolean = false;
   private closeAction?: () => void;
+  private asyncCloseAction?: () => Promise<void>;
+  private asyncCloseTask?: Promise<void>;
 
   constructor(gate: RuntimeReleaseGate) {
     this.gate = gate;
@@ -32,8 +34,29 @@ export class RuntimeSessionLease {
     return this.retryClose();
   }
 
+  /** Record failure without retrying automatically. The next explicit unload/close owns retry. */
+  recordCloseFailure(close: () => Promise<void>, error: Error): void {
+    if (this.released) return;
+    this.asyncCloseAction = close;
+    this.closePending = true;
+    this.gate.sessionCloseFailed(this, error);
+  }
+
   retryClose(): boolean {
     if (this.released) return true;
+    const asyncClose = this.asyncCloseAction;
+    if (asyncClose !== undefined) {
+      if (this.asyncCloseTask === undefined) {
+        this.asyncCloseTask = Promise.resolve().then(asyncClose).then((): void => {
+          this.asyncCloseTask = undefined;
+          this.release();
+        }, (error: Object): void => {
+          this.asyncCloseTask = undefined;
+          this.recordCloseFailure(asyncClose, new Error(`native stream close failed: ${error}`));
+        });
+      }
+      return false;
+    }
     const close = this.closeAction;
     if (close === undefined) return false;
     try {
@@ -132,10 +155,13 @@ export class RuntimeReleaseGate {
 
   private retryFailedSessionCloses(): boolean {
     const pending = this.failedLeases.slice();
+    let ready = true;
     for (let i = 0; i < pending.length; i++) {
-      if (pending[i].hasPendingClose() && !pending[i].retryClose()) return false;
+      // A wrapper or auxiliary unload may await another failed session. Start
+      // every recorded retry before waiting for their leases to settle.
+      if (pending[i].hasPendingClose() && !pending[i].retryClose()) ready = false;
     }
-    return true;
+    return ready;
   }
 
   private failPendingRelease(error: Error): void {

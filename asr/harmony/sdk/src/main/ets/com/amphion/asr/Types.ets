@@ -113,6 +113,7 @@ export class AsrConfig {
   scheduling?: AsrSchedulingConfig;
   numThreads: number = 2;
   punctuation: boolean = true;
+  deferRecognizer: boolean = false;
   itn: boolean = true;
   vad: boolean = true;
   vadConfig: VadConfig = new VadConfig();

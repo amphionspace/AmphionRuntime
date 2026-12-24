@@ -1,4 +1,5 @@
 export * from './src/main/ets/com/amphion/asr/Types';
+export { AuxiliaryRuntimeModel } from './src/main/ets/com/amphion/asr/AuxiliaryRuntimeModels';
 export { AsrSchedulingConfig, resolveDiarizationQos } from './src/main/ets/com/amphion/asr/AsrSchedulingConfig';
 export * from './src/main/ets/com/amphion/asr/AssetRegistry';
 export * from './src/main/ets/com/amphion/asr/Runtime';
@@ -11,3 +12,5 @@ export * from './src/main/ets/com/amphion/asr/SpeakerDiarizationInference';
 export * from './src/main/ets/com/amphion/asr/SortformerDiarizationInference';
 export * from './src/main/ets/com/amphion/asr/MindSporeProbe';
 export * from './src/main/ets/com/amphion/asr/ResultAudioTimeline';
+export { V95StreamingSession, V95StreamingSessionOptions, V95ModelPreloadOptions } from './src/main/ets/com/amphion/asr/V95StreamingSession';
+export * from './src/main/ets/com/amphion/asr/ParallelDiarizationStream';

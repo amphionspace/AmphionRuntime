@@ -315,4 +315,4 @@ export const DINGQIAO_AUDIO_FRAME_BYTES_20MS: number = 640;
 export const DINGQIAO_AUDIO_FRAME_BYTES_40MS: number = 1280;
 export const DINGQIAO_VOICEPRINT_MIN_SAMPLES: number = 1;
 export const DINGQIAO_VOICEPRINT_MIN_SEC: number = 3;
-export const DINGQIAO_VOICEPRINT_MAX_SEC: number = 8;
+export const DINGQIAO_VOICEPRINT_MAX_SEC: number = 60;

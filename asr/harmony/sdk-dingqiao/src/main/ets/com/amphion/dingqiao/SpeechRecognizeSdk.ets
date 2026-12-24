@@ -1,3 +1,5 @@
+import { DualFilmRecognitionSession } from './DualFilmRecognitionSession';
+import { ParallelTargetRecognitionSession, ParallelTargetOptions } from './ParallelTargetRecognitionSession';
 import { DiarizationCommitClock } from './diarization/DiarizationCommitClock';
 import { SpeakerDiarizationTranscriptState } from './diarization/SpeakerDiarizationTranscriptState';
 import { ResultAudioTimeline, resolveDiarizationQos } from 'amphion_asr';
@@ -11,11 +13,18 @@ import hilog from '@ohos.hilog';
 import { validateAudioInfo } from './AudioInfoValidation';
 import { strictBooleanParam } from './BooleanParam';
 import { DingqiaoSpeakerModelAssets } from './DingqiaoSpeakerModelAssets';
+import { V95ModelAssets } from './V95ModelAssets';
+import { V95SpeakerVerifier } from './V95SpeakerVerifier';
+import { V95StreamingSession, V95StreamingSessionOptions } from 'amphion_asr';
+import { RecognitionSessionBackend, SwitchableRecognitionSession } from './SwitchableRecognitionSession';
+import { CoreRecognitionSessionBackend } from './CoreRecognitionSessionBackend';
 import { DiagnosticsModule } from './DiagnosticsModule';
 import { FinishShutdownGate } from './FinishShutdownGate';
 import {
   endpointRecognizerConfigKey,
-  endpointRecognizerRuntimeConfigKey
+  endpointRecognizerRuntimeConfigKey,
+  longFormMaxUtteranceSec,
+  rule3Policy
 } from './EndpointRulePolicy';
 import { rejectedFinalCompletesSession } from './RejectedFinalLifecycle';
 import { SessionAudioDispatcher } from './SessionAudioDispatcher';
@@ -229,7 +238,7 @@ function fileDurationMs(path: string): number {
   try {
     const size = fs.statSync(fp.fd).size;
     const audioBytes = Math.max(size - (path.toLowerCase().endsWith('.wav') ? 44 : 0), 0);
-    return Math.round(audioBytes * 1000 / 32000);
+    return audioBytes * 1000 / 32000;
   } finally {
     fs.close(fp.fd);
   }
@@ -354,7 +363,9 @@ class DingqiaoRecognitionEngineImpl implements SpeechRecognitionEngine {
   // 后处理资产是否随包发行。「四川话 / 无警务后处理」包只带解码期热词表，
   // 这里为 false：流水线不构造，调用方传 enablePoliceEnhancement=true 也不生效。
   private readonly policePostprocessingAvailable: boolean;
-  private session?: AsrSession;
+  private session?: RecognitionSessionBackend;
+  private originalSession?: AsrSession;
+  private switchableSession?: SwitchableRecognitionSession;
   private audioDispatcher?: SessionAudioDispatcher;
   private busy: boolean = false;
   private destroyed: boolean = false;
@@ -522,6 +533,7 @@ class DingqiaoRecognitionEngineImpl implements SpeechRecognitionEngine {
       return;
     }
     let embedding: Float32Array | undefined;
+    let registration: Float32Array | undefined;
     let speakerModelPath: string | undefined;
     if ((verify || speakerVad) && voiceprintIds.length === 0) {
       this.listener?.onError?.(params.sessionId, DingqiaoErrorCode.START_LISTENING_FAILED, 'voiceprintIds required when enableVoiceprintVerification=true or enableSpeakerVad=true');
@@ -546,6 +558,20 @@ class DingqiaoRecognitionEngineImpl implements SpeechRecognitionEngine {
       if (embedding === undefined) {
         this.listener?.onError?.(params.sessionId, DingqiaoErrorCode.VOICEPRINT_NOT_FOUND, `voiceprint not found for ids: ${voiceprintIds.join(',')}`);
         return;
+      }
+      if (speakerVad) {
+        try {
+          if (languageOf(this.params.language) !== AsrLanguage.ZH_EN) {
+            throw new Error('V95 Speaker VAD requires zh-CN/zh-en');
+          }
+          if (voiceprintIds.length !== 1) {
+            throw new Error('V95 Speaker VAD requires one target voiceprint ID');
+          }
+          registration = store.loadRegistrationPcm(voiceprintIds[0]);
+        } catch (e) {
+          this.listener?.onError?.(params.sessionId, DingqiaoErrorCode.START_LISTENING_FAILED, `${e}`);
+          return;
+        }
       }
     }
     this.beginDiagnosticSession(params, voiceprintIds.length, verify, speakerVad);
@@ -597,10 +623,94 @@ class DingqiaoRecognitionEngineImpl implements SpeechRecognitionEngine {
       const callback: AsrCallback = new DingqiaoAsrCallback(this, startGeneration);
       this.startingSession = true;
       this.cancelRequestedDuringStart = false;
-      const createdSession = this.asrEngine.newSession(
-        callback,
-        buildSessionConfig(params, configureTarget, configureTarget)
-      );
+      let createdSession: RecognitionSessionBackend;
+      let originalSession: AsrSession | undefined;
+      if (configureTarget) {
+        const config = buildSessionConfig(params, configureTarget, configureTarget);
+        const engine = this.asrEngine;
+        const context = this.context;
+        const threads = this.params.numThreads ?? 4;
+        const acousticConfig = buildAsrConfig(context, this.params, params);
+        const endpointPolicy = rule3Policy(this.params.extraParams, params.extraParams);
+        const ceilingSec = endpointPolicy.enabled ? Math.min(25, endpointPolicy.minUtteranceSec) :
+          Math.min(25, Math.max(5, longFormMaxUtteranceSec(params.extraParams) ?? 25));
+        const language = languageOf(this.params.language);
+        const workPath = SpeechRecognizeSdk.getWorkPath();
+        const templates = this.voiceprintTemplates.slice();
+        const factory = (enabled: boolean, backendCallback: AsrCallback): RecognitionSessionBackend => {
+          if (enabled) {
+            if (language !== AsrLanguage.ZH_EN || voiceprintIds.length !== 1) {
+              throw new Error('V95 Speaker VAD requires zh-CN/zh-en and one target voiceprint ID');
+            }
+            const store = new VoiceprintStore(workPath);
+            const targetPcm = registration ?? store.loadRegistrationPcm(voiceprintIds[0]);
+            let targetTemplates = templates;
+            if (targetTemplates.length === 0) {
+              targetTemplates = store.loadTemplates(voiceprintIds[0]);
+              if (targetTemplates.length === 0) {
+                const targetEmbedding = store.loadEmbedding(voiceprintIds[0]);
+                if (targetEmbedding !== undefined) targetTemplates = [targetEmbedding];
+              }
+            }
+            if (strictBooleanParam(params.extraParams, 'parallelSpeakerVad', false) &&
+              !strictBooleanParam(params.extraParams, 'dualFilmSpeakerVad', false)) {
+              const runVerifier = new V95SpeakerVerifier(context, targetTemplates);
+              const parallelOptions: ParallelTargetOptions = {
+                modelDirectory: `${context.filesDir}/amphion-models/v155-local24-ac329`,
+                registration: targetPcm,
+                prepare: async (): Promise<void> => { await V95ModelAssets.ensureInstalled(context); },
+                scoreRun: (wave: Float32Array): Promise<number | undefined> => runVerifier.score(wave),
+                threshold: config.speakerVad?.threshold ?? 0.35,
+              };
+              return new ParallelTargetRecognitionSession(parallelOptions, backendCallback,
+                (proxy: AsrCallback): AsrSession => engine.newSession(proxy, buildSessionConfig(params, false, false)));
+            }
+            const verifier = new V95SpeakerVerifier(context, targetTemplates);
+            const v95Options: V95StreamingSessionOptions = {
+              modelDirectory: `${context.filesDir}/amphion-models/v155-local24-ac329`,
+              registration: targetPcm,
+              enrollmentCache: store.loadFeatures(voiceprintIds[0]),
+              persistEnrollment: (data: ArrayBuffer): void => { store.saveFeatures(voiceprintIds[0], data); },
+              context: context,
+              threads: 2,
+              hotwords: acousticConfig.hotwords,
+              hotwordsScore: acousticConfig.hotwordsScore,
+              hotwordVocabPath: `${context.filesDir}/amphion-models/v155-local24-ac329/bbpe.vocab`,
+              endpointSilenceMs: config.endpointSilenceMs,
+              maxUtteranceSamples: Math.max(160, Math.round(ceilingSec * 16000)),
+              initialSilenceTimeoutMs: config.initialSilenceTimeoutMs,
+              scoreThreshold: config.speakerVad?.threshold,
+              verify: verify,
+              speakerVadEnabled: true,
+              prepare: async (): Promise<void> => { await V95ModelAssets.ensureInstalled(context); },
+              score: verify ? (samples: Float32Array): Promise<number | undefined> => verifier.score(samples) : undefined,
+              normalize: (result: AsrResult): void => engine.normalizeExternalResult(result),
+            };
+            if (strictBooleanParam(params.extraParams, 'dualFilmSpeakerVad', false)) {
+              v95Options.earlyPartialSnapshots = false;
+              v95Options.targetEndpoints = strictBooleanParam(params.extraParams, 'targetSpeakerEndpoints', true);
+              v95Options.sharedPreview = true;
+              return new DualFilmRecognitionSession(v95Options, backendCallback);
+            }
+            return new CoreRecognitionSessionBackend(new V95StreamingSession(v95Options, backendCallback));
+          }
+          const baseline = engine.newSession(backendCallback, config);
+          if (embedding !== undefined) {
+            baseline.setTargetSpeaker(embedding);
+            if (templates.length > 1) baseline.setTargetSpeakerTemplates(templates);
+            baseline.setTargetSpeakerEnabled(verify);
+          }
+          return new CoreRecognitionSessionBackend(baseline);
+        };
+        const switchable = new SwitchableRecognitionSession(speakerVad, callback, factory);
+        this.switchableSession = switchable;
+        createdSession = switchable;
+        switchable.start();
+      } else {
+        originalSession = this.asrEngine.newSession(
+          callback, buildSessionConfig(params, configureTarget, configureTarget));
+        createdSession = new CoreRecognitionSessionBackend(originalSession);
+      }
       this.startingSession = false;
       if (this.cancelRequestedDuringStart || this.destroyed || !this.busy || this.currentSessionId !== params.sessionId) {
         // A synchronous native callback may let the customer start a replacement session before
@@ -611,14 +721,15 @@ class DingqiaoRecognitionEngineImpl implements SpeechRecognitionEngine {
         return;
       }
       this.session = createdSession;
-      if (useTarget && embedding !== undefined) {
-        this.session.setTargetSpeaker(embedding);
+      this.originalSession = originalSession;
+      if (originalSession !== undefined && useTarget && embedding !== undefined) {
+        originalSession.setTargetSpeaker(embedding);
         if (this.voiceprintTemplates.length > 1) {
-          this.session.setTargetSpeakerTemplates(this.voiceprintTemplates);
+          originalSession.setTargetSpeakerTemplates(this.voiceprintTemplates);
         }
-        this.session.setTargetSpeakerEnabled(verify);
+        originalSession.setTargetSpeakerEnabled(verify);
         if (speakerVad) {
-          this.session.setSpeakerVadEnabled(true);
+          originalSession.setSpeakerVadEnabled(true);
         }
       }
       if (newEnhancer !== undefined) {
@@ -788,6 +899,7 @@ class DingqiaoRecognitionEngineImpl implements SpeechRecognitionEngine {
           SPEAKER_DIARIZATION_SALVAGE_RESERVE_MS,
           (): void => { diarizationController?.salvage(); });
       }
+      this.switchableSession?.publish();
       if (this.sessionStartGate.publishSession(startGeneration)) {
         this.diagnostic(params.sessionId, 'SESSION_PUBLISHED');
         this.deliverSessionStarted(startGeneration);
@@ -892,7 +1004,29 @@ class DingqiaoRecognitionEngineImpl implements SpeechRecognitionEngine {
     this.ensureAlive();
     if (this.session === undefined || !this.busy) return;
     const sessionId = this.currentSessionId;
-    const session = this.session;
+    if (this.switchableSession !== undefined) {
+      try {
+        if (enabled) {
+          if (languageOf(this.params.language) !== AsrLanguage.ZH_EN || this.voiceprintIds.length !== 1) {
+            throw new Error('V95 Speaker VAD requires zh-CN/zh-en and one target voiceprint ID');
+          }
+          new VoiceprintStore(SpeechRecognizeSdk.getWorkPath()).loadRegistrationPcm(this.voiceprintIds[0]);
+        }
+        const switchable = this.switchableSession;
+        const generation = this.sessionStartGate.currentGeneration();
+        this.audioDispatcher?.control((): void => {
+          if (!this.sessionStartGate.isCurrent(generation) || this.currentSessionId !== sessionId) return;
+          switchable.setSpeakerVadEnabled(enabled);
+          this.listener?.onEvent?.(sessionId, DingqiaoEventCode.SPEAKER_VAD_CHANGED,
+            `speaker vad ${enabled ? 'enabled' : 'disabled'}.`);
+        });
+      } catch (e) {
+        this.listener?.onError?.(sessionId, DingqiaoErrorCode.RECOGNITION_ERROR, `${e}`);
+      }
+      return;
+    }
+    const session = this.originalSession;
+    if (session === undefined) return;
     if (!enabled && this.targetSpeakerEnhancementEnabled) {
       this.listener?.onError?.(sessionId, DingqiaoErrorCode.RECOGNITION_ERROR,
         'speaker VAD cannot be disabled while target speaker enhancement is active');
@@ -913,7 +1047,7 @@ class DingqiaoRecognitionEngineImpl implements SpeechRecognitionEngine {
       session.setSpeakerVadEnabled(enabled);
       this.listener?.onEvent?.(sessionId, DingqiaoEventCode.SPEAKER_VAD_CHANGED, `speaker vad ${enabled ? 'enabled' : 'disabled'}.`);
     } catch (e) {
-      if (this.session === session) {
+      if (this.originalSession === session) {
         try {
           session.setSpeakerVadEnabled(false);
         } catch (_ignored) {
@@ -1121,6 +1255,8 @@ class DingqiaoRecognitionEngineImpl implements SpeechRecognitionEngine {
 
   private resetSessionState(): void {
     this.session = undefined;
+    this.originalSession = undefined;
+    this.switchableSession = undefined;
     this.audioDispatcher = undefined;
     this.busy = false;
     this.currentSessionId = '';
@@ -1248,7 +1384,7 @@ class DingqiaoRecognitionEngineImpl implements SpeechRecognitionEngine {
     this.audioDispatcher?.finish();
   }
 
-  private ownsAudioSession(generation: number, sessionId: string, session: AsrSession): boolean {
+  private ownsAudioSession(generation: number, sessionId: string, session: RecognitionSessionBackend): boolean {
     return this.sessionStartGate.isCurrent(generation) && this.busy &&
       this.session === session && this.currentSessionId === sessionId;
   }
@@ -1660,10 +1796,10 @@ export class SpeechRecognizeSdk {
 
   // ---- Runtime / 模型加载 ------------------------------------------------------------------
   // 与 Android 鼎桥 SDK 对齐：prepareRuntime 准备 Runtime，并把默认中英 ASR 配置加载进模型池；
-  // createEngine 对同配置只创建轻量 engine。声纹等可选模型仍由注册、显式预加载或会话按需加载。
+  // 同时准备 V95 Speaker VAD 权重；createEngine 对同配置复用模型。注册条件仍归具体 session。
 
   /**
-   * 准备 SDK Runtime，并预加载默认中英识别模型。调用前必须先成功 setLicense；初始化和模型
+   * 准备 SDK Runtime，并预加载默认中英识别模型和 V95 Speaker VAD 后端。调用前必须先成功 setLicense；初始化和模型
    * 预加载幂等且 single-flight，并发调用共享同一任务。
    */
   static prepareRuntime(callback: PrepareRuntimeCallback): void {
@@ -1699,7 +1835,8 @@ export class SpeechRecognizeSdk {
       return;
     }
     if (AmphionRuntime.isRuntimeReady() && SpeechRecognizeSdk.runtimePreparation.isDefaultModelPrepared() &&
-      AmphionRuntime.isModelPrepared(AsrLanguage.ZH_EN, defaultConfig)) {
+      (defaultConfig.deferRecognizer || AmphionRuntime.isModelPrepared(AsrLanguage.ZH_EN, defaultConfig)) &&
+      V95StreamingSession.isModelPrepared(`${context.filesDir}/amphion-models/v155-local24-ac329`, 2)) {
       callback.onReady();
       return;
     }
@@ -1716,6 +1853,13 @@ export class SpeechRecognizeSdk {
             throw new Error('prepareRuntime cancelled by unloadModel');
           }
           return AmphionRuntime.preloadAsync(context, [AsrLanguage.ZH_EN], defaultConfig);
+        })
+        .then((): Promise<void> => {
+          if (!SpeechRecognizeSdk.runtimePreparation.isRuntimeCurrent(snapshot) ||
+            !SpeechRecognizeSdk.runtimePreparation.isModelCurrent(snapshot)) {
+            throw new Error('prepareRuntime cancelled before V95 preload');
+          }
+          return SpeechRecognizeSdk.prepareSpeakerVadBackend(context, 4);
         })
         .catch(async (e: Object): Promise<void> => {
           if (SpeechRecognizeSdk.runtimePreparation.markPrepareFailed(snapshot)) {
@@ -1833,8 +1977,23 @@ export class SpeechRecognizeSdk {
       const paramsSnapshot = snapshotCreateEngineParams(params);
       const language: AsrLanguage = languageOf(paramsSnapshot.language);
       const config: AsrConfig = buildAsrConfig(context, paramsSnapshot);
-      AmphionRuntime.createAsync(context, language, config)
+      const preparation = SpeechRecognizeSdk.runtimePreparation.snapshot();
+      const speakerVadReady = language === AsrLanguage.ZH_EN ?
+        SpeechRecognizeSdk.prepareSpeakerVadBackend(context, paramsSnapshot.numThreads ?? 4) : Promise.resolve();
+      speakerVadReady
+        .then((): Promise<AsrEngine> => {
+          if (!SpeechRecognizeSdk.runtimePreparation.isRuntimeCurrent(preparation) ||
+            !SpeechRecognizeSdk.runtimePreparation.isModelCurrent(preparation)) {
+            throw new Error('createEngineAsync cancelled during V95 preload');
+          }
+          return AmphionRuntime.createAsync(context, language, config);
+        })
         .then((engine: AsrEngine): void => {
+          if (!SpeechRecognizeSdk.runtimePreparation.isRuntimeCurrent(preparation) ||
+            !SpeechRecognizeSdk.runtimePreparation.isModelCurrent(preparation)) {
+            engine.close();
+            throw new Error('createEngineAsync cancelled by unload');
+          }
           callback.onSuccess(new DingqiaoRecognitionEngineImpl(context, paramsSnapshot, engine));
         })
         .catch((e: Object): void => {
@@ -1845,7 +2004,15 @@ export class SpeechRecognizeSdk {
     }
   }
 
-  static registerVoiceprint(params: VoiceprintRegisterParams): VoiceprintRegisterResult {
+  private static prepareSpeakerVadBackend(context: Context, threads: number): Promise<void> {
+    return V95StreamingSession.preload({
+      modelDirectory: `${context.filesDir}/amphion-models/v155-local24-ac329`,
+      threads: 2,
+      prepare: async (): Promise<void> => { await V95ModelAssets.ensureInstalled(context); }
+    });
+  }
+
+  private static checkRegistration(params: VoiceprintRegisterParams): VoiceprintRegisterResult | undefined {
     const result = new VoiceprintRegisterResult();
     const audioError = validateAudioInfo(params.audioInfo);
     if (audioError !== '') {
@@ -1874,6 +2041,23 @@ export class SpeechRecognizeSdk {
         return result;
       }
     }
+    return undefined;
+  }
+  static async prepareEnrollment(id: string): Promise<void> {
+    const context = SpeechRecognizeSdk.context;
+    if (context === undefined) throw new Error('SDK not initialized');
+    const store = new VoiceprintStore(SpeechRecognizeSdk.workPath);
+    const pcm = store.loadRegistrationPcm(id);
+    await V95StreamingSession.preload({
+      modelDirectory: `${context.filesDir}/amphion-models/v155-local24-ac329`,
+      threads: 2,
+      prepare: async (): Promise<void> => { await V95ModelAssets.ensureInstalled(context); }
+    }, pcm, store.loadFeatures(id), (data: ArrayBuffer): void => { store.saveFeatures(id, data); });
+  }
+  static registerVoiceprint(params: VoiceprintRegisterParams): VoiceprintRegisterResult {
+    const invalid = SpeechRecognizeSdk.checkRegistration(params);
+    if (invalid !== undefined) return invalid;
+    const result = new VoiceprintRegisterResult();
     try {
       const context = SpeechRecognizeSdk.context;
       if (context === undefined) throw new Error('SpeechRecognizeSdk.init must be called first');
@@ -1883,14 +2067,51 @@ export class SpeechRecognizeSdk {
       // recognition stays instant.
       const extractor = AmphionRuntime.getOrCreateSpeakerExtractor(context, modelPath, 1);
       const enroller = new SpeakerEnroller(modelPath, 1, context, extractor);
-      const embedding = enroller.enrollFiles(params.samplePaths);
+
       // 每份样本的独立模板：短指令的判别力靠它（合并质心会稀释，见缺陷 #97）。
       const templates = enroller.enrollFileTemplates(params.samplePaths);
+      const embedding = enroller.mergeTemplates(templates);
       enroller.close();
       // Persist to {workPath}/voiceprints/{id}; auto-generated id is returned to the caller and
       // later passed back via StartParams.extraParams.voiceprintIds for the recognition session.
       const store = new VoiceprintStore(SpeechRecognizeSdk.workPath);
-      const id = store.saveVoiceprint(params.samplePaths, embedding, templates);
+      const id = store.saveVoiceprint(params.samplePaths, embedding, templates, context);
+      SpeechRecognizeSdk.prepareEnrollment(id).catch((): void => { console.warn('V155 enrollment deferred'); });
+      result.voiceprintId = {};
+      result.voiceprintId[id] = baseName(params.samplePaths[0]);
+      result.status = 0;
+      result.message = 'registered';
+    } catch (e) {
+      result.status = DingqiaoErrorCode.VOICEPRINT_REGISTER_FAILED;
+      result.message = `${e}`;
+    }
+    return result;
+  }
+
+  static async registerVoiceprintAsync(params: VoiceprintRegisterParams): Promise<VoiceprintRegisterResult> {
+    const invalid = SpeechRecognizeSdk.checkRegistration(params);
+    if (invalid !== undefined) return invalid;
+    const result = new VoiceprintRegisterResult();
+    try {
+      const context = SpeechRecognizeSdk.context;
+      if (context === undefined) throw new Error('SpeechRecognizeSdk.init must be called first');
+      const modelPath = DingqiaoSpeakerModelAssets.bundledPath();
+      // Reuse the shared, pooled extractor so registration warms the SAME instance the recognition
+      // path uses — the ~38 MB eres2net load is paid here (where a wait is expected) and start
+      // recognition stays instant.
+      const extractor = AmphionRuntime.getOrCreateSpeakerExtractor(context, modelPath, 1);
+      const enroller = new SpeakerEnroller(modelPath, 1, context, extractor);
+
+      // 每份样本的独立模板：短指令的判别力靠它（合并质心会稀释，见缺陷 #97）。
+      const templates = await enroller.templatesAsync(params.samplePaths);
+      const embedding = enroller.mergeTemplates(templates);
+      enroller.close();
+      // Persist to {workPath}/voiceprints/{id}; auto-generated id is returned to the caller and
+      // later passed back via StartParams.extraParams.voiceprintIds for the recognition session.
+      const store = new VoiceprintStore(SpeechRecognizeSdk.workPath);
+      const id = store.saveVoiceprint(params.samplePaths, embedding, templates, context);
+      try { await SpeechRecognizeSdk.prepareEnrollment(id); }
+      catch (err) { store.deleteVoiceprint(id); throw new Error(String(err)); }
       result.voiceprintId = {};
       result.voiceprintId[id] = baseName(params.samplePaths[0]);
       result.status = 0;

@@ -67,7 +67,7 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 export function vadEndMs(params?: StartParams): number {
-  return Math.round(clamp(numberParam(params?.extraParams ?? {}, 'vadEnd', 800), 500, 10000));
+  return Math.round(clamp(numberParam(params?.extraParams ?? {}, 'vadEnd', params?.extraParams['dualFilmSpeakerVad'] === true ? 600 : 800), 500, 10000));
 }
 
 export function vadBeginMs(params: StartParams): number | undefined {
@@ -120,6 +120,7 @@ export function buildAsrConfig(context: Context, params: CreateEngineParams,
     config.scheduling = AsrConfig.builder().scheduling(params.scheduling).build().scheduling;
   }
   config.punctuation = true;
+  config.deferRecognizer = true;
   config.itn = true;
   config.vad = true;
   config.endpoint = true;
