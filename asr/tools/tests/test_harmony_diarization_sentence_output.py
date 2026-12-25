@@ -889,6 +889,25 @@ class HarmonyDiarizationAggregationTest(unittest.TestCase):
           assert.deepEqual(s.buildResult(0,undefined,3300,0).utterances,[]);
         """)
 
+    def test_handoff_tail_flicker_keeps_owner_while_mid_sentence_interruption_stays_unknown(self):
+        run_node(f"""
+          import assert from 'node:assert/strict';
+          import {{ SpeakerDiarizationTranscriptState as State }} from {TIMELINE.as_uri()!r};
+          const turn=(beginTime,endTime,speakerId,secondarySpeakerIds=[])=>({{
+            beginTime,endTime,speakerId,secondarySpeakerIds,confidence:.9,overlap:secondarySpeakerIds.length>0}});
+          const sample=(turns)=>{{const s=new State();
+            s.addUtterance({{rawText:'甲乙',text:'甲乙。',tokens:['甲','乙'],tokenTimesMs:[100,700],beginTime:0,endTime:1000}});
+            s.applySpeakerTurns(turns);return s;}};
+          const flicker=sample([turn(0,800,'S1'),turn(800,820,'S1',['S2']),turn(820,930,'S1'),turn(930,1000,'S2')])
+            .sentenceUtterances()[0];
+          assert.equal(flicker.speakerId,'S1');
+          assert.equal(flicker.overlap,true);
+          assert.deepEqual(flicker.secondarySpeakerIds,['S2']);
+          const real=sample([turn(0,300,'S1'),turn(300,450,'S1',['S2']),turn(450,1000,'S1')])
+            .sentenceUtterances()[0];
+          assert.equal(real.speakerId,'UNKNOWN');
+        """)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -17,6 +17,10 @@ private const val HANDOFF_MAX_OVERLAP_SHARE = 0.3
 // 代价是真实短插话更可能归给主说话人，重叠标记与次说话人照常发布）。与鸿蒙 HANDOFF_MAX_OVERLAP_MS 相同。
 private const val HANDOFF_MAX_OVERLAP_MS = 1_000
 
+// 换人交接尾部的帧级抖动容限：Sortformer 在换人处可能出现 10~190 ms 的"重叠 → 本人单独 → 重叠/别人"
+// 颤振；仅当重叠之后本人继续单独说话超过该时长才视为别人中途插话的真实重叠。与鸿蒙 HANDOFF_TAIL_SOLO_FLICKER_MS 相同。
+private const val HANDOFF_TAIL_SOLO_FLICKER_MS = 200
+
 // 句内换人切点两侧各自至少要有的 token 数。单字一侧多是边界抖动而不是换人：字时间戳滞后，P 的句末字落进
 // Q 的轨道（"全勤保住|了""登记过|啊"）；Sortformer 起点滞后，Q 的首字留在 P 的轨道（"那|你在外面稍等"）。
 // 与鸿蒙 MIN_SPEAKER_CHANGE_SIDE_TOKENS 相同。
@@ -648,9 +652,22 @@ internal class DiarizationTranscriptState {
         if (!opensAlone) return null
         val overlapMsInSpeech = covered.filter { it.overlap }.sumOf { overlapMs(firstToken, handoffBoundaryToken, it.beginTime, it.endTime) }
         if (overlapMsInSpeech > maxOf((handoffBoundaryToken - firstToken) * HANDOFF_MAX_OVERLAP_SHARE, HANDOFF_MAX_OVERLAP_MS.toDouble())) return null
-        // 交接只能是"P 单独 → P 与别人重叠 → 别人"：重叠之后 P 又单独说话，是别人中途插进来的真实重叠。
+        // 交接只能是"P 单独 → P 与别人重叠 → 别人"：重叠之后 P 又单独说话超过帧级抖动容限，
+        // 或后面没有紧接其他说话人的交接轨道时，视为别人中途插进来的真实重叠；
+        // ≤ HANDOFF_TAIL_SOLO_FLICKER_MS 的短回弹且紧接换人轨道才视作换人边界抖动。
         val firstOverlap = covered.filter { it.overlap }.minOfOrNull { it.beginTime }
-        if (firstOverlap != null && covered.any { it.speakerId == owner && !it.overlap && it.beginTime >= firstOverlap }) return null
+        if (firstOverlap != null) {
+            val soloAfterOverlapMs = covered
+                .filter { it.speakerId == owner && !it.overlap && it.beginTime >= firstOverlap }
+                .sumOf { overlapMs(unit.beginTime, unit.endTime, it.beginTime, it.endTime) }
+            val hasFollowingOther = soloAfterOverlapMs > 0 && turns.any {
+                it.beginTime >= firstOverlap && it.beginTime <= unit.endTime + MAX_TOKEN_EMISSION_LAG_MS &&
+                    it.speakerId != owner && it.speakerId != "UNKNOWN" && it.speakerId != "UNKNOWN_SECONDARY"
+            }
+            if (soloAfterOverlapMs > HANDOFF_TAIL_SOLO_FLICKER_MS || (soloAfterOverlapMs > 0 && !hasFollowingOther)) {
+                return null
+            }
+        }
         val clean = covered.all { turn ->
             when {
                 turn.speakerId == "UNKNOWN" -> isSameSlotShortUnknown(turn, owner, covered)

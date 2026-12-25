@@ -279,3 +279,9 @@ J,冀,province
 # 部署辖区含冀时由 PlateNormalizerV2 的 contextProvinces 平局偏好翻向 冀。
 及,冀,province
 即,冀,province
+# === 2026-12-25 客户中英文混合实测补充（ZM1-5-9 闽低器/名低气Q593、ZM3-5-4 氢A九N654） ===
+# 氢(qīng) 非省份简称，无歧义；名(míng) 同 明(míng) 近音；器/气(qì) 同 期(qī) 补 7（配合已有 低→D、九→9）。
+氢,青,province
+名,闽,province
+器,7,digit
+气,7,digit
