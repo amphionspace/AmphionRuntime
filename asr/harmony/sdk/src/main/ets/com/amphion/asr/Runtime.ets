@@ -2346,7 +2346,9 @@ export class AsrSession {
       if (!this.callbackGate.invoke((): void => { this.callback.onEndpoint?.(); })) return;
       // Flush the outgoing stream's encoder/decoder lookahead buffer before hard-restarting,
       // otherwise the last ~1.5 s of spoken audio (e.g., ZM3-1-8 "驾驶证和") is dropped.
-      this.appendFinalTailSilence();
+      // Do NOT append synthetic FINAL_TAIL_SILENCE_MS zeros here: live audio continues in
+      // the next stream, and synthetic trailing silence triggers mid-word seams
+      // (e.g., "行驶。行驶证", "停。停车").
       this.stream.inputFinished();
       while (this.recognizer.isReady(this.stream)) {
         this.recognizer.decode(this.stream);
