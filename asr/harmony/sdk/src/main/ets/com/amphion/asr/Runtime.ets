@@ -2203,6 +2203,20 @@ export class AsrSession {
         return;
       }
       const endpointResult = this.recognizer.getResult(this.stream);
+      // Rule 1 only means the decoder has not emitted tokens after 2.4 s of trailing silence.
+      // When VAD has already confirmed real speech inside this stream (e.g., ZM1-3-4 where the
+      // opening phrase is still in the streaming lookahead buffer), do not suppress and hard-restart
+      // away the audio; let decoding continue until real endpoint / final.
+      if (!isFinal &&
+        endpointReason === OnlineEndpointReason.RULE1 &&
+        endpointResult.text.length === 0 &&
+        endpointResult.tokens.length === 0 &&
+        (this.vadSpeechActive || this.effectiveSpeechBuffer.hasVadSpeechEvidence())) {
+        Logger.metric(`kind=ENDPOINT sessionId=${this.sessionId} source=native-rule1-deferred ` +
+          `streamGeneration=${this.streamGeneration} totalPcmBytes=${this.totalPcmBytes} ` +
+          `utterancePcmBytes=${this.pcmBytesAccepted} vadActive=${this.vadSpeechActive}`);
+        return;
+      }
       this.rememberSpeculativeTimestamps(endpointResult.timestamps);
       const endpointTransition = NativeEndpointTransitionPolicy.decide(
         endpointReason === OnlineEndpointReason.RULE3,
@@ -2264,6 +2278,20 @@ export class AsrSession {
         return;
       }
       const endpointResult = this.recognizer.getResult(this.stream);
+      // Rule 1 only means the decoder has not emitted tokens after 2.4 s of trailing silence.
+      // When VAD has already confirmed real speech inside this stream (e.g., ZM1-3-4 where the
+      // opening phrase is still in the streaming lookahead buffer), do not suppress and hard-restart
+      // away the audio; let decoding continue until real endpoint / final.
+      if (!isFinal &&
+        endpointReason === OnlineEndpointReason.RULE1 &&
+        endpointResult.text.length === 0 &&
+        endpointResult.tokens.length === 0 &&
+        (this.vadSpeechActive || this.effectiveSpeechBuffer.hasVadSpeechEvidence())) {
+        Logger.metric(`kind=ENDPOINT sessionId=${this.sessionId} source=native-rule1-deferred ` +
+          `streamGeneration=${this.streamGeneration} totalPcmBytes=${this.totalPcmBytes} ` +
+          `utterancePcmBytes=${this.pcmBytesAccepted} vadActive=${this.vadSpeechActive}`);
+        return;
+      }
       this.rememberSpeculativeTimestamps(endpointResult.timestamps);
       const endpointTransition = NativeEndpointTransitionPolicy.decide(
         endpointReason === OnlineEndpointReason.RULE3 && !isFinal,
@@ -2316,6 +2344,13 @@ export class AsrSession {
         `tokens=${r.tokens.length} maxUtteranceSec=${utteranceCeilingSamples / ASR_SAMPLE_RATE_HZ}`);
       this.endpointAtMs = Date.now();
       if (!this.callbackGate.invoke((): void => { this.callback.onEndpoint?.(); })) return;
+      // Flush the outgoing stream's encoder/decoder lookahead buffer before hard-restarting,
+      // otherwise the last ~1.5 s of spoken audio (e.g., ZM3-1-8 "驾驶证和") is dropped.
+      this.appendFinalTailSilence();
+      this.stream.inputFinished();
+      while (this.recognizer.isReady(this.stream)) {
+        this.recognizer.decode(this.stream);
+      }
       this.dispatchFinal(true, decodeDurationMs, isLastFinal);
       if (!this.callbackGate.isClosed()) {
         this.finishUtterance(restartAfterFinal, 'utterance-length');
