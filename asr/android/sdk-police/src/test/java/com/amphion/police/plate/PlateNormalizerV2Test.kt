@@ -209,6 +209,13 @@ class PlateNormalizerV2Test {
     }
 
     @Test
+    fun customerMix_jiExactToneBeatsHebeiPrior() {
+        val n = PlateNormalizerV2.create(kb, readingMap, contextProvinces = listOf('冀', '辽'))
+        assertEquals("车牌吉A5N462。", n.normalize("车牌及A五N 462。").text)
+        assertEquals("车牌号冀R31054车辆", n.normalize("车牌号及R231054车辆").text)
+    }
+
+    @Test
     fun droppedProvinceStillFillsIsolatedPlate() {
         // 守卫不应误伤真正孤立的丢省份车牌：唯一合法省份仍应补省。
         val n = PlateNormalizerV2.create(kb, readingMap, contextProvinces = listOf('冀', '辽'))
