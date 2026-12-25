@@ -301,4 +301,15 @@ class PlateNormalizerV2Test {
         // base 含 优→V(噪声) 与 优→U；suppress 优→V 后唯一候选 U，平局消解：豫优46729 → 豫U46729。
         assertEquals("豫U46729", norm("豫优46729"))
     }
+
+    @Test
+    fun customerMixedReportPlateHomophones() {
+        // 2026-12-25 客户中英文混合实测：ZM1-5-9 闽D7Q593、ZM3-5-4 青A9N654。
+        assertEquals("车牌闽D7Q593。", norm("车牌闽低器Q 593。"))
+        assertEquals("车牌闽D7Q593。", norm("车牌名低气Q 593。"))
+        assertEquals("车牌青A9N654。", norm("车牌氢A九N 654。"))
+        // 合法省份简称不得强改（吉/冀、桂/贵）。
+        assertEquals("车牌冀A5N462。", norm("车牌冀A5N462。"))
+        assertEquals("车牌贵A9M642。", norm("车牌贵A9M642。"))
+    }
 }
