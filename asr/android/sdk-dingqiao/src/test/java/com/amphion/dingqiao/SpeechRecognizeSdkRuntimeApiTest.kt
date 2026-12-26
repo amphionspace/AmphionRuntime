@@ -890,6 +890,7 @@ class SpeechRecognizeSdkRuntimeApiTest {
         val releaseValidation = CountDownLatch(1)
         val prepareStarted = CountDownLatch(1)
         val releasePrepare = CountDownLatch(1)
+        val unloadModelCalls = AtomicInteger()
         val unloadCalls = AtomicInteger()
         @Volatile var lastPreparedLicense: String? = null
         @Volatile var lastValidatedLogLevel: AmphionLogLevel? = null
@@ -949,11 +950,67 @@ class SpeechRecognizeSdkRuntimeApiTest {
 
         override fun isRuntimeReady(): Boolean = ready
 
-        override fun unloadModel() = Unit
+        override fun unloadModel() {
+            unloadModelCalls.incrementAndGet()
+        }
 
         override fun unloadRuntime() {
             unloadCalls.incrementAndGet()
             ready = false
         }
+    }
+
+    @Test
+    fun idleUnloadAutomaticallyReleasesModelAfterConfiguredTimeout() {
+        assertEquals(SpeechRecognizeSdk.DEFAULT_IDLE_UNLOAD_TIMEOUT_MS, SpeechRecognizeSdk.getIdleUnloadTimeoutMs())
+        assertEquals(5L * 60L * 1000L, SpeechRecognizeSdk.getIdleUnloadTimeoutMs())
+
+        val context = mock<Context> {
+            on { applicationContext } doReturn null
+            on { packageName } doReturn "com.amphion.test"
+        }
+        val licenseFile = kotlin.io.path.createTempFile(suffix = ".lic").toFile()
+        licenseFile.writeText("fake-license")
+        val runtime = FakeRuntimeLifecycleBridge()
+        val licenseDone = CountDownLatch(1)
+        val prepareDone = CountDownLatch(1)
+        SpeechRecognizeSdk.setRuntimeBridgeForTests(runtime)
+        SpeechRecognizeSdk.init(context)
+        SpeechRecognizeSdk.setIdleUnloadTimeoutMs(120L)
+        SpeechRecognizeSdk.setLicense(
+            licenseFile.absolutePath,
+            object : LicenseActivationCallback {
+                override fun onResult(result: LicenseActivationResult) = licenseDone.countDown()
+                override fun onError(errorCode: Int, errorMessage: String) = licenseDone.countDown()
+            },
+        )
+        assertTrue(licenseDone.await(5, TimeUnit.SECONDS))
+        SpeechRecognizeSdk.prepareRuntime(
+            object : PrepareRuntimeCallback {
+                override fun onReady() = prepareDone.countDown()
+                override fun onError(errorCode: Int, errorMessage: String) = prepareDone.countDown()
+            },
+        )
+        assertTrue(prepareDone.await(5, TimeUnit.SECONDS))
+
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+        while (runtime.unloadModelCalls.get() == 0 && System.nanoTime() < deadline) {
+            Thread.sleep(20)
+        }
+        assertEquals(1, runtime.unloadModelCalls.get())
+
+        SpeechRecognizeSdk.setIdleUnloadTimeoutMs(0L)
+        assertEquals(0L, SpeechRecognizeSdk.getIdleUnloadTimeoutMs())
+        licenseFile.delete()
+    }
+
+    @Test
+    fun speakerExtractorThreadsAdaptToLowPowerRecorderAndFlagship() {
+        val ec521s = List(8) { 2_000_000L }
+        assertEquals(2, DingqiaoEngineConfig.resolveSpeakerExtractorThreads(ec521s, 8))
+        val flagship = listOf(1_800_000L, 1_800_000L, 2_400_000L, 2_400_000L, 2_800_000L, 2_800_000L, 2_800_000L, 3_200_000L)
+        assertEquals(4, DingqiaoEngineConfig.resolveSpeakerExtractorThreads(flagship, 8))
+        assertEquals(1, DingqiaoEngineConfig.resolveSpeakerExtractorThreads(listOf(2_000_000L, 2_000_000L), 2))
+        assertEquals(2, DingqiaoEngineConfig.resolveSpeakerExtractorThreads(emptyList(), 4))
     }
 }

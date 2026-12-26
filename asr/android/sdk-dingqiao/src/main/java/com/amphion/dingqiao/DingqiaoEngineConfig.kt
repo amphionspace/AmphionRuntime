@@ -32,11 +32,40 @@ internal object DingqiaoEngineConfig {
     private const val DEFAULT_SPEAKER_VAD_THRESHOLD = 0.35f
 
     /**
-     * 识别时声纹 extractor 的线程数，与鸿蒙鼎桥层 `SPEAKER_EXTRACTOR_THREADS` 一致。
-     * 机主模式下 Speaker VAD 每跳嵌入、换人边界校验、收尾切片与句末打分都在 decoder 线程上与 ASR 串行，
-     * 单线程嵌入（1.5 s 窗约 143 ms）是安卓机主尾包与积压的主要来源。
+     * 识别时声纹 extractor 的线程数。
+     * 此前硬编码 8 线程，在 EC521S（MT6853，2×A76 + 6×A55，最高 2.0 GHz，3.6 GB RAM）上
+     * 与 2 个 ASR 解码线程产生严重 barrier 争用与缓存抖动，拉高机主模式尾包时延。
+     * 按设备最大 CPU 频点与核数自适应：低频低端机（max <= 2.2 GHz）用 2 线程，常规手机上限 4 线程。
      */
-    private const val SPEAKER_EXTRACTOR_THREADS = 8
+    private val SPEAKER_EXTRACTOR_THREADS: Int by lazy {
+        resolveSpeakerExtractorThreads(
+            cpuMaxFreqsKHz = readCpuMaxFreqsKHz(),
+            availableProcessors = Runtime.getRuntime().availableProcessors(),
+        )
+    }
+
+    internal fun resolveSpeakerExtractorThreads(
+        cpuMaxFreqsKHz: List<Long>,
+        availableProcessors: Int,
+    ): Int {
+        val peakFreqKHz = cpuMaxFreqsKHz.maxOrNull() ?: 0L
+        return when {
+            availableProcessors <= 2 -> 1
+            peakFreqKHz in 1L..2_200_000L -> 2
+            availableProcessors <= 4 -> 2
+            else -> 4
+        }
+    }
+
+    private fun readCpuMaxFreqsKHz(): List<Long> = runCatching {
+        val cpuDir = File("/sys/devices/system/cpu")
+        cpuDir.listFiles { f -> f.isDirectory && f.name.matches(Regex("cpu[0-9]+")) }
+            ?.mapNotNull { dir ->
+                File(dir, "cpufreq/cpuinfo_max_freq").takeIf { it.canRead() }
+                    ?.readText()?.trim()?.toLongOrNull()
+            }
+            .orEmpty()
+    }.getOrDefault(emptyList())
     private const val DEFAULT_SPEAKER_VAD_WINDOW_MS = 1500
     private const val DEFAULT_SPEAKER_VAD_HOP_MS = 500
     private const val DEFAULT_SPEAKER_VAD_CONSECUTIVE_BELOW = 2

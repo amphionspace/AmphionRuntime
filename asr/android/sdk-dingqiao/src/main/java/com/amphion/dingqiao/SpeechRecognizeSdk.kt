@@ -17,6 +17,9 @@ import java.time.temporal.ChronoUnit
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -97,12 +100,77 @@ object SpeechRecognizeSdk {
     @Volatile
     private var engineExecutor: Executor = defaultEngineExecutor
 
+    /** 默认空闲自动卸载模型的等待时长：5 分钟。<= 0 表示关闭自动卸载。 */
+    const val DEFAULT_IDLE_UNLOAD_TIMEOUT_MS: Long = 5L * 60L * 1000L
+
+    @Volatile
+    private var idleUnloadTimeoutMs: Long = DEFAULT_IDLE_UNLOAD_TIMEOUT_MS
+    private var idleUnloadGeneration: Long = 0L
+    private var idleUnloadFuture: ScheduledFuture<*>? = null
+    private val idleUnloadScheduler: ScheduledExecutorService =
+        Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "AmphionIdleUnload").apply { isDaemon = true }
+        }
+
     /**
      * Runtime/model generations own every published engine. A lifecycle reset must close these
      * handles before releasing the pooled native recognizer; otherwise a stale engine can enter
      * OnlineRecognizer.createStream() with a freed native pointer.
      */
     private val activeEngines: MutableSet<SpeechRecognitionEngine> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * 设置空闲自动卸载模型超时（毫秒）；`<= 0` 关闭自动卸载。
+     * 仅在无活跃引擎且无 `prepareRuntime` 进行中时触发 `unloadModel()`。
+     */
+    @JvmStatic
+    fun setIdleUnloadTimeoutMs(timeoutMs: Long) {
+        synchronized(this) {
+            idleUnloadTimeoutMs = timeoutMs.coerceAtLeast(0L)
+            cancelIdleUnloadLocked()
+            if (idleUnloadTimeoutMs > 0L && activeEngines.isEmpty() && activePrepareFlight == null && defaultModelPrepared) {
+                scheduleIdleUnloadLocked()
+            }
+        }
+    }
+
+    @JvmStatic
+    fun getIdleUnloadTimeoutMs(): Long = idleUnloadTimeoutMs
+
+    private fun cancelIdleUnloadLocked() {
+        idleUnloadGeneration += 1L
+        idleUnloadFuture?.cancel(false)
+        idleUnloadFuture = null
+    }
+
+    private fun scheduleIdleUnloadLocked() {
+        val timeoutMs = idleUnloadTimeoutMs
+        if (timeoutMs <= 0L) return
+        if (activeEngines.isNotEmpty() || activePrepareFlight != null || !defaultModelPrepared) return
+        cancelIdleUnloadLocked()
+        val scheduledGen = idleUnloadGeneration
+        idleUnloadFuture = idleUnloadScheduler.schedule({
+            val shouldUnload = synchronized(lifecycleOperationLock) {
+                synchronized(this) {
+                    if (
+                        scheduledGen != idleUnloadGeneration ||
+                        idleUnloadTimeoutMs <= 0L ||
+                        activeEngines.isNotEmpty() ||
+                        activePrepareFlight != null ||
+                        !defaultModelPrepared
+                    ) {
+                        false
+                    } else {
+                        idleUnloadFuture = null
+                        true
+                    }
+                }
+            }
+            if (shouldUnload) {
+                unloadModel()
+            }
+        }, timeoutMs, TimeUnit.MILLISECONDS)
+    }
 
     /**
      * Android 平台初始化（须在 [createEngine] / [registerVoiceprint] 之前调用一次）。
@@ -231,9 +299,19 @@ object SpeechRecognizeSdk {
                 params = params,
                 voiceprintStore = store,
                 speakerModelPath = speakerModel,
-                onShutdown = { activeEngines.remove(it) },
+                onShutdown = {
+                    synchronized(this@SpeechRecognizeSdk) {
+                        activeEngines.remove(it)
+                        if (activeEngines.isEmpty()) {
+                            scheduleIdleUnloadLocked()
+                        }
+                    }
+                },
             )
-            activeEngines.add(created)
+            synchronized(this) {
+                cancelIdleUnloadLocked()
+                activeEngines.add(created)
+            }
             created
         }
     }
@@ -440,6 +518,9 @@ object SpeechRecognizeSdk {
                 val callbacks = synchronized(this) {
                     if (activePrepareFlight === flight) {
                         activePrepareFlight = null
+                    }
+                    if (errorCode == null && activeEngines.isEmpty()) {
+                        scheduleIdleUnloadLocked()
                     }
                     flight.callbacks.toList().also {
                         flight.callbacks.clear()
@@ -722,6 +803,7 @@ object SpeechRecognizeSdk {
     fun unloadModel() {
         synchronized(lifecycleOperationLock) {
             synchronized(this) {
+                cancelIdleUnloadLocked()
                 modelGeneration += 1
                 defaultModelPrepared = false
             }
@@ -734,6 +816,7 @@ object SpeechRecognizeSdk {
     fun unloadRuntime() {
         synchronized(lifecycleOperationLock) {
             synchronized(this) {
+                cancelIdleUnloadLocked()
                 runtimeGeneration += 1
                 modelGeneration += 1
                 runtimeInitialized = false
@@ -747,6 +830,8 @@ object SpeechRecognizeSdk {
     internal fun resetForTests() {
         synchronized(lifecycleOperationLock) {
             synchronized(this) {
+                cancelIdleUnloadLocked()
+                idleUnloadTimeoutMs = DEFAULT_IDLE_UNLOAD_TIMEOUT_MS
                 licenseRequestGeneration.incrementAndGet()
                 runtimeGeneration += 1
                 modelGeneration += 1
