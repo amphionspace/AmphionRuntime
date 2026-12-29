@@ -68,6 +68,32 @@ class AsrCpuPlacementTest {
         assertTrue(AsrCpuPlacement.readMaxFrequencies(garbled).isEmpty())
     }
 
+    @Test
+    fun uniformFrequencyFallsBackToCpuCapacity() {
+        val uniformFreqs = (0..7).associateWith { 2_000_000L }
+        val ec521sCapacities = (0..5).associateWith { 366L } + (6..7).associateWith { 1024L }
+        assertEquals(
+            listOf(6, 7),
+            AsrCpuPlacement.performanceCpus(uniformFreqs, ec521sCapacities, numThreads = 2),
+        )
+        assertEquals(
+            ";AmphionCpuIds=6,7;AmphionAllowSpinning=1",
+            AsrCpuPlacement.providerOptions(uniformFreqs, ec521sCapacities, numThreads = 2),
+        )
+        assertEquals(
+            ";AmphionCpuIds=6,7",
+            AsrCpuPlacement.providerOptions(uniformFreqs, ec521sCapacities, numThreads = 2, allowSpinning = false),
+        )
+        assertTrue(AsrCpuPlacement.shouldShareBigCoresWithVoiceprint(uniformFreqs, ec521sCapacities, numThreads = 2))
+        assertEquals(listOf(0, 8, 17, 25), SpeakerVerifier.sampleWindowStarts((0..25).toList(), 4))
+        assertEquals(listOf(0, 1, 2), SpeakerVerifier.sampleWindowStarts(listOf(0, 1, 2), 4))
+        val root = tmp.newFolder("cpu_cap")
+        ec521sCapacities.forEach { (id, cap) ->
+            File(root, "cpu$id").apply { mkdirs() }.resolve("cpu_capacity").writeText("$cap\n")
+        }
+        assertEquals(ec521sCapacities, AsrCpuPlacement.readCpuCapacities(root))
+    }
+
     private fun writeMaxFreq(root: File, id: Int, text: String) {
         File(root, "cpu$id/cpufreq").apply { mkdirs() }.resolve("cpuinfo_max_freq").writeText(text)
     }

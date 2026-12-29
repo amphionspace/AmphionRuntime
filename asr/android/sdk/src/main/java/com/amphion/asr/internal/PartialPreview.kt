@@ -224,9 +224,9 @@ internal class PartialPreview(
         /** 历史环长度：触发时取环中音频作为预滚，含开口前的一小段。 */
         const val HISTORY_MS = 600
         const val ENERGY_WINDOW_MS = 20
-        /** 连续这么多个窗高于底噪 [ENERGY_RATIO] 倍即触发（主机实测中位早于 VAD 判定 240 ms）。 */
-        const val ENERGY_WINDOWS = 3
-        const val ENERGY_RATIO = 4.0
+        /** 连续这么多个窗高于底噪 [ENERGY_RATIO] 倍即触发（兼顾慢起音，未确认前不发布）。 */
+        const val ENERGY_WINDOWS = 2
+        const val ENERGY_RATIO = 3.0
         const val ENERGY_MIN_RMS = 0.002
         /** 触发后这么久 VAD 仍未判定开口，作废。 */
         const val UNCONFIRMED_TIMEOUT_MS = 800

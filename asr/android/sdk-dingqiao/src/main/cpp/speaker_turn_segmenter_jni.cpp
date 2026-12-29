@@ -1,4 +1,8 @@
 #include <jni.h>
+#include <malloc.h>
+#ifdef __ANDROID__
+#include <dlfcn.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -191,4 +195,19 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_amphion_dingqiao_diarization_SpeakerTurnSegmenter_nativeClose(
     JNIEnv*, jobject, jlong handle) {
   delete reinterpret_cast<SpeakerTurnSegmenter*>(handle);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_amphion_dingqiao_NativeMemoryTrimmer_nativePurgeHeap(JNIEnv*, jclass) {
+#ifdef __ANDROID__
+  using MalloptFn = int (*)(int, int);
+  auto fn = reinterpret_cast<MalloptFn>(dlsym(RTLD_DEFAULT, "mallopt"));
+  if (fn == nullptr) return JNI_FALSE;
+#ifdef M_PURGE_ALL
+  if (fn(M_PURGE_ALL, 0) != 0) return JNI_TRUE;
+#endif
+  return fn(M_PURGE, 0) != 0 ? JNI_TRUE : JNI_FALSE;
+#else
+  return JNI_FALSE;
+#endif
 }

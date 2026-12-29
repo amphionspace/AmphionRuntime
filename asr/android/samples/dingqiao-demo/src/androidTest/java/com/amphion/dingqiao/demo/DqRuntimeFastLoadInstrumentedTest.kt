@@ -109,6 +109,52 @@ class DqRuntimeFastLoadInstrumentedTest {
         )
     }
 
+    @Test
+    fun retainedEngineIdleUnloadShrinksNativeMemoryAndResumes() {
+        SpeechRecognizeSdk.init(targetContext)
+        SpeechRecognizeSdk.setWorkPath(
+            File(targetContext.getExternalFilesDir(null), "runtime_fast_load").absolutePath,
+        )
+        activateValidLicense()
+        val audioNames = mainWavs(testContext)
+        assertTrue("idle-unload test requires real PCM", audioNames.isNotEmpty())
+        val pcm = readAssetPcm(testContext, audioNames.first())
+        try {
+            SpeechRecognizeSdk.setIdleUnloadTimeoutMs(SpeechRecognizeSdk.DEFAULT_IDLE_UNLOAD_TIMEOUT_MS)
+            prepareRuntime()
+            val retained = createEngine()
+            verifyOnStartWriteAndFinish(retained.engine, pcm, "retained-initial")
+            SystemClock.sleep(300)
+            val activePssKb = Debug.getPss()
+            val activeNativeKb = Debug.getNativeHeapAllocatedSize() / 1024L
+
+            // Retain engine handle without calling shutdown(); trigger short idle timeout.
+            SpeechRecognizeSdk.setIdleUnloadTimeoutMs(1_500L)
+            SystemClock.sleep(3_500L)
+            val idlePssKb = Debug.getPss()
+            val idleNativeKb = Debug.getNativeHeapAllocatedSize() / 1024L
+            val report = mapOf(
+                "case" to "retained-idle-unload",
+                "activePssKb" to activePssKb,
+                "activeNativeKb" to activeNativeKb,
+                "idlePssKb" to idlePssKb,
+                "idleNativeKb" to idleNativeKb,
+                "droppedPssKb" to (activePssKb - idlePssKb),
+            )
+            DqReport.append(targetContext, report)
+            Log.i("DqRuntimeFastLoad", report.toString())
+            assertTrue(
+                "idle unload must shrink PSS when engine is retained idle (active=$activePssKb, idle=$idlePssKb)",
+                idlePssKb < activePssKb,
+            )
+
+            verifyOnStartWriteAndFinish(retained.engine, pcm, "retained-resume")
+            retained.engine.shutdown()
+        } finally {
+            SpeechRecognizeSdk.setIdleUnloadTimeoutMs(SpeechRecognizeSdk.DEFAULT_IDLE_UNLOAD_TIMEOUT_MS)
+        }
+    }
+
     private fun activateValidLicense() {
         val path = stageRuntimeLicense(targetContext)
         val done = CountDownLatch(1)

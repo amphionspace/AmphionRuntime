@@ -534,3 +534,7 @@ We Space,WeSpace,term
 边造警情,编造警情,police_v140_terms
 济南市历下区全城路,济南市历下区泉城路,police_v140_terms
 广州市天河区体育系路,广州市天河区体育西路,police_v140_terms
+
+# 2026-12-25 中英文混合参数指令短句声学高频误识；仅带上下文短语，不泛化单个同音字。
+视频专利设为,视频帧率设为,zh_en_mix_terms
+变温量设为,编码设为,zh_en_mix_terms

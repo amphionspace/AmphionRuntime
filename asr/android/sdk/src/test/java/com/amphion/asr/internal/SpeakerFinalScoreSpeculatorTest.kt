@@ -232,4 +232,25 @@ class SpeakerFinalScoreSpeculatorTest {
         assertEquals(2L, speculator.consumeStatsSnapshot()[0])
         assertEquals(1L, speculator.consumeStatsSnapshot()[1])
     }
+
+    @Test
+    fun cachedWindowEmbeddingReturnsNullOnMissWithoutInvokingExtractor() {
+        val extractor = FakeExtractor()
+        val speculator = speculator(extractor)
+        val buffer = pcm(10)
+        val epoch = 10L
+        speculator.resetConsumeStats()
+        assertNull(speculator.cachedWindowEmbedding(buffer, epoch, 0))
+        assertEquals(0, extractor.callCount)
+        assertEquals(1L, speculator.consumeStatsSnapshot()[0])
+        assertEquals(0L, speculator.consumeStatsSnapshot()[1])
+
+        val warmed = speculator.windowEmbedding(buffer, epoch, 0)!!
+        val callsAfterWarm = extractor.callCount
+        val hit = speculator.cachedWindowEmbedding(buffer, epoch, 0)
+        assertEquals(warmed.toList(), hit!!.toList())
+        assertEquals(callsAfterWarm, extractor.callCount)
+        assertEquals(3L, speculator.consumeStatsSnapshot()[0])
+        assertEquals(1L, speculator.consumeStatsSnapshot()[1])
+    }
 }

@@ -150,6 +150,8 @@ internal class SpeakerTurnFinalizer(
     private var preTargetSpeechLowHops = 0
     private var arrivalWindowStartSample = -1
     private var arrivalConfirmedEndSample = -1
+    // 同一句内保留音频只增不改；按 [start, end) 复用已算切分探针分，避免 await-context/finish 重试重复推理。
+    private val rangeScoreCache = HashMap<Long, Float?>()
 
     fun accept(samples: FloatArray, processedSamples: FloatArray = samples) {
         if (samples.isEmpty()) return
@@ -583,16 +585,26 @@ internal class SpeakerTurnFinalizer(
         var bestLeft = Float.NEGATIVE_INFINITY
         var bestRight = Float.POSITIVE_INFINITY
         var bestMargin = Float.NEGATIVE_INFINITY
+        fun cachedRangeScore(start: Int, end: Int): Float? {
+            val key = (start.toLong() shl 32) or (end.toLong() and 0xFFFF_FFFFL)
+            if (rangeScoreCache.containsKey(key)) return rangeScoreCache[key]
+            val scored = scoreRange(all.copyOfRange(start, end), start, end)
+            rangeScoreCache[key] = scored
+            return scored
+        }
+
         fun evaluate(point: Int) {
+            val inQuiet = quietBandStart >= 0 && point in quietBandStart..quietBandEnd
+            if (bestInQuiet && !inQuiet) return
             val leftStart = point - refineSamples
             val rightEnd = min(all.size, point + refineSamples)
-            val leftScore = scoreRange(all.copyOfRange(leftStart, point), leftStart, point) ?: return
-            val rightScore = scoreRange(all.copyOfRange(point, rightEnd), point, rightEnd) ?: return
-            if (leftScore < threshold || rightScore >= threshold ||
+            val leftScore = cachedRangeScore(leftStart, point) ?: return
+            if (leftScore < threshold) return
+            val rightScore = cachedRangeScore(point, rightEnd) ?: return
+            if (rightScore >= threshold ||
                 leftScore - rightScore < MINIMUM_SPEAKER_SCORE_MARGIN ||
                 rightScore > threshold - MINIMUM_NON_TARGET_THRESHOLD_MARGIN + SCORE_EPSILON
             ) return
-            val inQuiet = quietBandStart >= 0 && point in quietBandStart..quietBandEnd
             val margin = leftScore - rightScore
             val beats = (inQuiet && !bestInQuiet) ||
                 (inQuiet == bestInQuiet && (margin > bestMargin || (margin == bestMargin && point > bestCandidate)))
@@ -645,6 +657,7 @@ internal class SpeakerTurnFinalizer(
         preTargetSpeechLowHops = 0
         arrivalWindowStartSample = -1
         arrivalConfirmedEndSample = -1
+        rangeScoreCache.clear()
     }
 
     private fun findQuietRun(samples: FloatArray, start: Int, end: Int, frameSamples: Int): Pair<Int, Int>? {

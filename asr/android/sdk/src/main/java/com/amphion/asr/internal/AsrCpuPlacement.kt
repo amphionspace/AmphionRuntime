@@ -19,35 +19,82 @@ internal object AsrCpuPlacement {
     private val CPU_DIR = Regex("cpu(\\d+)")
 
     private val maxFrequenciesKhz: Map<Int, Long> by lazy { readMaxFrequencies(File(CPU_ROOT)) }
+    private val cpuCapacities: Map<Int, Long> by lazy { readCpuCapacities(File(CPU_ROOT)) }
 
     /** 追加到 provider 的内联选项（以 `;` 开头）；不绑核时为空串。 */
-    fun providerOptions(numThreads: Int): String = providerOptions(maxFrequenciesKhz, numThreads)
+    fun providerOptions(numThreads: Int, allowSpinning: Boolean = true): String =
+        providerOptions(maxFrequenciesKhz, cpuCapacities, numThreads, allowSpinning)
 
-    internal fun providerOptions(maxFrequenciesKhz: Map<Int, Long>, numThreads: Int): String {
-        val cpus = performanceCpus(maxFrequenciesKhz, numThreads)
-        return if (cpus.isEmpty()) "" else ";AmphionCpuIds=${cpus.joinToString(",")};AmphionAllowSpinning=1"
+    internal fun providerOptions(maxFrequenciesKhz: Map<Int, Long>, numThreads: Int): String =
+        providerOptions(maxFrequenciesKhz, emptyMap(), numThreads, allowSpinning = true)
+
+    internal fun providerOptions(
+        maxFrequenciesKhz: Map<Int, Long>,
+        cpuCapacities: Map<Int, Long>,
+        numThreads: Int,
+        allowSpinning: Boolean = true,
+    ): String {
+        val cpus = performanceCpus(maxFrequenciesKhz, cpuCapacities, numThreads)
+        if (cpus.isEmpty()) return ""
+        val spin = if (allowSpinning) ";AmphionAllowSpinning=1" else ""
+        return ";AmphionCpuIds=${cpus.joinToString(",")}$spin"
     }
 
+    /** 仅 2 颗大核时若开启声纹，需让出空闲自旋以免饿死 eres2net。 */
+    internal fun shouldShareBigCoresWithVoiceprint(
+        maxFrequenciesKhz: Map<Int, Long>,
+        cpuCapacities: Map<Int, Long>,
+        numThreads: Int,
+    ): Boolean = shouldShareBigCoresWithVoiceprint(performanceCpus(maxFrequenciesKhz, cpuCapacities, numThreads))
+
+    internal fun shouldShareBigCoresWithVoiceprint(numThreads: Int): Boolean =
+        shouldShareBigCoresWithVoiceprint(maxFrequenciesKhz, cpuCapacities, numThreads)
+
+    private fun shouldShareBigCoresWithVoiceprint(cpus: List<Int>): Boolean =
+        cpus.isNotEmpty() && cpus.size <= 2
+
     /** 比最慢一簇更快的核；数量不足以容纳全部推理线程（且至少 2 个）时返回空。 */
-    internal fun performanceCpus(maxFrequenciesKhz: Map<Int, Long>, numThreads: Int): List<Int> {
-        if (maxFrequenciesKhz.size < 2) return emptyList()
-        val slowest = maxFrequenciesKhz.values.minOrNull() ?: return emptyList()
-        val faster = maxFrequenciesKhz.filterValues { it > slowest }.keys.sorted()
+    internal fun performanceCpus(maxFrequenciesKhz: Map<Int, Long>, numThreads: Int): List<Int> =
+        selectFasterCores(maxFrequenciesKhz, numThreads)
+
+    /**
+     * 先按 maxFrequenciesKhz 选快核；若所有核同频或不可读（例如 MT6853 全核上报 2.0 GHz），
+     * 回退使用 cpu_capacity 区分大小核（例如 A55=366, A76=1024）。
+     */
+    internal fun performanceCpus(
+        maxFrequenciesKhz: Map<Int, Long>,
+        cpuCapacities: Map<Int, Long>,
+        numThreads: Int,
+    ): List<Int> =
+        selectFasterCores(maxFrequenciesKhz, numThreads)
+            .ifEmpty { selectFasterCores(cpuCapacities, numThreads) }
+
+    private fun selectFasterCores(metricsByCpu: Map<Int, Long>, numThreads: Int): List<Int> {
+        if (metricsByCpu.size < 2) return emptyList()
+        val slowest = metricsByCpu.values.minOrNull() ?: return emptyList()
+        val faster = metricsByCpu.filterValues { it > slowest }.keys.sorted()
         return if (faster.size >= maxOf(2, numThreads)) faster else emptyList()
     }
 
     /** cpuN/cpufreq/cpuinfo_max_freq（kHz）；任一核读不到就整体放弃，避免按残缺拓扑绑核。 */
-    internal fun readMaxFrequencies(root: File): Map<Int, Long> {
+    internal fun readMaxFrequencies(root: File): Map<Int, Long> =
+        readCpuMetric(root, "cpufreq/cpuinfo_max_freq")
+
+    /** cpuN/cpu_capacity；任一核读不到就整体放弃。 */
+    internal fun readCpuCapacities(root: File): Map<Int, Long> =
+        readCpuMetric(root, "cpu_capacity")
+
+    private fun readCpuMetric(root: File, relativePath: String): Map<Int, Long> {
         val cpus = root.listFiles()
             ?.mapNotNull { dir -> CPU_DIR.matchEntire(dir.name)?.groupValues?.get(1)?.toIntOrNull()?.let { it to dir } }
             ?: return emptyMap()
         val out = HashMap<Int, Long>()
         for ((id, dir) in cpus) {
-            val khz = runCatching {
-                File(dir, "cpufreq/cpuinfo_max_freq").readText().trim().toLong()
+            val value = runCatching {
+                File(dir, relativePath).readText().trim().toLong()
             }.getOrNull() ?: return emptyMap()
-            if (khz <= 0) return emptyMap()
-            out[id] = khz
+            if (value <= 0) return emptyMap()
+            out[id] = value
         }
         return out
     }
