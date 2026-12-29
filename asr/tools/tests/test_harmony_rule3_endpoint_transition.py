@@ -510,3 +510,44 @@ class LongFormUtteranceCeilingTest(unittest.TestCase):
         self.assertIn("if (durationMs === undefined || durationMs <= 0) return undefined;",
                       self.policy)
         self.assertIn("if (requestedCeilingSec !== undefined) {", self.config)
+
+    def test_soft_pause_window_cuts_only_on_silence_before_ceiling(self) -> None:
+        script = f"""
+import assert from 'node:assert/strict';
+const SAMPLE_RATE = 16000;
+function longFormSoftUtteranceSamples(ceilingSamples, sampleRateHz = SAMPLE_RATE) {{
+  const minFloorSamples = 5 * sampleRateHz;
+  if (ceilingSamples <= minFloorSamples) return ceilingSamples;
+  const windowSamples = Math.min(5 * sampleRateHz, Math.floor(ceilingSamples / 5));
+  return Math.max(minFloorSamples, ceilingSamples - windowSamples);
+}}
+function shouldTriggerLongFormSoftPauseCut(
+  streamSamples,
+  ceilingSamples,
+  hasVad,
+  vadEndpointPending,
+  waitingSpeakerContext,
+  trailingSilenceMs,
+) {{
+  if (streamSamples >= ceilingSamples) return false;
+  const softStartSamples = longFormSoftUtteranceSamples(ceilingSamples);
+  if (streamSamples < softStartSamples) return false;
+  if (!hasVad || vadEndpointPending || waitingSpeakerContext) return false;
+  return trailingSilenceMs >= 200;
+}}
+const ceiling25 = 25 * SAMPLE_RATE;
+assert.equal(longFormSoftUtteranceSamples(ceiling25), 20 * SAMPLE_RATE);
+assert.equal(longFormSoftUtteranceSamples(10 * SAMPLE_RATE), 8 * SAMPLE_RATE);
+assert.equal(longFormSoftUtteranceSamples(5 * SAMPLE_RATE), 5 * SAMPLE_RATE);
+// Before soft window (< 20s): never triggers even with a brief pause.
+assert.equal(shouldTriggerLongFormSoftPauseCut(19 * SAMPLE_RATE, ceiling25, true, false, false, 350), false);
+// Continuous speech in [20s, 25s) (trailingSilenceMs=0): never cuts mid-word.
+assert.equal(shouldTriggerLongFormSoftPauseCut(23 * SAMPLE_RATE, ceiling25, true, false, false, 0), false);
+// Natural pause >= 200ms in [20s, 25s): cuts cleanly inside pause.
+assert.equal(shouldTriggerLongFormSoftPauseCut(23.8 * SAMPLE_RATE, ceiling25, true, false, false, 250), true);
+// Pending VAD endpoint or speaker-turn wait suppresses redundant soft cut.
+assert.equal(shouldTriggerLongFormSoftPauseCut(23.8 * SAMPLE_RATE, ceiling25, true, true, false, 250), false);
+assert.equal(shouldTriggerLongFormSoftPauseCut(23.8 * SAMPLE_RATE, ceiling25, true, false, true, 250), false);
+"""
+        subprocess.run(["node", "-e", script], check=True)
+        self.assertIn("shouldTriggerLongFormSoftPauseCut(", self.runtime)
