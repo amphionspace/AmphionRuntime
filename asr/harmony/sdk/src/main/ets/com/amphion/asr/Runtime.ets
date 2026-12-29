@@ -140,6 +140,35 @@ function longFormMaxUtteranceSamples(rules: EndpointRules): number {
 
 const ASR_SAMPLE_RATE_HZ: number = 16000;
 const PCM16_BYTES_PER_SECOND: number = ASR_SAMPLE_RATE_HZ * 2;
+const LONG_FORM_SOFT_WINDOW_SAMPLES: number = 5 * ASR_SAMPLE_RATE_HZ;
+const LONG_FORM_SOFT_PAUSE_MIN_MS: number = 200;
+
+/**
+ * 软切段窗口起点：在硬上限前最多预留 5 秒（且不超过上限的 1/5）寻找自然停顿，
+ * 防止无停顿到 25 s 硬切时恰好一刀落在词/字中间造成前瞻漏词或接缝重字。
+ */
+function longFormSoftUtteranceSamples(ceilingSamples: number,
+  sampleRateHz: number = ASR_SAMPLE_RATE_HZ): number {
+  const minFloorSamples = 5 * sampleRateHz;
+  if (ceilingSamples <= minFloorSamples) return ceilingSamples;
+  const windowSamples = Math.min(LONG_FORM_SOFT_WINDOW_SAMPLES, Math.floor(ceilingSamples / 5));
+  return Math.max(minFloorSamples, ceilingSamples - windowSamples);
+}
+
+function shouldTriggerLongFormSoftPauseCut(
+  streamSamples: number,
+  ceilingSamples: number,
+  hasVad: boolean,
+  vadEndpointPending: boolean,
+  waitingSpeakerContext: boolean,
+  trailingSilenceMs: number,
+): boolean {
+  if (streamSamples >= ceilingSamples) return false;
+  const softStartSamples = longFormSoftUtteranceSamples(ceilingSamples);
+  if (streamSamples < softStartSamples) return false;
+  if (!hasVad || vadEndpointPending || waitingSpeakerContext) return false;
+  return trailingSilenceMs >= LONG_FORM_SOFT_PAUSE_MIN_MS;
+}
 const LONG_FORM_STABLE_PREFIX_INTERVAL_SEC: number = 60;
 const STABLE_PREFIX_RETRY_BYTES: number = PCM16_BYTES_PER_SECOND;
 // Advance armed initial-silence decisions in fixed 20 ms slices so caller chunking cannot move a deadline.
@@ -2336,12 +2365,24 @@ export class AsrSession {
     // Cut it here, where that length is known, so the wait is bounded whatever
     // the native endpointer decides.
     const utteranceCeilingSamples = longFormMaxUtteranceSamples(this.config.endpointRules);
-    if (!isFinal && r.text.length > 0 &&
-      this.publicSamplesFed - this.streamStartSample >= utteranceCeilingSamples) {
+    const streamSamples = this.publicSamplesFed - this.streamStartSample;
+    const hitHardUtteranceCeiling =
+      this.publicSamplesFed - this.streamStartSample >= utteranceCeilingSamples;
+    const hitSoftPauseCut = !hitHardUtteranceCeiling &&
+      shouldTriggerLongFormSoftPauseCut(
+        streamSamples,
+        utteranceCeilingSamples,
+        this.vad !== undefined,
+        this.vadEndpointPending,
+        this.speakerVadEnabled && this.svContextWaitStartedSample >= 0,
+        this.trailingSilenceMs,
+      );
+    if (!isFinal && r.text.length > 0 && (hitHardUtteranceCeiling || hitSoftPauseCut)) {
       Logger.metric(`kind=ENDPOINT sessionId=${this.sessionId} source=utterance-length ` +
         `streamGeneration=${this.streamGeneration} totalPcmBytes=${this.totalPcmBytes} ` +
         `utterancePcmBytes=${this.pcmBytesAccepted} textChars=${r.text.length} ` +
-        `tokens=${r.tokens.length} maxUtteranceSec=${utteranceCeilingSamples / ASR_SAMPLE_RATE_HZ}`);
+        `tokens=${r.tokens.length} maxUtteranceSec=${utteranceCeilingSamples / ASR_SAMPLE_RATE_HZ} ` +
+        `softPause=${hitSoftPauseCut} trailingSilenceMs=${this.trailingSilenceMs}`);
       this.endpointAtMs = Date.now();
       if (!this.callbackGate.invoke((): void => { this.callback.onEndpoint?.(); })) return;
       // Flush the outgoing stream's encoder/decoder lookahead buffer before hard-restarting,
