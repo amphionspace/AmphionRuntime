@@ -118,6 +118,7 @@ object SpeechRecognizeSdk {
      * OnlineRecognizer.createStream() with a freed native pointer.
      */
     private val activeEngines: MutableSet<SpeechRecognitionEngine> = ConcurrentHashMap.newKeySet()
+    private val idleUnloadExecutionLock = Any()
 
     /**
      * 设置空闲自动卸载模型超时（毫秒）；`<= 0` 关闭自动卸载。
@@ -128,7 +129,7 @@ object SpeechRecognizeSdk {
         synchronized(this) {
             idleUnloadTimeoutMs = timeoutMs.coerceAtLeast(0L)
             cancelIdleUnloadLocked()
-            if (idleUnloadTimeoutMs > 0L && activeEngines.isEmpty() && activePrepareFlight == null && defaultModelPrepared) {
+            if (idleUnloadTimeoutMs > 0L && allActiveEnginesIdleLocked() && activePrepareFlight == null && (defaultModelPrepared || activeEngines.isNotEmpty())) {
                 scheduleIdleUnloadLocked()
             }
         }
@@ -143,33 +144,85 @@ object SpeechRecognizeSdk {
         idleUnloadFuture = null
     }
 
+    private fun allActiveEnginesIdleLocked(): Boolean =
+        activeEngines.none { engine ->
+            if (engine is DingqiaoRecognitionEngine) engine.isBusyForIdleUnload() else engine.isBusy()
+        }
+
     private fun scheduleIdleUnloadLocked() {
         val timeoutMs = idleUnloadTimeoutMs
         if (timeoutMs <= 0L) return
-        if (activeEngines.isNotEmpty() || activePrepareFlight != null || !defaultModelPrepared) return
+        if (!allActiveEnginesIdleLocked() || activePrepareFlight != null || (!defaultModelPrepared && activeEngines.isEmpty())) return
         cancelIdleUnloadLocked()
         val scheduledGen = idleUnloadGeneration
         idleUnloadFuture = idleUnloadScheduler.schedule({
-            val shouldUnload = synchronized(lifecycleOperationLock) {
-                synchronized(this) {
+            performIdleUnload(scheduledGen)
+        }, timeoutMs, TimeUnit.MILLISECONDS)
+    }
+
+    private fun performIdleUnload(scheduledGen: Long) {
+        synchronized(lifecycleOperationLock) {
+            val enginesSnapshot = synchronized(this) {
+                if (
+                    scheduledGen != idleUnloadGeneration ||
+                    idleUnloadTimeoutMs <= 0L ||
+                    activePrepareFlight != null ||
+                    (!defaultModelPrepared && activeEngines.isEmpty()) ||
+                    !allActiveEnginesIdleLocked()
+                ) {
+                    return
+                }
+                activeEngines.toList()
+            }
+            if (enginesSnapshot.isEmpty()) {
+                synchronized(idleUnloadExecutionLock) {
+                    val stillEligible = synchronized(this) {
+                        scheduledGen == idleUnloadGeneration &&
+                            idleUnloadTimeoutMs > 0L &&
+                            activeEngines.isEmpty() &&
+                            activePrepareFlight == null &&
+                            defaultModelPrepared
+                    }
+                    if (!stillEligible) return
+                    synchronized(this) {
+                        idleUnloadFuture = null
+                        modelGeneration += 1
+                        defaultModelPrepared = false
+                    }
+                    runtimeBridge.unloadModel()
+                    NativeMemoryTrimmer.purge()
+                }
+                return
+            }
+            // 宿主复用 engine 未调用 shutdown 时：先收缩每个空闲 engine 的底层原生资源，保留上层句柄可热恢复。
+            for (engine in enginesSnapshot) {
+                if (engine is DingqiaoRecognitionEngine) {
+                    if (!engine.releaseIdleModels()) return
+                } else if (engine.isBusy()) {
+                    return
+                }
+            }
+            synchronized(idleUnloadExecutionLock) {
+                val stillEligible = synchronized(this) {
                     if (
                         scheduledGen != idleUnloadGeneration ||
                         idleUnloadTimeoutMs <= 0L ||
-                        activeEngines.isNotEmpty() ||
                         activePrepareFlight != null ||
-                        !defaultModelPrepared
+                        !allActiveEnginesIdleLocked()
                     ) {
                         false
                     } else {
                         idleUnloadFuture = null
+                        modelGeneration += 1
+                        defaultModelPrepared = false
                         true
                     }
                 }
+                if (!stillEligible) return
+                runtimeBridge.unloadModel()
+                NativeMemoryTrimmer.purge()
             }
-            if (shouldUnload) {
-                unloadModel()
-            }
-        }, timeoutMs, TimeUnit.MILLISECONDS)
+        }
     }
 
     /**
@@ -302,15 +355,39 @@ object SpeechRecognizeSdk {
                 onShutdown = {
                     synchronized(this@SpeechRecognizeSdk) {
                         activeEngines.remove(it)
-                        if (activeEngines.isEmpty()) {
+                        if (allActiveEnginesIdleLocked()) {
                             scheduleIdleUnloadLocked()
                         }
+                    }
+                },
+                onSessionActive = {
+                    synchronized(this@SpeechRecognizeSdk) {
+                        cancelIdleUnloadLocked()
+                    }
+                },
+                onSessionIdle = {
+                    synchronized(this@SpeechRecognizeSdk) {
+                        if (allActiveEnginesIdleLocked()) {
+                            scheduleIdleUnloadLocked()
+                        }
+                    }
+                },
+                withModelPoolLock = { block ->
+                    synchronized(idleUnloadExecutionLock) {
+                        synchronized(this@SpeechRecognizeSdk) {
+                            cancelIdleUnloadLocked()
+                            if (runtimeInitialized) defaultModelPrepared = true
+                        }
+                        block()
                     }
                 },
             )
             synchronized(this) {
                 cancelIdleUnloadLocked()
                 activeEngines.add(created)
+                if (allActiveEnginesIdleLocked() && idleUnloadTimeoutMs > 0L && activePrepareFlight == null && defaultModelPrepared) {
+                    scheduleIdleUnloadLocked()
+                }
             }
             created
         }
@@ -809,6 +886,7 @@ object SpeechRecognizeSdk {
             }
             shutdownActiveEngines()
             runtimeBridge.unloadModel()
+            NativeMemoryTrimmer.purge()
         }
     }
 
@@ -824,6 +902,7 @@ object SpeechRecognizeSdk {
             }
             shutdownActiveEngines()
             runtimeBridge.unloadRuntime()
+            NativeMemoryTrimmer.purge()
         }
     }
 

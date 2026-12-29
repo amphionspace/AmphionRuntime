@@ -55,33 +55,8 @@ internal class SpeakerVerifier(
     }
 
     fun segmentScore(samples: FloatArray, targetEmb: FloatArray,
-        windowEmbedding: ((FloatArray, Int) -> FloatArray?)? = null): Float? {
-        val nWin = (winSec * sampleRate).toInt()
-        val nHop = (hopSec * sampleRate).toInt().coerceAtLeast(1)
-
-        // 不够一个完整滑窗时仍使用整段真实 PCM 单次打分。
-        if (samples.size < nWin) {
-            val emb = extract(samples) ?: return null
-            return cosine(emb, targetEmb)
-        }
-
-        // 滑窗取窗内 max（含贴尾窗，避免 1.5–2.0 s 短句因句首静音只评分前段）。
-        var best = -Float.MAX_VALUE
-        var found = false
-        for (st in slidingWindowStarts(samples.size, nWin, nHop)) {
-            val emb = windowEmbedding?.invoke(samples, st) ?: extract(samples.copyOfRange(st, st + nWin))
-            if (emb != null) {
-                val c = cosine(emb, targetEmb)
-                if (c > best) best = c
-                found = true
-            }
-        }
-        if (found) return best
-
-        // 兜底（理论不触发）：整段单打
-        val emb = extract(samples) ?: return null
-        return cosine(emb, targetEmb)
-    }
+        windowEmbedding: ((FloatArray, Int) -> FloatArray?)? = null): Float? =
+        evaluateSlidingWindows(samples, listOf(targetEmb), windowEmbedding)
 
     /**
      * 对一个实时滑窗打分。与 [segmentScore] 的“多窗取 max”不同，这里表示当前窗口本身是否像目标人，
@@ -99,19 +74,59 @@ internal class SpeakerVerifier(
     fun segmentScoreAny(samples: FloatArray, targetEmbs: List<FloatArray>,
         windowEmbedding: ((FloatArray, Int) -> FloatArray?)? = null): Float? {
         if (targetEmbs.isEmpty()) return null
-        if (targetEmbs.size == 1) return segmentScore(samples, targetEmbs[0], windowEmbedding)
+        return evaluateSlidingWindows(samples, targetEmbs, windowEmbedding)
+    }
+
+    private fun evaluateSlidingWindows(
+        samples: FloatArray,
+        targetEmbs: List<FloatArray>,
+        windowEmbedding: ((FloatArray, Int) -> FloatArray?)?,
+    ): Float? {
         val nWin = (winSec * sampleRate).toInt()
         val nHop = (hopSec * sampleRate).toInt().coerceAtLeast(1)
+
+        // 不够一个完整滑窗时仍使用整段真实 PCM 单次打分。
         if (samples.size < nWin) {
             val emb = extract(samples) ?: return null
             return targetEmbs.maxOf { cosine(emb, it) }
         }
+
+        val starts = slidingWindowStarts(samples.size, nWin, nHop)
         var best = Float.NEGATIVE_INFINITY
-        for (start in slidingWindowStarts(samples.size, nWin, nHop)) {
-            val emb = windowEmbedding?.invoke(samples, start) ?: extract(samples.copyOfRange(start, start + nWin))
-            if (emb != null) best = maxOf(best, targetEmbs.maxOf { cosine(emb, it) })
+        val uncached = ArrayList<Int>()
+        for (st in starts) {
+            val cached = windowEmbedding?.invoke(samples, st) ?: lookupMemo(samples, st, nWin)
+            if (cached != null) {
+                best = maxOf(best, targetEmbs.maxOf { cosine(cached, it) })
+            } else {
+                uncached += st
+            }
         }
-        return if (best == Float.NEGATIVE_INFINITY) null else best
+
+        // 未命中的窗上限封顶均匀抽样（必含首窗与末窗），避免低算力设备长句末同步现算二十余窗卡死尾包。
+        val toCompute = sampleWindowStarts(uncached, MAX_UNCACHED_SLIDING_WINDOWS)
+        for (st in toCompute) {
+            val emb = extract(samples.copyOfRange(st, st + nWin))
+            if (emb != null) {
+                best = maxOf(best, targetEmbs.maxOf { cosine(emb, it) })
+            }
+        }
+        if (best != Float.NEGATIVE_INFINITY) return best
+
+        // 兜底（理论不触发）：整段单打
+        val emb = extract(samples) ?: return null
+        return targetEmbs.maxOf { cosine(emb, it) }
+    }
+
+    private fun lookupMemo(samples: FloatArray, start: Int, length: Int): FloatArray? {
+        val key = windowChecksum(samples, start, length)
+        synchronized(memo) {
+            memo[key]?.takeIf { it.length == length }?.let {
+                memoHits.incrementAndGet()
+                return it.embedding
+            }
+        }
+        return null
     }
 
     /** 多模板窗口打分，口径同 [windowScore]。 */
@@ -166,6 +181,22 @@ internal class SpeakerVerifier(
     internal companion object {
         /** 记忆容量：约覆盖 25 s 整句的 2.5 s/1 s 窗与换人判定的候选窗，每条只占一个 embedding。 */
         const val MEMO_CAPACITY = 256
+        /** 单句未命中缓存时，句末最多现算的滑窗数（等距均匀抽样并必含首尾，避免长句阻塞尾包）。 */
+        const val MAX_UNCACHED_SLIDING_WINDOWS = 4
+
+        internal fun sampleWindowStarts(starts: List<Int>, maxCount: Int): List<Int> {
+            if (maxCount <= 0 || starts.isEmpty()) return emptyList()
+            if (starts.size <= maxCount) return starts
+            if (maxCount == 1) return listOf(starts.first())
+            val out = ArrayList<Int>(maxCount)
+            val lastIdx = starts.size - 1
+            for (i in 0 until maxCount) {
+                val idx = (i * lastIdx + (maxCount - 1) / 2) / (maxCount - 1)
+                val valAt = starts[idx]
+                if (out.isEmpty() || out.last() != valAt) out += valAt
+            }
+            return out
+        }
 
         /**
          * 多模板注册：多段 raw embedding 取均值并 L2 归一。供 [SpeakerEnroller] 复用。

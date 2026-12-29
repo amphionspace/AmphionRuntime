@@ -101,6 +101,10 @@ internal class EngineImpl(
     internal val targetSpeakerConfig: TargetSpeakerConfig?
         get() = config.targetSpeaker
 
+    /** 2 颗性能大核设备上 ASR 与声纹共用大核：规避背景预解码/投机过载把主解码压过 RTF 1.0。 */
+    internal val sharesBigCoresWithVoiceprint: Boolean
+        get() = AsrCpuPlacement.shouldShareBigCoresWithVoiceprint(config.numThreads)
+
     init {
         engineHotwords = HotwordEncoderNormalizer.normalizeJoined(config.hotwords, language)
 
@@ -346,7 +350,11 @@ internal class EngineImpl(
                 numThreads = c.numThreads,
                 debug = false,
                 provider = (if (c.disablePrepack) "cpu;DisablePrepacking=1" else "cpu") +
-                    AsrCpuPlacement.providerOptions(c.numThreads),
+                    AsrCpuPlacement.providerOptions(
+                        numThreads = c.numThreads,
+                        allowSpinning = c.targetSpeaker == null ||
+                            !AsrCpuPlacement.shouldShareBigCoresWithVoiceprint(c.numThreads),
+                    ),
                 modelType = "zipformer2",
                 // 我们的 zipformer2 是 byte-level BPE，tokens.txt 没有独立汉字/字母 token；
                 // 必须用 bbpe：sherpa-onnx 内部先把每个 byte 转成 byte-level 符号，再用

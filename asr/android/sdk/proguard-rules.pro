@@ -63,6 +63,8 @@
 -keep class com.amphion.asr.AsrConfig { *; }
 -keep class com.amphion.asr.internal.StreamingAgcProcessor { *; }
 -keep class com.amphion.asr.internal.AsrCpuPlacement { *; }
+-keep class com.amphion.asr.internal.SpeakerVerifier { *; }
+-keep class com.amphion.asr.internal.SpeakerVerifier$Companion { *; }
 -keep class com.amphion.asr.internal.StreamingAgcIngress { *; }
 -keep class com.amphion.asr.internal.AgcFrameProcessor { *; }
 -keep class com.amphion.asr.internal.ProcessedAudioFrame { *; }

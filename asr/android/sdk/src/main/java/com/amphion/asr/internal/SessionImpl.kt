@@ -663,7 +663,7 @@ internal class SessionImpl(
      * 之后再掉分）时只把变长的那一段补喂进去。
      */
     private fun startSpeakerPrefixPredecode(finalizer: SpeakerTurnFinalizer) {
-        if (!PREFIX_PREDECODE_ENABLED || closed.get()) return
+        if (!PREFIX_PREDECODE_ENABLED || engineImpl.sharesBigCoresWithVoiceprint || closed.get()) return
         val safeEnd = finalizer.safePrefixEndSample()
         if (safeEnd <= 0) return
         val processed = finalizer.processedSamples()
@@ -1612,6 +1612,7 @@ internal class SessionImpl(
     private fun maybeSubmitSpeakerSpeculation(speechActive: Boolean, reason: String) {
         val speculator = speakerSpeculator ?: return
         if (closed.get() || stopped.get()) return
+        if (engineImpl.sharesBigCoresWithVoiceprint) return
         if (!shouldScoreSpeakerFinal(targetSpeakerEnabled, speakerVadEnabled)) return
         val epoch = speakerPcmBuffers.fallbackEpoch()
         speculator.maybeSubmitRefresh(
@@ -1624,13 +1625,13 @@ internal class SessionImpl(
         )
     }
 
-    /** 端点 final 打分的窗嵌入解析器：投机缓存命中复用，未命中按原路径现算。 */
+    /** 端点 final 打分的窗嵌入解析器：仅复用投机缓存，未命中交由 SpeakerVerifier 限窗抽样现算。 */
     private fun speakerWindowEmbeddingResolver(
         utteranceEpoch: Long,
     ): ((FloatArray, Int) -> FloatArray?)? {
         val speculator = speakerSpeculator ?: return null
         return { samples, start ->
-            speculator.windowEmbedding(samples, utteranceEpoch, start)
+            speculator.cachedWindowEmbedding(samples, utteranceEpoch, start)
         }
     }
 
@@ -1755,7 +1756,7 @@ internal class SessionImpl(
         if (split == null && finalizer.needsMoreContext()) {
             if (svContextWaitStartedSample < 0) svContextWaitStartedSample = scheduler.totalSamples
             val waitedSamples = scheduler.totalSamples - svContextWaitStartedSample
-            if (waitedSamples < scheduler.hopSamples * 2) {
+            if (waitedSamples < minOf(scheduler.hopSamples * 2, sampleRate)) {
                 Logger.metric(
                     "kind=SPEAKER_TURN sessionId=$sessionId decision=await-context " +
                         "waitedSamples=$waitedSamples reason=${finalizer.lastResolutionReason()}",

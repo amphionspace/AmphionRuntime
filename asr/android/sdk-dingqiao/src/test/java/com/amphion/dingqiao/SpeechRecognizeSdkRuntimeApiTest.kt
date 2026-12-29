@@ -1005,6 +1005,63 @@ class SpeechRecognizeSdkRuntimeApiTest {
     }
 
     @Test
+    fun idleUnloadShrinksRetainedIdleEngineWithoutDestroyingHandle() {
+        val context = mock<Context> {
+            on { applicationContext } doReturn null
+            on { packageName } doReturn "com.amphion.test"
+        }
+        val licenseFile = kotlin.io.path.createTempFile(suffix = ".lic").toFile()
+        licenseFile.writeText("fake-license")
+        val workDir = kotlin.io.path.createTempDirectory("dq-idle-retain").toFile()
+        val runtime = FakeRuntimeLifecycleBridge()
+        val licenseDone = CountDownLatch(1)
+        val prepareDone = CountDownLatch(1)
+        SpeechRecognizeSdk.setRuntimeBridgeForTests(runtime)
+        SpeechRecognizeSdk.init(context)
+        SpeechRecognizeSdk.setWorkPath(workDir.absolutePath)
+        SpeechRecognizeSdk.setLicense(
+            licenseFile.absolutePath,
+            object : LicenseActivationCallback {
+                override fun onResult(result: LicenseActivationResult) = licenseDone.countDown()
+                override fun onError(errorCode: Int, errorMessage: String) = licenseDone.countDown()
+            },
+        )
+        assertTrue(licenseDone.await(5, TimeUnit.SECONDS))
+        SpeechRecognizeSdk.prepareRuntime(
+            object : PrepareRuntimeCallback {
+                override fun onReady() = prepareDone.countDown()
+                override fun onError(errorCode: Int, errorMessage: String) = prepareDone.countDown()
+            },
+        )
+        assertTrue(prepareDone.await(5, TimeUnit.SECONDS))
+
+        val preloaded = mock<com.amphion.asr.AsrEngine>()
+        val retained = DingqiaoRecognitionEngine(
+            appContext = context,
+            createParams = CreateEngineParams(),
+            voiceprintStore = VoiceprintStore(workDir),
+            speakerModelPath = null,
+            callbackExecutor = java.util.concurrent.Executors.newSingleThreadExecutor(),
+            onShutdown = {},
+            preloadedEngine = preloaded,
+            injectedTextEnhancer = { it },
+        )
+        SpeechRecognizeSdk.trackEngine(retained)
+        SpeechRecognizeSdk.setIdleUnloadTimeoutMs(120L)
+
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+        while (runtime.unloadModelCalls.get() == 0 && System.nanoTime() < deadline) {
+            Thread.sleep(20)
+        }
+        assertEquals(1, runtime.unloadModelCalls.get())
+        verify(preloaded).close()
+        assertFalse(retained.isBusyForIdleUnload())
+        SpeechRecognizeSdk.setIdleUnloadTimeoutMs(0L)
+        workDir.deleteRecursively()
+        licenseFile.delete()
+    }
+
+    @Test
     fun speakerExtractorThreadsAdaptToLowPowerRecorderAndFlagship() {
         val ec521s = List(8) { 2_000_000L }
         assertEquals(2, DingqiaoEngineConfig.resolveSpeakerExtractorThreads(ec521s, 8))
@@ -1012,5 +1069,8 @@ class SpeechRecognizeSdkRuntimeApiTest {
         assertEquals(4, DingqiaoEngineConfig.resolveSpeakerExtractorThreads(flagship, 8))
         assertEquals(1, DingqiaoEngineConfig.resolveSpeakerExtractorThreads(listOf(2_000_000L, 2_000_000L), 2))
         assertEquals(2, DingqiaoEngineConfig.resolveSpeakerExtractorThreads(emptyList(), 4))
+        assertEquals(1000, DingqiaoEngineConfig.resolveDefaultSpeakerVadHopMs(ec521s, 8))
+        assertEquals(500, DingqiaoEngineConfig.resolveDefaultSpeakerVadHopMs(flagship, 8))
+        assertEquals(500, DingqiaoEngineConfig.resolveDefaultSpeakerVadHopMs(emptyList(), 8))
     }
 }

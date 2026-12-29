@@ -619,4 +619,51 @@ class SpeakerTurnFinalizerTest {
         assertNull(silentCarry.resolveArrival(300, 1_000, allowZeroLowHopCarryover = true))
         assertEquals("arrival-zero-hop-silent-head", silentCarry.lastResolutionReason())
     }
+
+    @Test
+    fun `resolve skips right probe on low left score, stops after quiet hit, and reuses cached ranges`() {
+        val wave = FloatArray(4_000) { i ->
+            when {
+                i < 1_500 -> if (i % 2 == 0) 0.25f else -0.25f
+                i < 2_000 -> 0f
+                else -> if (i % 2 == 0) 0.18f else -0.18f
+            }
+        }
+        val finalizer = SpeakerTurnFinalizer(1_000, 1_000, 200, 2, 10_000)
+        finalizer.accept(wave)
+        finalizer.observeScore(1_600, 0.72f, 0.35f, speechWasActive = true)
+        finalizer.observeScore(1_800, 0.25f, 0.35f, speechWasActive = true)
+        finalizer.observeScore(2_000, 0.18f, 0.35f, speechWasActive = true)
+
+        val scoredRanges = mutableListOf<Pair<Int, Int>>()
+        val first = finalizer.resolve(listOf(1.40f, 2.20f), 0.35f, { _, start, end ->
+            scoredRanges += start to end
+            if (start < 1_500 && end <= 1_800) 0.70f else 0.10f
+        })
+        assertNotNull(first)
+        val firstCallCount = scoredRanges.size
+        assertEquals(true, firstCallCount <= 4)
+
+        val second = finalizer.resolve(listOf(1.40f, 2.20f), 0.35f, { _, start, end ->
+            scoredRanges += start to end
+            if (start < 1_500 && end <= 1_800) 0.70f else 0.10f
+        }, atFinish = true)
+        assertNotNull(second)
+        assertEquals(first!!.cutSample, second!!.cutSample)
+        assertEquals(firstCallCount, scoredRanges.size)
+
+        // When left window fails threshold, right window is never queried.
+        val shortCircuit = SpeakerTurnFinalizer(1_000, 1_000, 200, 2, 10_000)
+        shortCircuit.accept(FloatArray(4_000) { if (it % 2 == 0) 0.2f else -0.2f })
+        shortCircuit.observeScore(1_600, 0.72f, 0.35f, speechWasActive = true)
+        shortCircuit.observeScore(1_800, 0.25f, 0.35f, speechWasActive = true)
+        shortCircuit.observeScore(2_000, 0.18f, 0.35f, speechWasActive = true)
+        val rightRanges = mutableListOf<Pair<Int, Int>>()
+        val none = shortCircuit.resolve(listOf(1.6f), 0.35f, { _, start, end ->
+            if (start >= 1_000) rightRanges += start to end
+            0.20f
+        })
+        assertNull(none)
+        assertEquals(0, rightRanges.size)
+    }
 }

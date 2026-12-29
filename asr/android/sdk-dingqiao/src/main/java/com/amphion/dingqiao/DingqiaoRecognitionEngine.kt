@@ -46,6 +46,9 @@ internal class DingqiaoRecognitionEngine(
     private val onShutdown: (SpeechRecognitionEngine) -> Unit,
     private val preloadedEngine: AsrEngine? = null,
     private val injectedTextEnhancer: ((String) -> String)? = null,
+    private val onSessionActive: (DingqiaoRecognitionEngine) -> Unit = {},
+    private val onSessionIdle: (DingqiaoRecognitionEngine) -> Unit = {},
+    private val withModelPoolLock: ((() -> Unit) -> Unit) = { block -> block() },
 ) : SpeechRecognitionEngine {
 
     /**
@@ -53,18 +56,8 @@ internal class DingqiaoRecognitionEngine(
      * 默认仍为 false（内部 sample 等不受影响）；如需回退到 V1，将下面三个 *V2Enabled 改回 false 即可。
      * normalize 默认全开、FST 默认关，与交付基线一致。
      */
-    private val enhancePipeline: PoliceEnhancePipeline? = if (injectedTextEnhancer == null) {
-        PoliceEnhancePipeline.create(
-            context = appContext,
-            plateV2Enabled = true,
-            stationV2Enabled = true,
-            termsV2Enabled = true,
-        ).also { pipeline ->
-            pipeline.configurePersonNames(DingqiaoEngineConfig.sysGeneralLexicon(createParams))
-        }
-    } else {
-        null
-    }
+    @Volatile
+    private var enhancePipeline: PoliceEnhancePipeline? = createEnhancePipeline()
     private val destroyed = AtomicBoolean(false)
     private val callbackEpoch = CallbackEpoch()
     private val lifecycleCallbackLock = ReentrantLock(true)
@@ -178,6 +171,8 @@ internal class DingqiaoRecognitionEngine(
             speechActive = false
             diarizationTerminalClaimed = false
 
+            onSessionActive(this)
+            ensureEnhancePipeline()
             ensureRecognizerConfig(params)
             val eng = engine
                 ?: throw DingqiaoEngineException(
@@ -377,6 +372,7 @@ internal class DingqiaoRecognitionEngine(
             )
         }
         tearDownSession(cancelledEpoch)
+        notifyIdleIfReadyLocked()
     }
 
     @Synchronized
@@ -486,6 +482,7 @@ internal class DingqiaoRecognitionEngine(
                 enhancePipeline?.close()
             } catch (_: Throwable) {
             }
+            enhancePipeline = null
         } finally {
             try {
                 onShutdown(this)
@@ -507,18 +504,73 @@ internal class DingqiaoRecognitionEngine(
             activeRule3Policy = rule3Policy
             return
         }
-        val lang = DingqiaoEngineConfig.mapLanguage(createParams.language)
-        val config = DingqiaoEngineConfig.buildAsrConfig(createParams, speakerModelPath, startParams)
-        engine = AmphionRuntime.create(appContext, lang, config)
-        activeRule3Policy = rule3Policy
+        withModelPoolLock {
+            val lang = DingqiaoEngineConfig.mapLanguage(createParams.language)
+            val config = DingqiaoEngineConfig.buildAsrConfig(createParams, speakerModelPath, startParams)
+            engine = AmphionRuntime.create(appContext, lang, config)
+            activeRule3Policy = rule3Policy
+        }
     }
 
     private fun ensureRecognizerConfig(startParams: StartParams) {
         val requested = DingqiaoEngineConfig.rule3Policy(createParams, startParams)
-        if (requested == activeRule3Policy) return
+        if (engine != null && requested == activeRule3Policy) return
         val previous = engine
         buildEngine(startParams)
         previous?.close()
+    }
+
+    private fun createEnhancePipeline(): PoliceEnhancePipeline? =
+        if (injectedTextEnhancer != null) {
+            null
+        } else {
+            PoliceEnhancePipeline.create(
+                context = appContext,
+                plateV2Enabled = true,
+                stationV2Enabled = true,
+                termsV2Enabled = true,
+            ).also { pipeline ->
+                pipeline.configurePersonNames(DingqiaoEngineConfig.sysGeneralLexicon(createParams))
+            }
+        }
+
+    private fun ensureEnhancePipeline(): PoliceEnhancePipeline? {
+        if (injectedTextEnhancer != null) return null
+        enhancePipeline?.let { return it }
+        return createEnhancePipeline()?.also { enhancePipeline = it }
+    }
+
+    @Synchronized
+    internal fun isBusyForIdleUnload(): Boolean =
+        !destroyed.get() && (listening || terminalCallbackInProgress || diarizationQuiescent.count > 0L)
+
+    /**
+     * 空闲 5 分钟收缩：释放底层 ASR/VAD/声纹/后处理原生资源，但保留上层 engine 句柄可复用；
+     * 下次 startListening 时懒重建。若期间有新会话进入则立即放弃，避免打断活跃识别。
+     */
+    @Synchronized
+    internal fun releaseIdleModels(): Boolean {
+        if (destroyed.get() || listening || terminalCallbackInProgress || diarizationQuiescent.count > 0L) {
+            return false
+        }
+        try {
+            engine?.close()
+        } catch (_: Throwable) {
+        }
+        engine = null
+        releaseIdentityExtractor()
+        try {
+            enhancePipeline?.close()
+        } catch (_: Throwable) {
+        }
+        enhancePipeline = null
+        return true
+    }
+
+    private fun notifyIdleIfReadyLocked() {
+        if (!destroyed.get() && !listening && !terminalCallbackInProgress && diarizationQuiescent.count == 0L) {
+            onSessionIdle(this)
+        }
     }
 
     private fun createAsrCallback(sessionId: String, epoch: Long, trackAudioProgress: Boolean): AsrCallback = object : AsrCallback, com.amphion.asr.internal.ProcessedAudioObserver {
@@ -625,6 +677,7 @@ internal class DingqiaoRecognitionEngine(
                     return
                 }
                 tearDownSession(epoch)
+                notifyIdleIfReadyLocked()
             }
         }
     }
@@ -652,7 +705,7 @@ internal class DingqiaoRecognitionEngine(
             rawText = result.text,
             enabled = policeEnhancementEnabled,
         ) { rawText ->
-            injectedTextEnhancer?.invoke(rawText) ?: enhancePipeline!!.enhance(rawText).text
+            injectedTextEnhancer?.invoke(rawText) ?: ensureEnhancePipeline()!!.enhance(rawText).text
         }
         val diarization = synchronized(this) { speakerDiarizationSession }
         if (diarization != null) {
@@ -756,6 +809,8 @@ internal class DingqiaoRecognitionEngine(
                         terminalCallbackInProgress = false
                         if (shutdownRequested) {
                             completeShutdownLocked()
+                        } else {
+                            notifyIdleIfReadyLocked()
                         }
                     }
                 }
@@ -828,7 +883,7 @@ internal class DingqiaoRecognitionEngine(
                     synchronized(this@DingqiaoRecognitionEngine) {
                         if (terminalCallbackSessionId == sessionId) terminalCallbackSessionId = null
                         terminalCallbackInProgress = false
-                        if (shutdownRequested) completeShutdownLocked()
+                        if (shutdownRequested) completeShutdownLocked() else notifyIdleIfReadyLocked()
                     }
                 }
             }
@@ -1098,7 +1153,10 @@ internal class DingqiaoRecognitionEngine(
         if (oldDiarization != null) {
             val quiescent = CountDownLatch(1)
             diarizationQuiescent = quiescent
-            oldDiarization.cancel { quiescent.countDown() }
+            oldDiarization.cancel {
+                quiescent.countDown()
+                synchronized(this@DingqiaoRecognitionEngine) { notifyIdleIfReadyLocked() }
+            }
         } else {
             diarizationQuiescent = CountDownLatch(0)
         }
@@ -1177,6 +1235,7 @@ internal class DingqiaoRecognitionEngine(
                     }
                     captured?.onError(sessionId, code, message)
                 }
+                synchronized(this@DingqiaoRecognitionEngine) { notifyIdleIfReadyLocked() }
             }
         }
     }
@@ -1211,6 +1270,9 @@ internal class DingqiaoRecognitionEngine(
             voiceprintStore: VoiceprintStore,
             speakerModelPath: String?,
             onShutdown: (SpeechRecognitionEngine) -> Unit,
+            onSessionActive: (DingqiaoRecognitionEngine) -> Unit = {},
+            onSessionIdle: (DingqiaoRecognitionEngine) -> Unit = {},
+            withModelPoolLock: ((() -> Unit) -> Unit) = { block -> block() },
         ): DingqiaoRecognitionEngine = DingqiaoRecognitionEngine(
             appContext = appContext,
             createParams = params,
@@ -1218,6 +1280,9 @@ internal class DingqiaoRecognitionEngine(
             speakerModelPath = speakerModelPath,
             callbackExecutor = sharedExecutor,
             onShutdown = onShutdown,
+            onSessionActive = onSessionActive,
+            onSessionIdle = onSessionIdle,
+            withModelPoolLock = withModelPoolLock,
         )
     }
 }
