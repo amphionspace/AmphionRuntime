@@ -2,9 +2,12 @@ package com.lits.tts.sdk
 
 import android.content.Context
 import com.lits.tts.sdk.internal.AndroidAppContext
+import com.lits.tts.sdk.internal.Base64Codec
 import com.lits.tts.sdk.internal.DeviceLicenseFingerprint
 import com.lits.tts.sdk.internal.EngineRegistry
+import com.lits.tts.sdk.internal.KeystoreDeviceKey
 import com.lits.tts.sdk.internal.LicenseGuard
+import com.lits.tts.sdk.internal.QuotaChainVerifier
 import com.lits.tts.sdk.internal.TtsResourcePreloader
 import java.io.File
 import java.text.SimpleDateFormat
@@ -286,6 +289,46 @@ object TextToSpeechSdk {
     fun deviceLicenseFingerprint(context: Context): String {
         val ctx = context.applicationContext ?: context
         return DeviceLicenseFingerprint.compute(ctx)
+    }
+
+    /**
+     * 按数量离线授权：生成激活请求（JSON 文本），交给客户内网签发点换取本机授权文件。
+     *
+     * 首次调用会在 AndroidKeyStore 生成设备密钥（与 ASR SDK 共用别名，私钥不可导出）；
+     * 请求里只有 SN 盐哈希和设备公钥，没有明文 SN。[deviceIdSaltId] 取自客户的额度证书。
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun quotaActivationRequest(
+        context: Context,
+        deviceIdSaltId: String,
+        deviceIdProvider: TtsDeviceIdProvider = TtsSystemDeviceIdProvider,
+    ): String {
+        val serial = deviceIdProvider.getDeviceSerial(context)
+            ?: throw TextToSpeechException(TtsErrorCode.LICENSE_DEVICE_MISMATCH, "device SN unavailable")
+        val key = KeystoreDeviceKey().also { it.ensure() }
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
+            .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(java.util.Date())
+        return QuotaChainVerifier.activationRequest(
+            serial, deviceIdSaltId, "android_arm64", context.packageName ?: "",
+            today, key, Base64Codec::encode,
+        )
+    }
+
+    /**
+     * 按数量离线授权：注销本机（额度证书允许回收时）。返回交给签发点的回执；返回前已销毁设备密钥，
+     * 本机授权随之失效，宿主应删除本地授权文件。
+     */
+    @JvmStatic
+    fun quotaDeactivationReceipt(licenseText: String): String {
+        val key = KeystoreDeviceKey()
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
+            .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(java.util.Date())
+        val receipt = QuotaChainVerifier.deactivationReceipt(
+            licenseText, today, key, Base64Codec::decode, Base64Codec::encode,
+        )
+        key.destroy()
+        return receipt
     }
 
     @JvmStatic

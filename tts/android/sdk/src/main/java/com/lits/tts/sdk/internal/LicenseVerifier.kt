@@ -15,6 +15,22 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 
+/** 授权时钟水位：记录已见过的最大日期（yyyy-MM-dd），离线设备把时钟调回也不能让过期授权复活。 */
+internal interface LicenseClock {
+    fun read(): String
+    fun write(day: String)
+}
+
+/** 水位存到应用私有 SharedPreferences；只增不减。读写失败时退化为只用设备时钟。 */
+internal class PrefsLicenseClock(ctx: Context) : LicenseClock {
+    private val prefs = runCatching { ctx.getSharedPreferences("amphion_license_clock", Context.MODE_PRIVATE) }.getOrNull()
+    override fun read(): String = runCatching { prefs?.getString(KEY, "") ?: "" }.getOrDefault("")
+    override fun write(day: String) {
+        runCatching { if (read() < day) prefs?.edit()?.putString(KEY, day)?.commit() }
+    }
+    private companion object { const val KEY = "maxSeenDate" }
+}
+
 /**
  * 离线 license 验签 + 绑定校验。纯本地、零网络。
  */
@@ -41,10 +57,19 @@ internal object LicenseVerifier {
         sdkReleaseDate: String = "",
         requiredFeature: String = "TTS",
         nowMillis: Long = System.currentTimeMillis(),
+        quotaDeviceKey: (() -> QuotaChainVerifier.DeviceKey)? = null,
+        clock: LicenseClock? = null,
     ): Result {
         val pkg = runCatching { ctx.packageName }.getOrNull() ?: ""
         if (publicKeyB64.isBlank()) {
             return Result(dev(pkg), TtsErrorCode.OK, null)
+        }
+        if (!licenseText.isNullOrBlank() && QuotaChainVerifier.isChain(licenseText)) {
+            val serial = runCatching { deviceIdProvider?.getDeviceSerial(ctx) }.getOrNull() ?: ""
+            return verifyQuotaChain(
+                licenseText, publicKeyB64, pkg, serial, sdkMajor, sdkReleaseDate, requiredFeature, nowMillis,
+                quotaDeviceKey?.invoke() ?: keystoreKeyOrMissing(), clock ?: PrefsLicenseClock(ctx),
+            )
         }
         val hostCerts = hostCertSha256Set(ctx)
         return verifyResolved(
@@ -228,6 +253,64 @@ internal object LicenseVerifier {
         }
 
     internal fun devResult(packageName: String): Result = Result(dev(packageName), TtsErrorCode.OK, null)
+
+    /** 额度证书链校验（纯 JVM，可单测）。设备日期取设备时钟与水位中较晚者，校验通过后推进水位。 */
+    internal fun verifyQuotaChain(
+        text: String,
+        publicKeyB64: String,
+        pkg: String,
+        serial: String,
+        sdkMajor: Int,
+        sdkReleaseDate: String,
+        requiredFeature: String,
+        nowMillis: Long,
+        deviceKey: QuotaChainVerifier.DeviceKey,
+        clock: LicenseClock,
+    ): Result {
+        val deviceToday = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
+            .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(java.util.Date(nowMillis))
+        val watermark = clock.read()
+        val today = QuotaChainVerifier.effectiveToday(deviceToday, watermark)
+        val ctx = QuotaChainVerifier.Context(
+            serial, pkg, sdkMajor, sdkReleaseDate, requiredFeature.uppercase(Locale.ROOT), today, deviceKey,
+        )
+        val r = try {
+            QuotaChainVerifier.verify(text, publicKeyB64, ctx, Base64Codec::decode)
+        } catch (e: QuotaChainVerifier.ChainException) {
+            return fail(pkg, QuotaChainVerifier.errorCodeOf(e.code), "quota license rejected: ${e.code}")
+        }
+        if (today != watermark) clock.write(today)
+        return Result(
+            TtsLicenseStatus(
+                state = TtsLicenseStatus.State.LICENSED,
+                valid = true,
+                errorCode = TtsErrorCode.OK,
+                licenseId = "${r.quotaId}#${r.seq}",
+                customer = r.customer,
+                applicationId = pkg,
+                bundleName = "",
+                signingCertDigest = "",
+                deviceIdHashAlg = "SHA-256",
+                deviceIdSaltId = r.deviceIdSaltId,
+                authorizedDeviceCount = r.maxDevices.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                maintenanceUntil = r.maintenanceUntil,
+                issuedAt = "",
+                expiresAt = r.licenseExpiresAt,
+                installTier = "quota",
+                features = r.features,
+                quotaSeq = r.seq,
+                quotaMaxDevices = r.maxDevices,
+            ),
+            TtsErrorCode.OK,
+            null,
+        )
+    }
+
+    private fun keystoreKeyOrMissing(): QuotaChainVerifier.DeviceKey =
+        runCatching { KeystoreDeviceKey() }.getOrNull() ?: object : QuotaChainVerifier.DeviceKey {
+            override fun publicKeySpki(): ByteArray = throw IllegalStateException("AndroidKeyStore unavailable")
+            override fun sign(challenge: ByteArray): ByteArray = throw IllegalStateException("AndroidKeyStore unavailable")
+        }
 
     private fun parseClaims(payloadJson: String): LicenseClaims {
         val o = JSONObject(payloadJson)

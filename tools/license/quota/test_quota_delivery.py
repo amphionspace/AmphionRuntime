@@ -88,6 +88,13 @@ def test_plan_issue_verify_record(repo, tmp_path):
     assert iss["production"] is False and iss["zipFileName"].endswith("-DRILL.zip")
     ver = repo.verify(repo.out / iss["zipFileName"])
     assert ver["status"] == "PASS" and ver["maxDevices"] == 500
+    with zipfile.ZipFile(repo.out / iss["zipFileName"]) as z:
+        prefix = f"{json.loads(repo.request.read_text())['deliveryId']}/"
+        readme_text = z.read(prefix + "README.md").decode()
+        roots_text = z.read(prefix + "TRUSTED_ROOTS.txt").decode()
+        assert "<SDK 内置根公钥>" not in readme_text
+        assert qc.spki_b64(repo.root_key) in roots_text
+        assert f'--trusted-root "{qc.spki_b64(repo.root_key)}"' in readme_text
     (tmp_path / "iss.json").write_text(json.dumps(iss))
     (tmp_path / "ver.json").write_text(json.dumps(ver))
     with pytest.raises(qd.QuotaDeliveryError, match="non-production"):
@@ -136,6 +143,46 @@ def test_root_key_outside_sdk_trust_set_is_refused(tmp_path):
     r.make_plan()
     with pytest.raises(qd.QuotaDeliveryError, match="trust set"):
         r.issue()
+
+
+def test_package_site_issuer_is_self_contained_and_vendor_free(tmp_path):
+    import package_site_issuer as psi
+
+    repo_root = Path(__file__).resolve().parents[3]
+    out_zip = tmp_path / "amphion-quota-site-issuer.zip"
+    summary = psi.build_site_issuer_package(repo_root, out_zip)
+    assert summary["trustedRoots"] >= 2
+    with zipfile.ZipFile(out_zip) as z:
+        names = sorted(z.namelist())
+        assert names == sorted(
+            f"amphion-quota-site-issuer/{n}"
+            for n in ("SHA256SUMS.txt", "SITE_OPERATOR_GUIDE.md", "TRUSTED_ROOTS.txt",
+                      "quota_chain.py", "requirements.txt", "site_issuer.py")
+        )
+        unpack = tmp_path / "unpacked"
+        z.extractall(unpack)
+    pkg_dir = unpack / "amphion-quota-site-issuer"
+    # 校验包内文件可独立运行且不依赖仓库其他脚本
+    res = subprocess.run(
+        [sys.executable, str(pkg_dir / "site_issuer.py"), "--help"],
+        cwd=pkg_dir,
+        env={"PATH": "/usr/bin:/bin"},
+        capture_output=True, text=True, check=True,
+    )
+    assert "install-quota" in res.stdout and "audit-export" in res.stdout
+    round_trip = subprocess.run(
+        [sys.executable, "-c", (
+            "import json; from pathlib import Path; "
+            "from site_issuer import Site; "
+            "s = Site(Path('site-run'), passphrase='correct horse battery', hardware=lambda _s: ['VDIE-1']); "
+            "e = s.init('Demo', 'ASCEND_NPU_VDIE_V1', '2026-12-21'); "
+            "print(json.dumps(e))"
+        )],
+        cwd=pkg_dir,
+        env={"PATH": "/usr/bin:/bin"},
+        capture_output=True, text=True, check=True,
+    )
+    assert "payload_b64" in round_trip.stdout
 
 
 def test_temporary_key_requires_drill_and_production_requires_clean_tracked_tool(repo):

@@ -11,7 +11,10 @@ export {
   LicenseActivationResult
 } from './src/main/ets/TextToSpeechApi';
 
+export { TtsQuotaLicense } from './src/main/ets/QuotaLicense';
+
 export type {
+  TtsDeviceIdProvider,
   Callback,
   LicenseActivationCallback,
   TextToSpeechEngine,
