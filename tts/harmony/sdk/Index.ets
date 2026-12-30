@@ -14,6 +14,7 @@ export {
 export { TtsQuotaLicense } from './src/main/ets/QuotaLicense';
 
 export type {
+  TtsDeviceIdProvider,
   Callback,
   LicenseActivationCallback,
   TextToSpeechEngine,

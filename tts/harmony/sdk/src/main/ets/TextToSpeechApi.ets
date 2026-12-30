@@ -3573,9 +3573,15 @@ export class TextToSpeechEngineImpl implements TextToSpeechEngine {
   }
 }
 
+/** 宿主设备标识提供器；无系统 SN 权限时可用于传入设备标识以完成 SN 白名单或额度证书校验。 */
+export interface TtsDeviceIdProvider {
+  getDeviceSerial(context: common.Context): string | undefined;
+}
+
 export class TextToSpeechSdk {
   private static workPath: string | undefined;
   private static context: common.Context | undefined;
+  private static deviceIdProvider: TtsDeviceIdProvider | undefined;
   private static licensed: boolean = false;
   private static licenseInfo: LicenseInfo | undefined;
   private static licenseGateCode: number = TtsErrorCode.LICENSE_MISSING;
@@ -3595,7 +3601,7 @@ export class TextToSpeechSdk {
     TextToSpeechSdk.workPath = workPath;
   }
 
-  static setContext(context: common.Context): void {
+  static setContext(context: common.Context, deviceIdProvider?: TtsDeviceIdProvider): void {
     if (EngineRegistry.hasActiveEngines()) {
       throw new TextToSpeechException(
         TtsErrorCode.INTERNAL_SERVICE_ERROR,
@@ -3603,6 +3609,27 @@ export class TextToSpeechSdk {
       );
     }
     TextToSpeechSdk.context = context;
+    if (deviceIdProvider !== undefined) {
+      TextToSpeechSdk.deviceIdProvider = deviceIdProvider;
+    }
+  }
+
+  static setDeviceIdProvider(deviceIdProvider: TtsDeviceIdProvider | undefined): void {
+    TextToSpeechSdk.deviceIdProvider = deviceIdProvider;
+  }
+
+  private static resolveDeviceSerial(): string | undefined {
+    const provider = TextToSpeechSdk.deviceIdProvider;
+    const context = TextToSpeechSdk.context;
+    if (provider !== undefined && context !== undefined) {
+      try {
+        const serial = provider.getDeviceSerial(context);
+        return serial !== undefined && serial.trim().length > 0 ? serial : undefined;
+      } catch (_e) {
+        return undefined;
+      }
+    }
+    return readDeviceSerial();
   }
 
   static setLicense(licensePath: string, callback: LicenseActivationCallback): void {
@@ -3631,7 +3658,7 @@ export class TextToSpeechSdk {
   private static async activateLicense(licenseText: string, callback: LicenseActivationCallback): Promise<void> {
     const pub = HarmonyLicenseVerifier.publicKey();
     if (isQuotaChain(licenseText)) {
-      const serial = readDeviceSerial();
+      const serial = TextToSpeechSdk.resolveDeviceSerial();
       const bundleName = TextToSpeechSdk.context?.applicationInfo.name;
       const clock = TextToSpeechSdk.context !== undefined
         ? new PreferencesClockWatermark(TextToSpeechSdk.context)
@@ -3684,7 +3711,7 @@ export class TextToSpeechSdk {
       return;
     }
     // Gate 2: SN whitelist (aligns with ASR / Android). SN-bound licenses activate only on whitelisted devices.
-    const serial = readDeviceSerial();
+    const serial = TextToSpeechSdk.resolveDeviceSerial();
     let deviceOk = false;
     try {
       deviceOk = await HarmonyLicenseVerifier.deviceHashOk(licenseText, serial);
