@@ -1,7 +1,6 @@
 # 端侧按数量离线授权（额度证书链）方案与验证
 
-状态（2026-11-27）：分支 `feat/edge-quota-license`。安卓与鸿蒙 SDK 已接入初始化流程，签发点已在 113 用真实 VDie 实测，
-正式签发门禁已就绪；安卓（AndroidKeyStore）真机验证已通过，鸿蒙 HUKS 尚未上真机。
+状态（2026-12-30 更新）：已并入 `main`。Android 与鸿蒙 ASR & TTS SDK（含鸿蒙 TTS PR `#358`）均已接入额度证书链并完成真机实测（Android `BRA-AL00` AndroidKeyStore + 华为 Mate 80 `VYG-AL30` HUKS），签发点工具与客户独立打包脚本（`tools/license/quota/package_site_issuer.py`、`SITE_OPERATOR_GUIDE.md`）已就绪并在 `cn-test` 对接真实 `fourhz-license-worker` 跑通全链路。
 现有 SN 白名单授权（[dingqiao-offline-license.md](dingqiao-offline-license.md)）不变，两种格式并存。
 
 ## 1. 解决什么问题
@@ -122,9 +121,9 @@
 | 整机快照回滚（日志与见证一起回滚） | **靠对账**。现场可多签，对账时用上次导出发现分叉、用抽检授权发现未入账。见证文件建议放签发点以外的介质 |
 | 设备时钟 | **已处理**：SDK 时钟水位。剩余：应用数据被清除时水位一起丢失，此时设备密钥也已丢失、需重新激活 |
 | 回收 | **已控制**：默认不允许；开启时额度证书写明次数上限且全部入账。root 设备把授权与密钥都备份恢复仍可能出现同序号两台，对账可发现 |
-| 鸿蒙端 | **已移植**：`QuotaChain.ts`（校验核心与严格解析）、`QuotaDeviceKey.ets`（HUKS 密钥与 cryptoFramework）、`QuotaLicense.ets`（激活/注销接口、时钟水位），`License.ets` 按格式分派。**待真机**：HUKS 导出公钥格式与签名格式需在真机确认（本机没有连接设备） |
-| 安卓端 | **已接入并通过真机验证**（2026-11-27）：`LicenseVerifier` 分派、`AmphionRuntime.quotaActivationRequest` / `quotaDeactivationReceipt`、AndroidKeyStore 设备密钥 |
-| TTS SDK | **未接入**。安卓/鸿蒙 TTS 各有独立的授权校验，读到链文件会按格式错误拒绝（失败关闭）。客户需要端侧 TTS 按数量授权时，把同一套校验核心接进 TTS SDK |
-| 我方签发 | **已就绪**：`quota_delivery.py`。首次正式签发需在干净的主分支检出上、用固定根私钥执行；企业后台端侧授权的 `limits.devices` 应与台账累计数对齐（后台在另一仓库，未改） |
-| 签发点交付 | **已实测**（113）。剩余：打包进私有化服务器交付包（交付包在 audiollm-go 仓库），并写现场操作手册（口令保管、见证介质、定期导出审计） |
+| 鸿蒙端 | **已接入并完成真机闭环**（ASR 2026-12-21 / TTS 2026-12-30）：华为 Mate 80（`VYG-AL30`）HUKS 公钥导出与签名格式已配合 `cn-test` 真实 Worker 验通激活、合成、注销销毁密钥与回收对账 |
+| 安卓端 | **已接入并完成真机闭环**（ASR 2026-11-27 / `cn-test` 2026-12-18）：`LicenseVerifier` 分派、激活请求/注销回执、AndroidKeyStore 密钥在 `BRA-AL00` 验通 |
+| TTS SDK | **已接入并合入 `main`**（`PR #358`）：Android 与鸿蒙 TTS SDK 均已接入额度证书链（含可选 `TtsDeviceIdProvider`），保留与 ASR 同源的失败关闭与时钟水位检查 |
+| 我方签发 | **已就绪**：独立工具走 `quota_delivery.py`，平台侧走 Enterprise 控制台 + `fourhz-license-worker`；生产开启前需同步 `cn-prod` Worker 镜像与迁移 `025+` |
+| 签发点交付 | **打包工具与手册已就绪**：`package_site_issuer.py` 可产出不含我方私钥/门禁脚本的客户独立工具包（含 `SITE_OPERATOR_GUIDE.md` 与 `TRUSTED_ROOTS.txt`），控制台证书交付包也已附带 `TRUSTED_ROOTS.txt` 与操作说明；生产现场放置位置由交付/运维按项目确定 |
 

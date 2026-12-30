@@ -16,23 +16,26 @@ REPO_ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE.parent))
 
 import license_delivery as ld  # noqa: E402
-try:
-    import trust_guard as tg  # noqa: E402
-except ImportError:
-    tg = None  # type: ignore[assignment]
 
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _site_requirements(repo: Path) -> bytes:
+    lines = (repo / "tools/license/requirements.txt").read_text(encoding="utf-8").splitlines()
+    kept = [line for line in lines if line.strip() and not line.strip().startswith("openpyxl")]
+    if not kept:
+        raise RuntimeError("requirements.txt does not contain cryptography dependency")
+    return ("\n".join(kept) + "\n").encode("utf-8")
+
+
 def build_site_issuer_package(repo: Path, out_zip: Path, *, package_name: str = "amphion-quota-site-issuer") -> Dict[str, object]:
     """构建客户签发点工具交付压缩包并返回清单摘要。"""
+    # _embedded_public_keys already verifies all four SDK targets match and refuse test_trust_keys.json keys.
     embedded = next(iter(ld._embedded_public_keys(repo).values()))
-    if tg is not None:
-        test_keys = {k.public_key_b64 for k in tg.load_test_keys(repo).values()}
-        if embedded & test_keys:
-            raise RuntimeError("refusing to package test trust keys into customer site-issuer bundle")
+    if not embedded:
+        raise RuntimeError("SDK embedded trust set is empty")
 
     roots = sorted(embedded)
     trusted_roots_txt = (
@@ -44,7 +47,7 @@ def build_site_issuer_package(repo: Path, out_zip: Path, *, package_name: str = 
     files: Dict[str, bytes] = {
         "site_issuer.py": (quota_dir / "site_issuer.py").read_bytes(),
         "quota_chain.py": (quota_dir / "quota_chain.py").read_bytes(),
-        "requirements.txt": (repo / "tools/license/requirements.txt").read_bytes(),
+        "requirements.txt": _site_requirements(repo),
         "SITE_OPERATOR_GUIDE.md": (quota_dir / "SITE_OPERATOR_GUIDE.md").read_bytes(),
         "TRUSTED_ROOTS.txt": trusted_roots_txt.encode("utf-8"),
     }
