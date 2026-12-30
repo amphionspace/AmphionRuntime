@@ -18,10 +18,16 @@
    安装额度证书前，请通过独立可信渠道（如官方 SDK 发布记录或商务交付确认邮件）核对同目录 `TRUSTED_ROOTS.txt` 中两把正式根公钥的 SHA-256 指纹：
    - `47d4656c083b835941285f68ba7d0bbdc55ec3f39bb1976bb8acd26df049d396`
    - `46ed9d0880188f93febc4093fb0478d8363f6e6fd398f041ecbbb3d6bcc56011`
-3. **设置签发点私钥口令**（至少 12 个字符，妥善离线保管，不要写进脚本或明文命令历史）：
+3. **设置签发点私钥口令**（至少 12 个字符，妥善离线保管，不要写进脚本或明文命令历史；空口令、不足 12 位或读取失败时清零并停止）：
    ```bash
-   read -r -s -p "Site passphrase: " AMPHION_SITE_PASSPHRASE && echo
-   export AMPHION_SITE_PASSPHRASE
+   if ! IFS= read -r -s -p "Site passphrase: " AMPHION_SITE_PASSPHRASE || [ "${#AMPHION_SITE_PASSPHRASE}" -lt 12 ]; then
+     echo "" >&2
+     echo "未读取到至少 12 位的有效口令，已停止；请重试后再执行操作" >&2
+     unset AMPHION_SITE_PASSPHRASE
+   else
+     echo
+     export AMPHION_SITE_PASSPHRASE
+   fi
    ```
    操作完成后执行 `unset AMPHION_SITE_PASSPHRASE` 清除环境变量。
 4. **准备独立见证介质**（`--witness`）：建议把见证文件放在**另一块磁盘或移动介质**上，用于防止签发点整机快照回滚。
