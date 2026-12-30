@@ -174,6 +174,15 @@ payload claims 字段：
 
 兼容旧 SDK 的不绑定应用共用授权仍须选择 `policy.applicationRecord.mode=none`，并将 `applicationId` 和 `bundleName` **同时留空**。旧 Android TTS 不认识显式 `record-only`，会继续按非空应用标识绑定；旧 ASR 也不会执行新增的 `allowlist`。因此验证报告中的策略名称不能替代 SDK 版本验收，宿主标识可另记受控交付记录。
 
-## 6. 旧入口兼容
+## 6. 测试专用构建（测试签名公钥）
+
+测试环境签发 Worker 的签名公钥不在正式信任集里，设备会拒绝测试环境签出的授权（例如离线额度证书）。要在设备上验证，只能用**测试专用构建**：正式信任集保持不变，在其后追加 `test_trust_keys.json` 里登记的测试公钥（目前只有国内测试 `cn-test-formal-v1`，SPKI SHA-256 `68f5e388…ecd4`）。测试专用构建不得外发。
+
+- 安卓（ASR、TTS）：构建时加 `-PAMPHION_LICENSE_TEST_TRUST=cn-test-formal-v1`。产物 `BuildConfig.LICENSE_TEST_TRUST` 记录追加的 ID，ASR 版本号带 `-testtrust`。不加属性时产物与正式构建一致；`AMPHION_LICENSE_PUBLIC_KEY` 本身含测试公钥时构建直接失败。
+- 鸿蒙（ASR、TTS）：ArkTS 常量没有构建开关，在临时 worktree（非 `main`、非 `release/*`）里执行 `python3 tools/license/trust_guard.py harmony-apply --key cn-test-formal-v1`，构建 HAR/HAP 后 `harmony-revert`，改动不要提交。
+- 护栏：`python3 tools/license/trust_guard.py check-sources` 检查四处源码信任集；`check-artifact <AAR/APK/HAR/HAP/ZIP>` 检查产物（含嵌套压缩包）；两者发现测试公钥时退出码 1。`license_delivery.py` 读取内置信任集时也会拒绝测试公钥。
+- 新增测试公钥：只登记公钥（`openssl pkey -pubout -outform DER | base64`）和指纹，私钥不离开签发环境。
+
+## 7. 旧入口兼容
 
 `asr/tools/license/` 下的通用 Python 脚本保留为兼容包装器，实际执行这里的共享工具。TTS 交付分支应直接复用 `tools/license/`，不要再复制一套签发逻辑。

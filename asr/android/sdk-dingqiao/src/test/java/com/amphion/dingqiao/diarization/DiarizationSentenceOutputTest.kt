@@ -525,4 +525,22 @@ class DiarizationSentenceOutputTest {
             assertEquals("UNKNOWN", sample(turns).sentenceUtterances().single().speakerId)
         }
     }
+
+    @Test fun handoffTailFlickerKeepsOwnerWhileMidSentenceInterruptionStaysUnknown() {
+        // 客户报告 12-23 安卓复现：9.8 s 单人句末尾出现 20 ms 重叠抖动 + 110 ms 本人单独回弹，
+        // 应保留主说话人且照常发布 overlap=true 与次说话人。
+        val flicker = sample(
+            listOf(turn(0, 800, "S1"), turn(800, 820, "S1", listOf("S2")), turn(820, 930, "S1"), turn(930, 1000, "S2")),
+            end = 1000, times = listOf(100, 700),
+        ).sentenceUtterances().single()
+        assertEquals("S1", flicker.speakerId)
+        assertTrue(flicker.overlap)
+        assertEquals(listOf("S2"), flicker.secondarySpeakerIds)
+        // 重叠后本人继续单独说话 > 200 ms（真实中途插话）：仍给 UNKNOWN。
+        val realInterruption = sample(
+            listOf(turn(0, 300, "S1"), turn(300, 450, "S1", listOf("S2")), turn(450, 1000, "S1")),
+            end = 1000, times = listOf(100, 700),
+        ).sentenceUtterances().single()
+        assertEquals("UNKNOWN", realInterruption.speakerId)
+    }
 }

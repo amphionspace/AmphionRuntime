@@ -209,6 +209,13 @@ class PlateNormalizerV2Test {
     }
 
     @Test
+    fun customerMix_jiExactToneBeatsHebeiPrior() {
+        val n = PlateNormalizerV2.create(kb, readingMap, contextProvinces = listOf('冀', '辽'))
+        assertEquals("车牌吉A5N462。", n.normalize("车牌及A五N 462。").text)
+        assertEquals("车牌号冀R31054车辆", n.normalize("车牌号及R231054车辆").text)
+    }
+
+    @Test
     fun droppedProvinceStillFillsIsolatedPlate() {
         // 守卫不应误伤真正孤立的丢省份车牌：唯一合法省份仍应补省。
         val n = PlateNormalizerV2.create(kb, readingMap, contextProvinces = listOf('冀', '辽'))
@@ -300,5 +307,16 @@ class PlateNormalizerV2Test {
     fun suppressResolvesTieToCorrectLetter() {
         // base 含 优→V(噪声) 与 优→U；suppress 优→V 后唯一候选 U，平局消解：豫优46729 → 豫U46729。
         assertEquals("豫U46729", norm("豫优46729"))
+    }
+
+    @Test
+    fun customerMixedReportPlateHomophones() {
+        // 2026-12-25 客户中英文混合实测：ZM1-5-9 闽D7Q593、ZM3-5-4 青A9N654。
+        assertEquals("车牌闽D7Q593。", norm("车牌闽低器Q 593。"))
+        assertEquals("车牌闽D7Q593。", norm("车牌名低气Q 593。"))
+        assertEquals("车牌青A9N654。", norm("车牌氢A九N 654。"))
+        // 合法省份简称不得强改（吉/冀、桂/贵）。
+        assertEquals("车牌冀A5N462。", norm("车牌冀A5N462。"))
+        assertEquals("车牌贵A9M642。", norm("车牌贵A9M642。"))
     }
 }

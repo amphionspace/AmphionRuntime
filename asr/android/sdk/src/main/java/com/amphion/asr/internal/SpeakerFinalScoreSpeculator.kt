@@ -149,6 +149,23 @@ internal class SpeakerFinalScoreSpeculator(
     }
 
     /**
+     * 仅查投机缓存（decoder 线程）：命中返回 embedding 并记入 hits，未命中返回 null，
+     * 交给 [SpeakerVerifier] 对全部未命中窗按上限均匀抽样后再现算，避免全量同步退化。
+     */
+    fun cachedWindowEmbedding(buffer: FloatArray, epoch: Long, start: Int): FloatArray? {
+        invalidate(epoch)
+        consumeLookups.incrementAndGet()
+        val length = winSamples.coerceAtMost((buffer.size - start).coerceAtLeast(0))
+        if (length <= 0) return null
+        val checksum = windowChecksum(buffer, start, length)
+        cache.lookup(epoch, start, length, checksum)?.let {
+            consumeHits.incrementAndGet()
+            return it
+        }
+        return null
+    }
+
+    /**
      * 消费路径（decoder 线程）：返回窗 [start, start+winSamples) 的 embedding。
      * 缓存按内容校验命中；未命中按原路径现算（同一 extractor 调用）并回填缓存。
      */

@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "product": "asr",
+  "platform": "android",
+  "version": "0.3.20",
+  "source_commit": "083c17ca1bda02fe8a3558bcaf6191c55b19359f",
+  "source_commit_scope": "Freeze commit of chore/release-harmony-0.3.38-android-0.3.20 (main 93f91fa4 including #357, #359, #349 + version/doc freeze).",
+  "branch": "chore/release-harmony-0.3.38-android-0.3.20",
+  "published": false,
+  "status": "UNPUBLISHED",
+  "supersedes": "0.3.19 (44915a05). No earlier 0.3.20 build exists.",
+  "artifact": "Amphion-Android-ASR-Complete-0.3.20.zip",
+  "size_bytes": 2335639149,
+  "sha256": "8c7546add71489813b2197c3ce8ba38bec01215af8ab13703aefe3bb87bc6e22",
+  "complete_package": "五目录，126 个条目（98 个文件）；docs/checksums.txt 97 项 0 不符；unzip -t 通过；docs/build-identity.json 绑定 083c17ca。",
+  "release_subpackage_sha256": "a5a073d83aeb9f01e324f36274908477f98631f7c25980c180cea25f26394d6b",
+  "release_aar_sha256": "49fb39566b3b1adcec800a62095dd5fcc0579006104a3562202f8976b04b624c",
+  "release_demo_apk_sha256": "fe3f0bd388e32afa654501408387ff5ae9f9696db8853a636276812be5d84d7b",
+  "diagnostics_aar_sha256": "4c93cc876324d33bfd7584bf5f7073883f671268340af1551718388a9ea2c992",
+  "diagnostics_demo_apk_sha256": "b5498f49f8df5010bb9658a7eef6773cedd64b3b2e2bf90c5476e7e47ac2641b",
+  "release_zip_e2e": "PASS：静态条目、APK 签名、真机（MJE0223918000385）安装与“模型已就绪”。",
+  "independent_demo_source_build": "PASS：只解出完整包 demo-source，Release 重编 134 s，真机安装后显示“模型已就绪”。",
+  "independently_built_apk_sha256": "3675a90d6bac331842b11b11777e7d30af79baf5b35f857ea3587c4b210c30d7",
+  "changes": [
+    "角色分离降低未分配与解开同槽位多人粘连（#357，双端同改）：句内跨不同 Sortformer 槽位切分（两侧各有>=2个非重叠token）、交接重叠上限放宽至 max(30%, 1000 ms) 与无重叠紧接开口归属、同槽位<=500ms短UNKNOWN碎片放行、句尾单字滞后归属、Sortformer独占空洞迟滞补洞、解除满员人数限制维持9.92s块边界同槽位续接、结合环形缓冲PCM与ASR句子边界在静音停顿结束点切分长轨",
+    "机主识别切分停顿对齐与到达前缀安全放行（#359）：SpeakerTurnFinalizer 同步到达谷值 35 ms pre-roll 与 <0.35 s 晚停顿保护；SpeakerVerifier 抽取 slidingWindowStarts 并补评贴尾窗；SessionImpl 对 contain-on-arrival 到达前缀补充 arrivalFloor(0.45) 安全放行"
+  ],
+  "reused_evidence": {
+    "basis": "PR #357 (1956273e) and PR #359 (79c0ab93) were merged into main (93f91fa4) and tested on physical device MJE0223918000385 before the version/doc freeze commit 083c17ca; asr/android source code is unchanged between 93f91fa4 and 083c17ca apart from AMPHION_RUNTIME_VERSION/AMPHION_SDK_RELEASE_DATE and docs.",
+    "pr357_diarization": "Self-recorded 3 scripts (voiceprint mode): 2p indoor 0/38 (0.0%), 2p outdoor 1/28 (3.6%), 3p mediation 8/33 (24.2%) -> 3/29 (10.3%); offline DER customer meeting 15.21% -> 14.38% (Sortformer hysteresis), full CAM++ pipeline 6.46% before/after split.",
+    "pr359_owner": "6-case on-device regression (indoor_2p, outdoor_2p, three_3p, new1, new2, new3) 6/6 PASS (OK (1 test)); :sdk:testDebugUnitTest :sdk-dingqiao:testDebugUnitTest BUILD SUCCESSFUL."
+  },
+  "archive": "Not archived to remote yet. Staging copy is under ~/.cache/amphion-runtime/delivery-staging/asr/android/0.3.20/083c17ca1bda02fe8a3558bcaf6191c55b19359f/.",
+  "not_run": [
+    "low-end device (EC521S)",
+    "Diagnostics APK on-device matrix rerun on this frozen build",
+    "diarization DER re-measurement on the frozen build",
+    "runtime disconnected-network/traffic observation",
+    "remote archive / publish"
+  ],
+  "unpublished_reason": "已完成组包、静态校验、ZIP 装机验收与包内源码独立构建；低端机、断网观测及完整发版矩阵未在此冻结包上重跑；尚未对外发布或归档。",
+  "evidence_base": "Logs and staging artifacts under ~/amphion-evidence/20261222-release/android/ and ~/.cache/amphion-runtime/delivery-staging/asr/android/0.3.20/083c17ca1bda02fe8a3558bcaf6191c55b19359f/; expanded trees cleaned after verification (EXPANDED-DIRS-REMOVED.txt)."
+}

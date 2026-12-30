@@ -12,6 +12,7 @@ const MINIMUM_SPEAKER_SCORE_MARGIN = 0.15;
 // enrolment: over 1.0-2.0 s segments no other speaker reached it while the target's own score
 // never fell below 0.52.
 export const UNCONFIRMED_SPEAKER_FINAL_MIN_SCORE = 0.45;
+export const ARRIVAL_VALLEY_MIN_SEC = 0.25;
 const MINIMUM_NON_TARGET_THRESHOLD_MARGIN = 0.05;
 const SCORE_EPSILON = 0.000001;
 
@@ -78,6 +79,21 @@ export function speakerStreamingConfirmCounts(targetConfirmed: boolean,
   return bestTargetScore !== undefined && bestTargetScore >= UNCONFIRMED_SPEAKER_FINAL_MIN_SCORE;
 }
 
+/** 计算最终声纹滑窗起点序列，末尾不足一跳但超过单窗时补评贴尾窗。 */
+export function speakerSlidingWindowStarts(sampleCount: number, winSamples: number,
+  hopSamples: number): number[] {
+  const starts: number[] = [];
+  if (sampleCount < winSamples || winSamples <= 0 || hopSamples <= 0) return starts;
+  let lastStart = 0;
+  for (let start = 0; start + winSamples <= sampleCount; start += hopSamples) {
+    starts.push(start);
+    lastStart = start;
+  }
+  const trailingStart = sampleCount - winSamples;
+  if (trailingStart > lastStart) starts.push(trailingStart);
+  return starts;
+}
+
 export class SpeakerTurnSegment {
   startSample: number;
   endSample: number;
@@ -96,14 +112,18 @@ export class SpeakerTurnSplit {
   suffix: Float32Array;
   processedPrefix: Float32Array;
   processedSuffix: Float32Array;
+  /** 离场切分前缀是机主（发布）；到达切分前缀是非机主（拒绝），后缀才是机主。 */
+  prefixIsTarget: boolean;
 
   constructor(cutSample: number, prefix: Float32Array, suffix: Float32Array,
-    processedPrefix?: Float32Array, processedSuffix?: Float32Array) {
+    processedPrefix?: Float32Array, processedSuffix?: Float32Array,
+    prefixIsTarget: boolean = true) {
     this.cutSample = cutSample;
     this.prefix = prefix;
     this.suffix = suffix;
     this.processedPrefix = processedPrefix ?? prefix;
     this.processedSuffix = processedSuffix ?? suffix;
+    this.prefixIsTarget = prefixIsTarget;
   }
 }
 
@@ -139,6 +159,9 @@ export class SpeakerTurnFinalizer {
   private minTargetScore?: number;
   private resolutionReason: string = 'not-resolved';
   private pendingCandidatePrefixEndSample: number = -1;
+  private preTargetSpeechLowHops: number = 0;
+  private arrivalWindowStartSample: number = -1;
+  private arrivalConfirmedEndSample: number = -1;
 
   constructor(sampleRate: number, windowSamples: number, hopSamples: number,
     consecutiveBelow: number, maximumSamples: number) {
@@ -182,6 +205,10 @@ export class SpeakerTurnFinalizer {
     this.latestScore = score;
     if (score >= threshold) {
       const firstTarget = !this.targetSeen;
+      if (firstTarget) {
+        this.arrivalWindowStartSample = Math.max(0, end - this.windowSamples);
+        this.arrivalConfirmedEndSample = end;
+      }
       this.targetSeen = true;
       this.belowCount = 0;
       this.lastTargetEndSample = end;
@@ -202,6 +229,7 @@ export class SpeakerTurnFinalizer {
     if (speechWasActive) this.speechBearingLowScore = true;
     this.belowCount += 1;
     if (!this.targetSeen) {
+      if (speechWasActive) this.preTargetSpeechLowHops += 1;
       if (this.belowCount >= this.consecutiveBelow) {
         this.rejectBeforeTarget = true;
         return 'pre-target';
@@ -255,6 +283,133 @@ export class SpeakerTurnFinalizer {
   }
   hasFinishDiarizationCandidate(): boolean {
     return !this.capped && this.targetSeen && this.lastTargetScore !== undefined;
+  }
+
+  /**
+   * 到达侧切分（与安卓 resolveArrival 同一规则）：目标刚被确认且此前存在带语音低分窗口（或刚从
+   * pre_target 被拒句延续而来），把确认前停顿前的他人前缀切掉拒绝、只重放机主后缀。
+   */
+  resolveArrival(minimumPrefixSpeechSamples: number,
+    minimumUnalignedPrefixSpeechSamples: number = minimumPrefixSpeechSamples,
+    allowZeroLowHopCarryover: boolean = false): SpeakerTurnSplit | undefined {
+    this.resolutionReason = 'arrival-not-ready';
+    if (!this.targetSeen || this.capped || this.arrivalWindowStartSample < 0) {
+      if (this.capped) this.resolutionReason = 'arrival-buffer-capped';
+      return undefined;
+    }
+    const zeroHopCarryover = this.preTargetSpeechLowHops <= 0 && allowZeroLowHopCarryover;
+    if (this.preTargetSpeechLowHops <= 0 && !allowZeroLowHopCarryover) {
+      return undefined;
+    }
+    const windowStart = this.arrivalWindowStartSample;
+    const all = concatFloat32(this.parts, this.retainedSamples);
+    const frameSamples = Math.max(1, Math.round(this.sampleRate / 50));
+    if (zeroHopCarryover) {
+      const initialEnd = Math.min(all.length, frameSamples * 8);
+      if (this.speechSamplesEstimate(all, 0, initialEnd) < frameSamples * 4) {
+        this.resolutionReason = 'arrival-zero-hop-silent-head';
+        return undefined;
+      }
+    }
+    const searchStart = Math.max(0, windowStart - this.hopSamples);
+    const searchEnd = Math.min(
+      this.retainedSamples,
+      Math.max(this.arrivalConfirmedEndSample, windowStart + this.windowSamples));
+    let valley = this.lastQuietRun(
+      all, 0, searchEnd, frameSamples, Math.round(this.sampleRate * ARRIVAL_VALLEY_MIN_SEC),
+      searchStart);
+    const confirmLeadSamples = Math.round(this.sampleRate * 0.35);
+    if (valley !== undefined && this.arrivalConfirmedEndSample > valley[1] &&
+      this.speechSamplesEstimate(all, valley[1], this.arrivalConfirmedEndSample) < confirmLeadSamples) {
+      const earlierValley = this.lastQuietRun(
+        all, 0, valley[0], frameSamples, Math.round(this.sampleRate * ARRIVAL_VALLEY_MIN_SEC),
+        searchStart);
+      if (earlierValley !== undefined &&
+        this.speechSamplesEstimate(all, earlierValley[1], this.arrivalConfirmedEndSample) >= confirmLeadSamples) {
+        valley = earlierValley;
+      }
+    }
+    let cutSample = -1;
+    let speech = 0;
+    let minimumSpeech = minimumPrefixSpeechSamples;
+    let how = 'valley';
+    if (valley !== undefined && valley[1] > 0 && valley[1] < this.retainedSamples) {
+      const quietSpan = valley[1] - valley[0];
+      const preRoll = Math.min(Math.floor(quietSpan / 3), Math.round(this.sampleRate * 0.08));
+      cutSample = valley[1] - preRoll;
+      speech = this.speechSamplesEstimate(all, 0, valley[0]);
+      if (zeroHopCarryover) {
+        minimumSpeech = Math.min(minimumPrefixSpeechSamples, Math.round(this.sampleRate * 0.20));
+      }
+      if (this.speechSamplesEstimate(all, cutSample, all.length) < Math.round(this.sampleRate * 0.20)) {
+        this.resolutionReason = 'arrival-suffix-speech-too-short';
+        return undefined;
+      }
+      how = 'valley';
+    } else if (this.preTargetSpeechLowHops > 0 && windowStart > 0 && windowStart < this.retainedSamples) {
+      cutSample = windowStart;
+      speech = this.speechSamplesEstimate(all, 0, windowStart);
+      minimumSpeech = minimumUnalignedPrefixSpeechSamples;
+      how = 'window-start';
+    } else {
+      this.resolutionReason = `arrival-no-safe-prefix:${windowStart}`;
+      return undefined;
+    }
+    if (speech < minimumSpeech) {
+      this.resolutionReason = `arrival-prefix-speech-too-short:${how}:${speech}`;
+      return undefined;
+    }
+    const processed = this.processedSamples();
+    this.resolutionReason = `arrival-safe-prefix:${how}:${cutSample}:speech=${speech}`;
+    return new SpeakerTurnSplit(
+      cutSample, all.slice(0, cutSample), all.slice(cutSample),
+      processed.slice(0, cutSample), processed.slice(cutSample), false);
+  }
+
+  private lastQuietRun(samples: Float32Array, start: number, end: number,
+    frameSamples: number, minimumRunSamples: number,
+    endAfter: number = start): number[] | undefined {
+    let referenceRms = 0;
+    const frames: number[] = [];
+    for (let offset = start; offset + frameSamples <= end; offset += frameSamples) {
+      const rms = rangeRms(samples, offset, offset + frameSamples);
+      frames.push(rms);
+      referenceRms = Math.max(referenceRms, rms);
+    }
+    if (frames.length === 0 || referenceRms <= 0) return undefined;
+    const quietThreshold = Math.min(0.01, referenceRms * 0.15);
+    const minimumQuietFrames = Math.max(1, Math.ceil(minimumRunSamples / frameSamples));
+    let runStart = -1;
+    let last: number[] | undefined;
+    for (let index = 0; index <= frames.length; index++) {
+      const quiet = index < frames.length && frames[index] <= quietThreshold;
+      if (quiet && runStart < 0) runStart = index;
+      if (quiet) continue;
+      if (runStart >= 0 && index - runStart >= minimumQuietFrames) {
+        const runEnd = Math.min(end, start + index * frameSamples);
+        if (runEnd > endAfter) last = [start + runStart * frameSamples, runEnd];
+      }
+      runStart = -1;
+    }
+    return last;
+  }
+
+  private speechSamplesEstimate(samples: Float32Array, start: number, end: number): number {
+    const frameSamples = Math.max(1, Math.floor(this.sampleRate / 50));
+    let referenceRms = 0;
+    const frames: number[] = [];
+    for (let offset = start; offset + frameSamples <= end; offset += frameSamples) {
+      const rms = rangeRms(samples, offset, offset + frameSamples);
+      frames.push(rms);
+      referenceRms = Math.max(referenceRms, rms);
+    }
+    if (frames.length === 0 || referenceRms <= 0) return 0;
+    const quietThreshold = Math.min(0.01, referenceRms * 0.15);
+    let count = 0;
+    for (let index = 0; index < frames.length; index++) {
+      if (frames[index] > quietThreshold) count += 1;
+    }
+    return count * frameSamples;
   }
 
   /**
@@ -322,6 +477,9 @@ export class SpeakerTurnFinalizer {
 
     const frameSamples = Math.max(1, Math.round(this.sampleRate / 50));
     const refineSamples = this.windowSamples;
+    const rightMinSamples = atFinish ?
+      Math.min(refineSamples, Math.max(frameSamples, Math.round(this.sampleRate * 0.50))) :
+      refineSamples;
     const candidates: number[] = [];
     let candidateLackedContext = false;
     let strongCandidateLackedRightContext = false;
@@ -329,7 +487,7 @@ export class SpeakerTurnFinalizer {
       const candidate = Math.round(sample);
       if (candidate < searchStart || candidate > searchEnd ||
         candidate <= 0 || candidate >= all.length || candidates.indexOf(candidate) >= 0) return;
-      if (candidate < refineSamples || all.length - candidate < refineSamples) {
+      if (candidate < refineSamples || all.length - candidate < rightMinSamples) {
         candidateLackedContext = true;
         if (strong && all.length - candidate < refineSamples) {
           strongCandidateLackedRightContext = true;
@@ -343,7 +501,16 @@ export class SpeakerTurnFinalizer {
     }
     const hintedCandidateCount = candidates.length;
     const quietRun = this.findQuietRun(all, searchStart, searchEnd, frameSamples);
+    let quietBandStart = -1;
+    let quietBandEnd = -1;
     if (quietRun !== undefined) {
+      const quietSpan = quietRun[1] - quietRun[0];
+      const quietMarginCut = Math.min(
+        quietRun[1],
+        quietRun[0] + Math.min(Math.floor(quietSpan / 2), Math.round(this.sampleRate * 0.20)));
+      quietBandStart = quietRun[0] + Math.min(Math.floor(quietSpan / 2), Math.round(this.sampleRate * 0.12));
+      quietBandEnd = quietRun[1];
+      addCandidate(quietMarginCut);
       addCandidate(this.alignAfterQuietRun(
         quietRun[0], quietRun[1], tokenTimestampsSec, frameSamples, all.length));
     }
@@ -399,32 +566,44 @@ export class SpeakerTurnFinalizer {
     }
     acoustic.sort((left: number, right: number): number =>
       (acousticContrast.get(right) ?? 0) - (acousticContrast.get(left) ?? 0));
-    // 词边界比能量对比更接近真实换人点：先按"离搜索区间中心最近"排两个 token 候选，
-    // 再补保守前缀与能量对比候选；校验上限 4 个（每次两次 embedding，仍有界）。
+    // 静音间隙候选优先进入前 4 个校验，避免被字中 token 候选挤出，再补 token 与能量对比候选。
     const center = (searchStart + searchEnd) / 2;
     const tokenRanked = Array.from(new Set<number>(tokenCandidates))
       .sort((left: number, right: number): number =>
         Math.abs(left - center) - Math.abs(right - center));
-    const ranked = tokenRanked.slice(0, 2)
-      .concat(hinted.slice(0, 1), preferred.slice(0, 1), acoustic);
+    const ranked: number[] = [];
+    const pushUnique = (items: number[]): void => {
+      for (let index = 0; index < items.length; index++) {
+        if (ranked.indexOf(items[index]) < 0) ranked.push(items[index]);
+      }
+    };
+    pushUnique(hinted.slice(0, 1));
+    pushUnique(preferred.slice(0, 2));
+    pushUnique(tokenRanked.slice(0, 2));
+    pushUnique(acoustic);
     const maximumScoredCandidates = 4;
 
     let bestCandidate = -1;
+    let bestInQuiet = false;
     let bestLeft = -Infinity;
     let bestRight = Infinity;
     let bestMargin = -Infinity;
     const evaluate = (candidate: number): void => {
       const leftStart = candidate - refineSamples;
-      const rightEnd = candidate + refineSamples;
+      const rightEnd = Math.min(all.length, candidate + refineSamples);
       const leftScore = scoreRange(all.slice(leftStart, candidate), leftStart, candidate);
       const rightScore = scoreRange(all.slice(candidate, rightEnd), candidate, rightEnd);
       if (leftScore === undefined || rightScore === undefined ||
         leftScore < threshold || rightScore >= threshold ||
         leftScore - rightScore < MINIMUM_SPEAKER_SCORE_MARGIN ||
         rightScore > threshold - MINIMUM_NON_TARGET_THRESHOLD_MARGIN + SCORE_EPSILON) return;
+      const inQuiet = quietBandStart >= 0 && candidate >= quietBandStart && candidate <= quietBandEnd;
       const margin = leftScore - rightScore;
-      if (margin > bestMargin || (margin === bestMargin && candidate > bestCandidate)) {
+      const beats = (inQuiet && !bestInQuiet) ||
+        (inQuiet === bestInQuiet && (margin > bestMargin || (margin === bestMargin && candidate > bestCandidate)));
+      if (beats) {
         bestCandidate = candidate;
+        bestInQuiet = inQuiet;
         bestLeft = leftScore;
         bestRight = rightScore;
         bestMargin = margin;
@@ -571,12 +750,14 @@ export class SpeakerTurnFinalizer {
       return undefined;
     }
     let candidate = -1;
+    let candidateLeftEnd = -1;
     let candidateGapSamples = 0;
     for (let index = 1; index < stable.length; index++) {
       const left = stable[index - 1];
       const right = stable[index];
       if (left.speaker === targetSpeaker && right.speaker !== targetSpeaker) {
         candidate = right.startSample;
+        candidateLeftEnd = left.endSample;
         candidateGapSamples = Math.max(0, right.startSample - left.endSample);
         if (atFinish) break;
       }
@@ -601,6 +782,24 @@ export class SpeakerTurnFinalizer {
     if (requireRefinedContiguousBoundary && candidateGapSamples < maximumTrustedGapSamples) {
       this.resolutionReason = `diarization-contiguous-boundary:${candidate}`;
       return undefined;
+    }
+    // pyannote 边界按 270 样本步长输出，不看 ASR 字间隙；在附近 ±0.35 s 内对齐到真实静音能量谷，
+    // 保留左句末尾词同时避免零额外推理开销。
+    const frameSamples = Math.max(1, Math.round(this.sampleRate / 50));
+    const refineRadius = Math.round(this.sampleRate * 0.35);
+    const snapStart = Math.max(transitionStart, Math.min(candidateLeftEnd, candidate) - refineRadius);
+    const snapLimit = atFinish ? all.length :
+      Math.min(all.length, this.firstBelowEndSample > 0 ? this.firstBelowEndSample : transitionEnd);
+    const snapEnd = Math.min(snapLimit, Math.max(candidate, candidateLeftEnd) + refineRadius);
+    const quietRun = this.findQuietRun(all, snapStart, snapEnd, frameSamples);
+    if (quietRun !== undefined) {
+      const quietSpan = quietRun[1] - quietRun[0];
+      const quietMarginCut = Math.min(
+        quietRun[1],
+        quietRun[0] + Math.min(Math.floor(quietSpan / 2), Math.round(this.sampleRate * 0.20)));
+      if (quietMarginCut > 0 && quietMarginCut < all.length) {
+        candidate = quietMarginCut;
+      }
     }
     const resolver = atFinish ? 'diarization-finish-split' : 'diarization-split';
     this.resolutionReason = `${resolver}:left=${(scores.get(targetSpeaker) ?? -1).toFixed(3)},` +
@@ -629,6 +828,9 @@ export class SpeakerTurnFinalizer {
     this.minTargetScore = undefined;
     this.resolutionReason = 'not-resolved';
     this.pendingCandidatePrefixEndSample = -1;
+    this.preTargetSpeechLowHops = 0;
+    this.arrivalWindowStartSample = -1;
+    this.arrivalConfirmedEndSample = -1;
   }
 
   private findQuietRun(samples: Float32Array, start: number, end: number,

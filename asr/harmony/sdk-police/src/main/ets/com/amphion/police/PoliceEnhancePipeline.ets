@@ -4,6 +4,7 @@ import { PlateV2 } from './PlateV2';
 import { PoliceStationV2 } from './PoliceStationV2';
 import { PoliceTermsV2 } from './PoliceTermsV2';
 import { PersonNameNormalizer } from './PersonNameNormalizer';
+import { LexiconMixedTermNormalizer } from './LexiconMixedTermNormalizer';
 import { PoliceTextProvenance, PoliceTextTrace } from './PoliceTextTrace';
 
 export class PoliceEnhanceResult {
@@ -31,6 +32,7 @@ export class PoliceEnhancePipeline {
   private station: PoliceStationV2;
   private context: common.Context;
   private personNames?: PersonNameNormalizer;
+  private lexiconMixedTerms?: LexiconMixedTermNormalizer;
 
   constructor(context: common.Context, options?: PoliceEnhanceOptions) {
     this.context = context;
@@ -47,6 +49,7 @@ export class PoliceEnhancePipeline {
   configurePersonNames(customHotwords: string[]): void {
     this.personNames?.close();
     this.personNames = undefined;
+    this.lexiconMixedTerms = customHotwords.length > 0 ? new LexiconMixedTermNormalizer(customHotwords) : undefined;
     if (customHotwords.length > 0) {
       try {
         this.personNames = new PersonNameNormalizer(this.context, customHotwords);
@@ -98,6 +101,9 @@ export class PoliceEnhancePipeline {
           'person-name normalize skipped: %{public}s', `${e}`);
       }
     }
+    if (this.lexiconMixedTerms !== undefined) {
+      text = this.lexiconMixedTerms.normalize(text, trace);
+    }
     result.text = text;
     // A skipped (failed) step leaves the trace behind the text: no provenance.
     if (trace.matches(text)) result.provenance = trace.provenance();
@@ -107,5 +113,6 @@ export class PoliceEnhancePipeline {
   close(): void {
     this.personNames?.close();
     this.personNames = undefined;
+    this.lexiconMixedTerms = undefined;
   }
 }

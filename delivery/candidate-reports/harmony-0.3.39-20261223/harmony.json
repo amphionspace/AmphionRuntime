@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "product": "asr",
+  "platform": "harmony",
+  "version": "0.3.39",
+  "source_commit": "572ea8fa0aa312871c0df998be8d41fcb16ed8b2",
+  "source_commit_scope": "Freeze commit 572ea8fa on branch chore/release-harmony-0.3.39-android-0.3.21 (origin/main c6f1a17d including PR #361 + version/doc freeze).",
+  "branch": "chore/release-harmony-0.3.39-android-0.3.21",
+  "published": false,
+  "status": "UNPUBLISHED",
+  "supersedes": "0.3.38 (5238b477). Earlier aborted 0.3.39 attempt at 4aecfd53 was removed after check_customer_delivery_redaction caught device serial/product code strings in docs/CHANGELOG.md and docs/UPGRADE_0.3.39.md.",
+  "artifact": "Amphion-Harmony-ASR-Complete-0.3.39.zip",
+  "size_bytes": 1950353853,
+  "sha256": "a7d781ef085d2171598cf512772e64498ac231159fd865f646eff414f81ca359",
+  "real_build_date": "2026-12-23",
+  "qualification_scope": "Local complete candidate: no official-release approval or remote archive.",
+  "changes": [
+    "数字字母混合热词解码规整与后处理精准还原（#361，双端同改）：新增 HotwordEncoderNormalizer.ts 接入 Runtime.ets，新增 LexiconMixedTermNormalizer.ts 接入 PoliceEnhancePipeline.ets，支持数字字母混合词、小数点版本号（`.` 转 `点`）、长数字串展开与词表大小写精准还原，及写入 sysGeneralLexicon 的非预置车牌恢复。"
+  ],
+  "complete_package": {
+    "entries": 81,
+    "files": 52,
+    "layout_crc": "PASS",
+    "directories": ["release-sdk", "diagnostics-sdk", "diagnostics-demo", "demo-source", "docs"]
+  },
+  "release_sdk": {
+    "artifact": "amphion-harmony-asr-sdk-v0.3.39-20261223.zip",
+    "size_bytes": 393124518,
+    "sha256": "2f9468c608d16b0a8902641b52838dc34a0dec721ad1c163b1d009c6d47c1aa2",
+    "api23_status": "PASS",
+    "api23_compiled_ts_files": 60,
+    "redaction": "PASS",
+    "consumer_compile": "PASS"
+  },
+  "diagnostics_sdk": {
+    "artifact": "Amphion-ASR-Diagnostics-SDK.zip",
+    "bytes": 778058873,
+    "sha256": "551baaa62d5ce746db288ed1aed9415d34bd9e9d17de1b07f209129031b9af7c",
+    "packaged_signed_hap_sha256": "84351afb86ef914ccefe2f17796f9a536fec69ef1f6a478526e014ac3b57e7b8",
+    "device_evidence_bound_to_packaged_hap": true
+  },
+  "device_gates": {
+    "bound_to": "packaged diagnostics HAP of this build (installed from the Diagnostics SDK ZIP; versionCode 339, build_mode diagnostics, git_commit 572ea8fa)",
+    "device": "7GK0226326015655",
+    "customer-ptt": {"requested": 12, "completed": 12, "gate_status": "PASS", "memory_status": "PASS", "raw_report_sha256": "a556537527ceb16080fe21373a47a95d5365249bb286520fcdaefc01eb78993d"},
+    "speaker-vad-turn": {"requested": 2, "completed": 2, "gate_status": "PASS", "memory_status": "PASS", "raw_report_sha256": "686a819cdcffdfdd8510ab6d829d1d6086cf24149b2ec404e7d62f93a1248829"},
+    "diarization-windows": {"requested": 4, "completed": 4, "gate_status": "PASS", "memory_status": "INCONCLUSIVE", "speaker_counts": "1/4/4/4", "raw_report_sha256": "6f288a328cac9c84454f849585c19e7c82b8146251084c8e1cec6298f5f07afd"},
+    "acceptance_summary_sha256": "18c085c688294d1162fb36ff191eb28527e2911d49507a27173f75c84aeecf56"
+  },
+  "customer_m1_m5": "4/5 on this build (M1 has no endpoint before finish, identical to 0.3.38). M1~M5 identical counts to 0.3.38.",
+  "reused_evidence": {
+    "basis": "PR #361 (c6f1a17d) was verified on main before the version/doc freeze commit 572ea8fa; all Harmony runtime/ETS/C++ code is identical to main c6f1a17d apart from version/date strings.",
+    "pr361_mixed_hotwords_and_plates": "Device 7GK0226326015655 A/B verification: 10 mixed hotwords (5G专网, 4K高清, WiFi6, iPhone16, Mate70, V2X, Android Auto, USB3.0, 骁龙8Gen2, 6G研发) hit and restored cleanly; preset plates (冀R83380, 辽B88849, 粤BD12345) pass and 川AF60080 recovered when passed in sysGeneralLexicon.",
+    "harmony_contract_tests": "593/594 unittest pass locally (test_harmony_quota_chain.py test_round_trip_with_python_site_issuer errored only due to missing local pytest; passed in PR #361 CI)."
+  },
+  "independent_demo_source_build": {
+    "status": "PASS",
+    "note": "demo-source extracted from Amphion-Harmony-ASR-Complete-0.3.39.zip built unsigned HAP (1b10a18e599d2e1e9b8a05e8339df3d2d1b6d4e271ec1daf49a5880f70f1d4d9); local signing/license produced signed HAP (cdb5526e6a6c155fe5e80bd0548dcb151ec820252aec76ce5ebaabbd509216d2), installed on 7GK0226326015655, showed ready state '默认中英模型已就绪 · 点击开始识别', and 2-cycle customer-transcription smoke passed (sdk=PASS memory=PASS emptyFinalRate=0.000)."
+  },
+  "archive": "Not archived to remote yet. Staging copy is under ~/.cache/amphion-runtime/delivery-staging/asr/harmony/0.3.39/572ea8fa0aa312871c0df998be8d41fcb16ed8b2/.",
+  "not_run": [
+    "low-end device (EC521S)",
+    "full finish-compat / stress matrix on this frozen build",
+    "diarization DER re-measurement on this frozen build",
+    "runtime disconnected-network/traffic observation",
+    "remote archive / publish"
+  ]
+}

@@ -104,6 +104,10 @@ const HANDOFF_MAX_OVERLAP_SHARE = 0.3;
 // 代价是真实短插话更可能归给主说话人，重叠标记与次说话人照常发布）。与安卓 HANDOFF_MAX_OVERLAP_MS 相同。
 const HANDOFF_MAX_OVERLAP_MS = 1_000;
 
+// 换人交接尾部的帧级抖动容限：Sortformer 在换人处可能出现 10~190 ms 的"重叠 → 本人单独 → 重叠/别人"
+// 颤振；仅当重叠之后本人继续单独说话超过该时长才视为别人中途插话的真实重叠。与安卓 HANDOFF_TAIL_SOLO_FLICKER_MS 相同。
+const HANDOFF_TAIL_SOLO_FLICKER_MS = 200;
+
 function overlapMs(beginA: number, endA: number, beginB: number, endB: number): number {
   return Math.max(0, Math.min(endA, endB) - Math.max(beginA, beginB));
 }
@@ -578,11 +582,21 @@ export class SpeakerDiarizationTranscriptState {
     if (overlapInSpeech > Math.max((handoffBoundaryToken - firstToken) * HANDOFF_MAX_OVERLAP_SHARE, HANDOFF_MAX_OVERLAP_MS)) {
       return undefined;
     }
-    // 交接只能是"P 单独 → P 与别人重叠 → 别人"：重叠之后 P 又单独说话，是别人中途插进来的真实重叠。
+    // 交接只能是"P 单独 → P 与别人重叠 → 别人"：重叠之后 P 又单独说话超过帧级抖动容限，
+    // 或后面没有紧接其他说话人的交接轨道时，视为别人中途插进来的真实重叠；
+    // ≤ HANDOFF_TAIL_SOLO_FLICKER_MS 的短回弹且紧接换人轨道才视作换人边界抖动。
     const overlapBegins = turns.filter(turn => turn.overlap ?? false).map(turn => turn.beginTime);
     if (overlapBegins.length > 0) {
       const firstOverlap = Math.min(...overlapBegins);
-      if (turns.some(turn => turn.speakerId === owner && alone(turn) && turn.beginTime >= firstOverlap)) return undefined;
+      const soloAfterOverlapMs = turns
+        .filter(turn => turn.speakerId === owner && alone(turn) && turn.beginTime >= firstOverlap)
+        .reduce((sum, turn) => sum + overlapMs(unit.beginTime, unit.endTime, turn.beginTime, turn.endTime), 0);
+      const hasFollowingOther = soloAfterOverlapMs > 0 && this.turns.some(turn =>
+        turn.beginTime >= firstOverlap && turn.beginTime <= unit.endTime + MAX_TOKEN_EMISSION_LAG_MS &&
+        turn.speakerId !== owner && turn.speakerId !== UNKNOWN_SPEAKER && turn.speakerId !== 'UNKNOWN_SECONDARY');
+      if (soloAfterOverlapMs > HANDOFF_TAIL_SOLO_FLICKER_MS || (soloAfterOverlapMs > 0 && !hasFollowingOther)) {
+        return undefined;
+      }
     }
     const clean = turns.every(turn => {
       if (turn.speakerId === UNKNOWN_SPEAKER) return this.isSameSlotShortUnknown(turn, owner, turns);

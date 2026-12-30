@@ -23,6 +23,8 @@ internal object DingqiaoEngineConfig {
      */
     private const val DEFAULT_ASR_NUM_THREADS = 2
     private const val DEFAULT_VAD_END_MS = 800
+    /** 缩短 Silero 起音确认窗（0.25s -> 0.15s），压低端侧人声开口到首包延迟约 100 ms。 */
+    private const val DEFAULT_VAD_MIN_SPEECH_SEC = 0.15f
     private const val DEFAULT_ENDPOINT_MAX_UTTERANCE_MS = 20_000.0
     private const val MIN_VAD_END_MS = 500
     private const val MAX_VAD_END_MS = 10_000
@@ -32,14 +34,63 @@ internal object DingqiaoEngineConfig {
     private const val DEFAULT_SPEAKER_VAD_THRESHOLD = 0.35f
 
     /**
-     * 识别时声纹 extractor 的线程数，与鸿蒙鼎桥层 `SPEAKER_EXTRACTOR_THREADS` 一致。
-     * 机主模式下 Speaker VAD 每跳嵌入、换人边界校验、收尾切片与句末打分都在 decoder 线程上与 ASR 串行，
-     * 单线程嵌入（1.5 s 窗约 143 ms）是安卓机主尾包与积压的主要来源。
+     * 识别时声纹 extractor 的线程数。
+     * 此前硬编码 8 线程，在 EC521S（MT6853，2×A76 + 6×A55，最高 2.0 GHz，3.6 GB RAM）上
+     * 与 2 个 ASR 解码线程产生严重 barrier 争用与缓存抖动，拉高机主模式尾包时延。
+     * 按设备最大 CPU 频点与核数自适应：低频低端机（max <= 2.2 GHz）用 2 线程，常规手机上限 4 线程。
      */
-    private const val SPEAKER_EXTRACTOR_THREADS = 8
+    private val SPEAKER_EXTRACTOR_THREADS: Int by lazy {
+        resolveSpeakerExtractorThreads(
+            cpuMaxFreqsKHz = readCpuMaxFreqsKHz(),
+            availableProcessors = Runtime.getRuntime().availableProcessors(),
+        )
+    }
+
+    internal fun resolveSpeakerExtractorThreads(
+        cpuMaxFreqsKHz: List<Long>,
+        availableProcessors: Int,
+    ): Int {
+        val peakFreqKHz = cpuMaxFreqsKHz.maxOrNull() ?: 0L
+        return when {
+            availableProcessors <= 2 -> 1
+            peakFreqKHz in 1L..2_200_000L -> 2
+            availableProcessors <= 4 -> 2
+            else -> 4
+        }
+    }
+
+    private fun readCpuMaxFreqsKHz(): List<Long> = runCatching {
+        val cpuDir = File("/sys/devices/system/cpu")
+        cpuDir.listFiles { f -> f.isDirectory && f.name.matches(Regex("cpu[0-9]+")) }
+            ?.mapNotNull { dir ->
+                File(dir, "cpufreq/cpuinfo_max_freq").takeIf { it.canRead() }
+                    ?.readText()?.trim()?.toLongOrNull()
+            }
+            .orEmpty()
+    }.getOrDefault(emptyList())
     private const val DEFAULT_SPEAKER_VAD_WINDOW_MS = 1500
     private const val DEFAULT_SPEAKER_VAD_HOP_MS = 500
+    private const val LOW_POWER_SPEAKER_VAD_HOP_MS = 1000
     private const val DEFAULT_SPEAKER_VAD_CONSECUTIVE_BELOW = 2
+
+    private val DEFAULT_ADAPTIVE_SPEAKER_VAD_HOP_MS: Int by lazy {
+        resolveDefaultSpeakerVadHopMs(
+            cpuMaxFreqsKHz = readCpuMaxFreqsKHz(),
+            availableProcessors = Runtime.getRuntime().availableProcessors(),
+        )
+    }
+
+    internal fun resolveDefaultSpeakerVadHopMs(
+        cpuMaxFreqsKHz: List<Long>,
+        availableProcessors: Int,
+    ): Int {
+        val peakFreqKHz = cpuMaxFreqsKHz.maxOrNull() ?: 0L
+        return if (availableProcessors <= 2 || peakFreqKHz in 1L..2_200_000L) {
+            LOW_POWER_SPEAKER_VAD_HOP_MS
+        } else {
+            DEFAULT_SPEAKER_VAD_HOP_MS
+        }
+    }
 
     fun mapLanguage(language: String): AsrLanguage = when (language.lowercase()) {
         "zh-cn", "zh-en", "zh_en" -> AsrLanguage.ZH_EN
@@ -69,7 +120,12 @@ internal object DingqiaoEngineConfig {
             .punctuation(true)
             .itn(true)
             .vad(true)
-            .vadConfig(VadConfig(activeEndpointSilenceMs = vadEndMs(startParams)))
+            .vadConfig(
+                VadConfig(
+                    minSpeechDurationSec = DEFAULT_VAD_MIN_SPEECH_SEC,
+                    activeEndpointSilenceMs = vadEndMs(startParams),
+                ),
+            )
             .endpoint(true)
             .endpointRules(
                 EndpointRules(
@@ -256,7 +312,7 @@ internal object DingqiaoEngineConfig {
         return SpeakerVadConfig(
             threshold = startParams?.let { speakerVadThreshold(it) } ?: DEFAULT_SPEAKER_VAD_THRESHOLD,
             winSec = (startParams?.let { speakerVadWindowMs(it) } ?: DEFAULT_SPEAKER_VAD_WINDOW_MS) / 1000f,
-            hopSec = (startParams?.let { speakerVadHopMs(it) } ?: DEFAULT_SPEAKER_VAD_HOP_MS) / 1000f,
+            hopSec = (startParams?.let { speakerVadHopMs(it) } ?: DEFAULT_ADAPTIVE_SPEAKER_VAD_HOP_MS) / 1000f,
             consecutiveBelow = startParams?.let { speakerVadConsecutiveBelow(it) }
                 ?: DEFAULT_SPEAKER_VAD_CONSECUTIVE_BELOW,
             enabledByDefault = false,
@@ -274,7 +330,7 @@ internal object DingqiaoEngineConfig {
     }
 
     private fun speakerVadHopMs(startParams: StartParams): Int {
-        return asInt(startParams.extraParams["speakerVadHopMs"], DEFAULT_SPEAKER_VAD_HOP_MS)
+        return asInt(startParams.extraParams["speakerVadHopMs"], DEFAULT_ADAPTIVE_SPEAKER_VAD_HOP_MS)
             .coerceIn(100, 2000)
     }
 

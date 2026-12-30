@@ -485,6 +485,8 @@ jobs:
             delivery.harmony-dingqiao.delivery.test_run_finish_compat_release_gate \
             delivery.harmony-dingqiao.delivery.test_complete_delivery_package \
             delivery.harmony-dingqiao.delivery.test_release_defaults -v
+          # 测试专用信任公钥护栏：正式信任集与正式交付不得含 tools/license/test_trust_keys.json 里的测试公钥。
+          python3 tools/license/test_trust_guard.py -v
 
   delivery-redaction:
     name: Customer delivery redaction

@@ -16,7 +16,11 @@ class HarmonyHotwordUtf8SizeTest(unittest.TestCase):
         patch = PATCH.read_text(encoding="utf-8")
 
         self.assertIn(
-            "rc.hotwordsBuf = config.hotwords.join('\\n');",
+            "rc.hotwordsBuf = normalizeHotwordsForRecognizer(",
+            runtime,
+        )
+        self.assertIn(
+            ").join('\\n');",
             runtime,
         )
         self.assertIn(
